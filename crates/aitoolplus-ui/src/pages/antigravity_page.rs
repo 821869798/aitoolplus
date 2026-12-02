@@ -9,10 +9,10 @@ use std::time::Duration;
 use aitoolplus_core::antigravity::{
     ActiveClientsStatus, AntigravityAccount, AntigravitySessionMeta, AntigravityStore, DeviceProfile,
     OAuthServerSession, build_account_from_refresh_token, count_running_agy_processes,
-    detect_active_clients_status, exchange_auth_code, extract_gemini4_codename,
-    extract_group_g4_codename_with_known, extract_oauth_code, extract_tokens_from_text,
-    fetch_project_and_tier_with_raw, fetch_quota, fetch_user_info, import_all_local_accounts,
-    import_from_custom_db_path, import_from_v1_backup, load_store,
+    detect_active_clients_status, enforce_locked_cli_keyring, exchange_auth_code,
+    extract_gemini4_codename, extract_group_g4_codename_with_known, extract_oauth_code,
+    extract_tokens_from_text, fetch_project_and_tier_with_raw, fetch_quota, fetch_user_info,
+    import_all_local_accounts, import_from_custom_db_path, import_from_v1_backup, load_store,
     open_browser, save_store, scan_antigravity_sessions, switch_account_target,
     sync_store_active_flags, toggle_account_disabled, update_account_device_profile,
     update_account_label,
@@ -376,6 +376,187 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                         ws.i18n.t("antigravity.auto_refresh_disabled")
                                     };
                                     ws.ui.toast(msg.to_string(), false);
+                                    cx.notify();
+                                }))
+                        })
+                        .child({
+                            let lock_on = ws.settings.antigravity_lock_cli
+                                && ws.settings.antigravity_locked_cli_account_id.is_some();
+                            let locked_email_display = ws
+                                .settings
+                                .antigravity_locked_cli_account_id
+                                .as_deref()
+                                .and_then(|id| accounts.iter().find(|a| a.id == id))
+                                .map(|a| display_email(&a.email, ws.settings.antigravity_mask_email));
+                            let lock_tip: SharedString = if lock_on {
+                                let target_label = locked_email_display.as_deref().unwrap_or("已选账号");
+                                i.raw(
+                                    &format!(
+                                        "CLI 锁定已开启（锁定账号：{}）。每 10 秒及回到前台时巡检系统凭据，发现旧 agy 会话回写其他账号时自动无感恢复（不杀进程、不发网络请求）。点击某张卡片的 [CLI] 按钮可切换锁定目标。",
+                                        target_label
+                                    ),
+                                    &format!(
+                                        "CLI lock enabled ({}). Guards OS Keyring against overwrite by older agy sessions every 10s & on focus without killing processes or making network calls.",
+                                        target_label
+                                    ),
+                                )
+                                .into()
+                            } else {
+                                i.raw(
+                                    "CLI 锁定已关闭。开启后将保护当前 CLI 账号不被后台旧 agy 会话刷新 Token 时覆盖串号（不杀旧进程、零网络请求）。",
+                                    "CLI lock disabled. Enable to prevent background older agy sessions from overwriting the active CLI keyring account.",
+                                )
+                                .into()
+                            };
+                            let chip_theme = t.clone();
+                            div()
+                                .id("ag-cli-lock-chip")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(if lock_on { chip_theme.tab_active_bg } else { chip_theme.sidebar_bg })
+                                .border_1()
+                                .border_color(if lock_on { crate::rgba_const(0x10b98188) } else { chip_theme.card_border })
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_size(px(12.0))
+                                .text_color(if lock_on { chip_theme.text_primary } else { chip_theme.text_muted })
+                                .tooltip(move |_window, cx| cx.new(|_| Tooltip::with_max_width(lock_tip.clone(), px(340.0))).into())
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(if lock_on { crate::rgba_const(0x10b981ff) } else { chip_theme.text_muted }),
+                                )
+                                .child(if lock_on {
+                                    i.raw("CLI 锁定: 开", "CLI Lock: ON")
+                                } else {
+                                    i.raw("CLI 锁定: 关", "CLI Lock: OFF")
+                                })
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    if ws.settings.antigravity_lock_cli {
+                                        ws.settings.antigravity_lock_cli = false;
+                                        (ws.callbacks.save_settings)(&ws.settings);
+                                        ws.ui.toast(
+                                            ws.i18n
+                                                .raw(
+                                                    "CLI 账号锁定已关闭",
+                                                    "CLI account lock disabled",
+                                                )
+                                                .to_string(),
+                                            false,
+                                        );
+                                        cx.notify();
+                                        return;
+                                    }
+
+                                    let Some(ref store) = ws.ui.antigravity_store else {
+                                        return;
+                                    };
+                                    let active = detect_active_clients_status(&ws.paths.home, store);
+                                    let candidate_id = ws
+                                        .settings
+                                        .antigravity_locked_cli_account_id
+                                        .as_deref()
+                                        .filter(|id| {
+                                            store
+                                                .get_account(id)
+                                                .map(|a| !a.disabled)
+                                                .unwrap_or(false)
+                                        })
+                                        .map(str::to_string)
+                                        .or_else(|| {
+                                            active.agy_account_id.clone().filter(|id| {
+                                                store
+                                                    .get_account(id)
+                                                    .map(|a| !a.disabled)
+                                                    .unwrap_or(false)
+                                            })
+                                        })
+                                        .or_else(|| {
+                                            store.current_agy_account_id.clone().filter(|id| {
+                                                store
+                                                    .get_account(id)
+                                                    .map(|a| !a.disabled)
+                                                    .unwrap_or(false)
+                                            })
+                                        });
+
+                                    let Some(target_id) = candidate_id else {
+                                        ws.ui.toast(
+                                            ws.i18n
+                                                .raw(
+                                                    "请先点击某个账号卡片上的【CLI】按钮以确定要锁定的账号",
+                                                    "Please click [CLI] on an account card first to select the account to lock",
+                                                )
+                                                .to_string(),
+                                            true,
+                                        );
+                                        cx.notify();
+                                        return;
+                                    };
+
+                                    let target_email = store
+                                        .get_account(&target_id)
+                                        .map(|a| a.email.clone())
+                                        .unwrap_or_default();
+                                    ws.settings.antigravity_lock_cli = true;
+                                    ws.settings.antigravity_locked_cli_account_id =
+                                        Some(target_id.clone());
+                                    (ws.callbacks.save_settings)(&ws.settings);
+
+                                    let home_dir = ws.paths.home.clone();
+                                    let app_data = ws.paths.app_data.clone();
+                                    let mut store_bg = store.clone();
+                                    let weak = cx.entity().downgrade();
+                                    cx.spawn(async move |_this, cx| {
+                                        let updated_store = cx
+                                            .background_spawn(async move {
+                                                let restored = enforce_locked_cli_keyring(
+                                                    &home_dir,
+                                                    &store_bg,
+                                                    &target_id,
+                                                )
+                                                .unwrap_or(false);
+                                                if restored {
+                                                    sync_store_active_flags(
+                                                        &home_dir,
+                                                        &mut store_bg,
+                                                    );
+                                                    let _ = save_store(&app_data, &store_bg);
+                                                    Some(store_bg)
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .await;
+                                        if let Some(s) = updated_store {
+                                            let _ = weak.update(cx, |ws: &mut Workspace, cx| {
+                                                ws.ui.antigravity_store = Some(s);
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+
+                                    ws.ui.toast(
+                                        ws.i18n
+                                            .raw(
+                                                &format!(
+                                                    "已开启 CLI 锁定：{}（后台旧 agy 回写将被自动恢复）",
+                                                    target_email
+                                                ),
+                                                &format!(
+                                                    "CLI lock enabled for {} (older agy write-backs will be auto-restored)",
+                                                    target_email
+                                                ),
+                                            )
+                                            .to_string(),
+                                        false,
+                                    );
                                     cx.notify();
                                 }))
                         }),
@@ -4771,6 +4952,8 @@ fn switch_account_target_action(
     cx.notify();
 
     cx.spawn(async move |_this, cx| {
+        let account_id_ui = account_id_str.clone();
+        let is_agy_target = matches!(target_owned.as_deref(), Some("agy" | "cli"));
         let result = cx.background_spawn(async move {
             switch_account_target(&home, &app_data, &mut store, &account_id_str, target_owned.as_deref())?;
             // agy, Classic 2.0+, and IDE 2.6.0+ all share the `gemini:antigravity` Keyring entry,
@@ -4783,7 +4966,23 @@ fn switch_account_target_action(
             match result {
                 Ok((new_store, email, running_agy_count)) => {
                     ws.ui.antigravity_store = Some(new_store);
-                    let msg = if running_agy_count > 0 {
+                    if is_agy_target && ws.settings.antigravity_lock_cli {
+                        ws.settings.antigravity_locked_cli_account_id = Some(account_id_ui.clone());
+                        (ws.callbacks.save_settings)(&ws.settings);
+                    }
+                    let lock_active = is_agy_target && ws.settings.antigravity_lock_cli;
+                    let msg = if running_agy_count > 0 && lock_active {
+                        ws.i18n.raw(
+                            &format!(
+                                "已切换 {} 活动账号并更新锁定为：{}（检测到 {} 个运行中的 agy 会话，CLI 锁定将自动拦截旧会话回写）",
+                                target_name, email, running_agy_count
+                            ),
+                            &format!(
+                                "Switched {} account & CLI lock to: {} ({} running agy sessions detected; CLI lock will auto-restore drift)",
+                                target_name_en, email, running_agy_count
+                            ),
+                        ).to_string()
+                    } else if running_agy_count > 0 {
                         ws.i18n.raw(
                             &format!(
                                 "已切换 {} 活动账号为：{}（注意：检测到 {} 个运行中的 agy 终端会话，旧会话刷新 Token 时可能会把旧账号写回系统凭据）",
@@ -4828,6 +5027,13 @@ fn toggle_disabled_action(account_id: &str, ws: &mut Workspace, cx: &mut Context
 
     match toggle_account_disabled(&app_data, &mut store, account_id) {
         Ok(disabled) => {
+            if disabled
+                && ws.settings.antigravity_locked_cli_account_id.as_deref() == Some(account_id)
+            {
+                ws.settings.antigravity_lock_cli = false;
+                ws.settings.antigravity_locked_cli_account_id = None;
+                (ws.callbacks.save_settings)(&ws.settings);
+            }
             let msg = if disabled {
                 ws.i18n.t("antigravity.account_disabled").to_string()
             } else {

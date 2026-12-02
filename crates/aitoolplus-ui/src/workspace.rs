@@ -789,16 +789,29 @@ impl Workspace {
     pub fn trigger_antigravity_active_sync(&mut self, cx: &mut Context<Self>) {
         let app_data = self.paths.app_data.clone();
         let home_dir = self.paths.home.clone();
+        let lock_cli = self.settings.antigravity_lock_cli;
+        let locked_cli_id = self.settings.antigravity_locked_cli_account_id.clone();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_this, cx| {
             let synced = cx
                 .background_spawn(async move {
                     let mut store = aitoolplus_core::antigravity::load_store(&app_data);
+                    let mut restored = false;
+                    if lock_cli {
+                        if let Some(ref lid) = locked_cli_id {
+                            restored = aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+                                &home_dir,
+                                &store,
+                                lid,
+                            )
+                            .unwrap_or(false);
+                        }
+                    }
                     let changed = aitoolplus_core::antigravity::auto_sync_active_account(
                         &home_dir,
                         &mut store,
                     );
-                    if changed {
+                    if changed || restored {
                         let _ = aitoolplus_core::antigravity::save_store(&app_data, &store);
                     }
                     store

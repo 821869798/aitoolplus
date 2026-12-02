@@ -402,6 +402,11 @@ pub struct AppSettings {
     /// Hide part of account emails in the Antigravity list. Off unless the user turns it on.
     #[serde(default)]
     pub antigravity_mask_email: bool,
+    /// Lock the active Antigravity CLI (`agy`) account in OS Keyring against background write-backs from older `agy` sessions.
+    #[serde(default)]
+    pub antigravity_lock_cli: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_locked_cli_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_antigravity_refresh_time: Option<String>,
     /// Remembered window bounds (x, y, w, h). Restored on launch.
@@ -481,6 +486,8 @@ impl Default for AppSettings {
             antigravity_refresh_interval_minutes: default_antigravity_refresh_interval(),
             antigravity_auto_sync: true,
             antigravity_mask_email: false,
+            antigravity_lock_cli: false,
+            antigravity_locked_cli_account_id: None,
             last_antigravity_refresh_time: None,
             window_bounds: None,
             usage_auto_scan_sessions: true,

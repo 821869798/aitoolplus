@@ -495,6 +495,66 @@ pub fn open_main_window(
             .detach();
         });
 
+        // Lightweight 10s guard loop: restores OS Keyring when CLI Lock is enabled and an older `agy`
+        // session overwrote `gemini:antigravity` in the background (zero network requests).
+        let cli_lock_workspace = workspace.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(10))
+                    .await;
+                let guard_cfg = cx.update(|cx| {
+                    cli_lock_workspace.update(cx, |ws, _cx| {
+                        (
+                            ws.settings.antigravity_lock_cli,
+                            ws.settings.antigravity_locked_cli_account_id.clone(),
+                            ws.paths.app_data.clone(),
+                            ws.paths.home.clone(),
+                        )
+                    })
+                });
+                let Ok((lock_cli, locked_id, app_data, home_dir)) = guard_cfg else {
+                    break;
+                };
+                if !lock_cli {
+                    continue;
+                }
+                let Some(locked_id) = locked_id else {
+                    continue;
+                };
+                let restored_store = cx
+                    .background_spawn(async move {
+                        let mut store = aitoolplus_core::antigravity::load_store(&app_data);
+                        let restored = aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+                            &home_dir,
+                            &store,
+                            &locked_id,
+                        )
+                        .unwrap_or(false);
+                        if restored {
+                            aitoolplus_core::antigravity::sync_store_active_flags(
+                                &home_dir,
+                                &mut store,
+                            );
+                            let _ = aitoolplus_core::antigravity::save_store(&app_data, &store);
+                            Some(store)
+                        } else {
+                            None
+                        }
+                    })
+                    .await;
+                if let Some(store) = restored_store {
+                    let _ = cx.update(|cx| {
+                        let _ = cli_lock_workspace.update(cx, |ws, cx| {
+                            ws.ui.antigravity_store = Some(store);
+                            cx.notify();
+                        });
+                    });
+                }
+            }
+        })
+        .detach();
+
         // CC-Switch & Antigravity-Manager Parity: Background maintenance timer running while the app is alive
         let periodic_workspace = workspace.downgrade();
         cx.spawn(async move |cx| {
@@ -511,6 +571,8 @@ pub fn open_main_window(
                             ws.settings.antigravity_auto_refresh,
                             ws.settings.antigravity_refresh_interval_minutes,
                             ws.settings.antigravity_auto_sync,
+                            ws.settings.antigravity_lock_cli,
+                            ws.settings.antigravity_locked_cli_account_id.clone(),
                             ws.paths.app_data.clone(),
                             ws.paths.home.clone(),
                             ws.settings.last_antigravity_refresh_time.clone(),
@@ -525,6 +587,8 @@ pub fn open_main_window(
                     ag_auto_refresh,
                     ag_interval,
                     ag_auto_sync,
+                    ag_lock_cli,
+                    ag_locked_cli_id,
                     app_data,
                     home_dir,
                     last_refresh,
@@ -577,11 +641,25 @@ pub fn open_main_window(
                         ag_interval,
                     );
 
-                if ag_auto_sync || is_due {
+                if ag_auto_sync || ag_lock_cli || is_due {
                     let weak_ws = periodic_workspace.clone();
                     let updated = cx.background_spawn(async move {
                         let mut store = aitoolplus_core::antigravity::load_store(&app_data);
                         let mut changed = false;
+
+                        if ag_lock_cli {
+                            if let Some(ref lid) = ag_locked_cli_id {
+                                if aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+                                    &home_dir,
+                                    &store,
+                                    lid,
+                                )
+                                .unwrap_or(false)
+                                {
+                                    changed = true;
+                                }
+                            }
+                        }
 
                         // Auto-sync active account from system
                         if ag_auto_sync && aitoolplus_core::antigravity::auto_sync_active_account(&home_dir, &mut store) {

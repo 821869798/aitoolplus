@@ -1902,21 +1902,7 @@ fn set_owner_only_perms(path: &Path) {
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
-/// Write file-based credentials matching `Antigravity-Manager` (`write_to_file_credentials_to_dir`):
-/// 1. `~/.gemini/jetski-standalone-oauth-token` (primary fallback for `agy` 1.5+ and Standalone)
-/// 2. `~/.gemini/antigravity-cli/antigravity-oauth-token` ONLY when `sync_agy_cli == true` (`[FIX #3728]`)
-/// 3. `~/.gemini/oauth_creds.json` and `~/.gemini/google_accounts.json`
-pub fn write_file_credentials_for_target(
-    home_dir: &Path,
-    account: &AntigravityAccount,
-    sync_agy_cli: bool,
-) -> Result<(), String> {
-    let gemini_dir = home_dir.join(".gemini");
-    if !gemini_dir.exists() {
-        std::fs::create_dir_all(&gemini_dir)
-            .map_err(|e| format!("Failed to create .gemini directory: {}", e))?;
-    }
-
+fn format_agy_oauth_token_json(account: &AntigravityAccount) -> Result<String, String> {
     let expiry_secs = if account.expiry_timestamp > 10_000_000_000 {
         account.expiry_timestamp / 1000
     } else {
@@ -1954,8 +1940,73 @@ pub fn write_file_credentials_for_target(
         id_token_email: account.email.clone(),
     };
 
-    let json_str = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("Failed to serialize agy token: {}", e))?;
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize agy token: {}", e))
+}
+
+fn sync_existing_standalone_fallback(home_dir: &Path, account: &AntigravityAccount) {
+    let standalone_path = home_dir.join(".gemini").join("jetski-standalone-oauth-token");
+    match std::fs::symlink_metadata(&standalone_path) {
+        Ok(_) => {
+            if let Ok(json_str) = format_agy_oauth_token_json(account) {
+                if let Err(e) = std::fs::write(&standalone_path, &json_str) {
+                    tracing::warn!("Failed to sync jetski-standalone-oauth-token: {}", e);
+                } else {
+                    #[cfg(unix)]
+                    set_owner_only_perms(&standalone_path);
+                }
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Remove stale Antigravity Desktop `credential-user-scope` marker file (CC-Switch parity).
+pub fn clear_desktop_user_scope() {
+    #[cfg(target_os = "windows")]
+    let dir = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("Antigravity"));
+    #[cfg(target_os = "macos")]
+    let dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Library/Application Support/Antigravity"));
+    #[cfg(target_os = "linux")]
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|p| p.join("Antigravity"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let dir: Option<PathBuf> = None;
+
+    if let Some(dir) = dir {
+        let scope_path = dir.join("credential-user-scope");
+        if let Err(err) = std::fs::remove_file(&scope_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::debug!("Failed to remove credential-user-scope {:?}: {}", scope_path, err);
+            }
+        }
+    }
+}
+
+/// Write file-based credentials matching `Antigravity-Manager` (`write_to_file_credentials_to_dir`):
+/// 1. `~/.gemini/jetski-standalone-oauth-token` (primary fallback for `agy` 1.5+ and Standalone)
+/// 2. `~/.gemini/antigravity-cli/antigravity-oauth-token` ONLY when `sync_agy_cli == true` (`[FIX #3728]`)
+/// 3. `~/.gemini/oauth_creds.json` and `~/.gemini/google_accounts.json`
+pub fn write_file_credentials_for_target(
+    home_dir: &Path,
+    account: &AntigravityAccount,
+    sync_agy_cli: bool,
+) -> Result<(), String> {
+    let gemini_dir = home_dir.join(".gemini");
+    if !gemini_dir.exists() {
+        std::fs::create_dir_all(&gemini_dir)
+            .map_err(|e| format!("Failed to create .gemini directory: {}", e))?;
+    }
+
+    let json_str = format_agy_oauth_token_json(account)?;
 
     // 1. Standalone / agy 1.5+ native fallback credential
     let standalone_path = gemini_dir.join("jetski-standalone-oauth-token");
@@ -3412,6 +3463,71 @@ pub fn sync_store_active_flags(home_dir: &Path, store: &mut AntigravityStore) ->
     status
 }
 
+/// Check whether a live keyring credential matches the target account's refresh token.
+pub fn is_keyring_matching_account(
+    cred: Option<&KeyringCredential>,
+    account: &AntigravityAccount,
+) -> bool {
+    cred.map(|c| {
+        let live_rt = c.refresh_token.trim();
+        !live_rt.is_empty() && live_rt == account.refresh_token.trim()
+    })
+    .unwrap_or(false)
+}
+
+fn enforce_locked_cli_keyring_with_io<R, W>(
+    store: &AntigravityStore,
+    locked_account_id: &str,
+    read_keyring: R,
+    write_keyring: W,
+) -> Result<bool, String>
+where
+    R: FnOnce() -> Option<KeyringCredential>,
+    W: FnOnce(&AntigravityAccount) -> Result<(), String>,
+{
+    let Some(account) = store.get_account(locked_account_id) else {
+        return Ok(false);
+    };
+    if account.disabled {
+        return Ok(false);
+    }
+    let live = read_keyring();
+    if is_keyring_matching_account(live.as_ref(), account) {
+        return Ok(false);
+    }
+    write_keyring(account)?;
+    Ok(true)
+}
+
+/// Guard the OS Keyring (`gemini:antigravity`) against background write-backs from older `agy` sessions.
+/// Reads Keyring only; writes only if the live refresh token drifted away from `locked_account_id` (zero network requests).
+pub fn enforce_locked_cli_keyring(
+    home_dir: &Path,
+    store: &AntigravityStore,
+    locked_account_id: &str,
+) -> Result<bool, String> {
+    let restored = enforce_locked_cli_keyring_with_io(
+        store,
+        locked_account_id,
+        || read_from_system_keyring_only_detail().ok(),
+        |acc| {
+            write_to_system_keyring(acc)?;
+            sync_existing_standalone_fallback(home_dir, acc);
+            clear_desktop_user_scope();
+            Ok(())
+        },
+    )?;
+    if restored {
+        if let Some(acc) = store.get_account(locked_account_id) {
+            tracing::info!(
+                "CLI lock guard restored OS Keyring to locked account: {}",
+                acc.email
+            );
+        }
+    }
+    Ok(restored)
+}
+
 /// Auto-sync current active accounts from local machine (APP, IDE, CLI).
 /// Imports any newly logged-in local account if not yet in the store, and updates multi-client active flags.
 /// Returns true if the active accounts or store changed.
@@ -4162,7 +4278,9 @@ pub fn switch_account_target(
             write_file_credentials_for_target(home_dir, &account_clone, true)?;
             // 3. Read-back verification strictly from system keyring (matching Antigravity-Manager `verify_agy_credentials`)
             verify_agy_credentials(&account_clone.refresh_token)?;
-            // 4. Sync device profile if storage.json exists (matching Antigravity-Manager `integration.rs:327-331`)
+            // 4. Clear stale desktop scope cache (CC-Switch parity)
+            clear_desktop_user_scope();
+            // 5. Sync device profile if storage.json exists (matching Antigravity-Manager `integration.rs:327-331`)
             if let Some(ref profile) = account_clone.device_profile {
                 let _ = write_device_profile_to_storage(Some("classic"), profile);
             }
@@ -4177,6 +4295,7 @@ pub fn switch_account_target(
 
             // 2. Write credentials first (pre-kill write for hot switch)
             apply_classic_credentials(home_dir, &account_clone)?;
+            clear_desktop_user_scope();
 
             if was_running {
                 // 3. Attempt hot-switch by killing only Classic's `language_server` child processes
@@ -5983,5 +6102,90 @@ mod tests {
         });
         assert!(!ultra.is_ai_plus());
         assert_eq!(ultra.get_effective_tier(), "ULTRA");
+    }
+
+    #[test]
+    fn test_cli_lock_guard_restores_only_on_drift_and_skips_disabled_or_missing() {
+        let mut locked = AntigravityAccount::new(
+            "id-locked".into(),
+            "locked@example.com".into(),
+            "at-locked".into(),
+            "1//04locked_rt_token".into(),
+            1800000000,
+        );
+        let mut other = AntigravityAccount::new(
+            "id-other".into(),
+            "other@example.com".into(),
+            "at-other".into(),
+            "1//04other_rt_token".into(),
+            1800000000,
+        );
+        other.disabled = true;
+
+        let store = AntigravityStore {
+            accounts: vec![locked.clone(), other],
+            ..Default::default()
+        };
+
+        // 1. Keyring already matches locked account -> no write
+        let mut writes = 0usize;
+        let matching = KeyringCredential {
+            refresh_token: "1//04locked_rt_token".into(),
+            id_token_email: Some("locked@example.com".into()),
+        };
+        let res = enforce_locked_cli_keyring_with_io(
+            &store,
+            "id-locked",
+            || Some(matching),
+            |_| {
+                writes += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!res);
+        assert_eq!(writes, 0);
+
+        // 2. Old agy session overwrote keyring -> restores locked account once
+        let drifted = KeyringCredential {
+            refresh_token: "1//04old_session_hijack_token".into(),
+            id_token_email: Some("other@example.com".into()),
+        };
+        let mut written_id = None;
+        let res = enforce_locked_cli_keyring_with_io(
+            &store,
+            "id-locked",
+            || Some(drifted),
+            |acc| {
+                writes += 1;
+                written_id = Some(acc.id.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(res);
+        assert_eq!(writes, 1);
+        assert_eq!(written_id.as_deref(), Some("id-locked"));
+
+        // 3. Disabled or unknown account -> never writes
+        locked.disabled = true;
+        let disabled_store = AntigravityStore {
+            accounts: vec![locked],
+            ..Default::default()
+        };
+        assert!(!enforce_locked_cli_keyring_with_io(
+            &disabled_store,
+            "id-locked",
+            || None,
+            |_| panic!("disabled account must not write keyring"),
+        )
+        .unwrap());
+        assert!(!enforce_locked_cli_keyring_with_io(
+            &disabled_store,
+            "missing-id",
+            || None,
+            |_| panic!("missing account must not write keyring"),
+        )
+        .unwrap());
     }
 }
