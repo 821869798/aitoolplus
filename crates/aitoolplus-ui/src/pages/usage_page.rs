@@ -167,7 +167,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
         None => i.t("usage.all_sources"),
     };
 
-    let provider_btn = {
+    let provider_trigger = {
         let is_filtered = ws.ui.usage_provider_filter.is_some();
         let is_open = ws.ui.usage_provider_menu_open;
         div()
@@ -175,16 +175,16 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             .cursor_pointer()
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .bg(if is_filtered { t.tab_active_bg } else { t.input_bg })
             .border_1()
-            .border_color(if is_filtered { t.accent } else { t.card_border })
+            .border_color(if is_open { t.card_border_hover } else { t.card_border })
             .flex()
             .items_center()
             .gap(px(6.0))
             .text_size(px(12.0))
-            .text_color(if is_filtered { t.accent } else { t.text_secondary })
-            .hover(|s| s.bg(t.card_hover))
+            .text_color(if is_filtered { t.text_primary } else { t.text_secondary })
+            .hover(|s| s.bg(t.row_hover))
             .child(crate::icons::svg_icon(crate::icons::DATABASE_SVG, px(13.0), if is_filtered { t.accent } else { t.text_muted }))
             .child(
                 div()
@@ -202,14 +202,6 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 px(11.0),
                 t.text_muted,
             ))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
-                cx.stop_propagation();
-                ws.ui.usage_provider_menu_open = !is_open;
-                ws.ui.usage_model_menu_open = false;
-                ws.ui.usage_date_menu_open = false;
-                ws.ui.usage_status_menu_open = false;
-                cx.notify();
-            }))
     };
 
     // Model Filter Button & Menu
@@ -218,7 +210,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
         None => i.t("usage.all_models"),
     };
 
-    let model_btn = {
+    let model_trigger = {
         let is_filtered = ws.ui.usage_model_filter.is_some();
         let is_open = ws.ui.usage_model_menu_open;
         div()
@@ -226,16 +218,16 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             .cursor_pointer()
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .bg(if is_filtered { t.tab_active_bg } else { t.input_bg })
             .border_1()
-            .border_color(if is_filtered { t.accent } else { t.card_border })
+            .border_color(if is_open { t.card_border_hover } else { t.card_border })
             .flex()
             .items_center()
             .gap(px(6.0))
             .text_size(px(12.0))
-            .text_color(if is_filtered { t.accent } else { t.text_secondary })
-            .hover(|s| s.bg(t.card_hover))
+            .text_color(if is_filtered { t.text_primary } else { t.text_secondary })
+            .hover(|s| s.bg(t.row_hover))
             .child(crate::icons::svg_icon(crate::icons::CPU_SVG, px(13.0), if is_filtered { t.accent } else { t.text_muted }))
             .child(
                 div()
@@ -253,14 +245,6 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 px(11.0),
                 t.text_muted,
             ))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
-                cx.stop_propagation();
-                ws.ui.usage_model_menu_open = !is_open;
-                ws.ui.usage_provider_menu_open = false;
-                ws.ui.usage_date_menu_open = false;
-                ws.ui.usage_status_menu_open = false;
-                cx.notify();
-            }))
     };
 
     // Refresh frequency quick toggle: 0s (Off) -> 10s -> 30s -> 60s
@@ -312,23 +296,23 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
 
     // Date Range Dropdown Button & Menu (replaces 2-line tabs)
     let current_range = ws.ui.usage_range;
-    let date_range_btn = {
+    let date_range_trigger = {
         let is_open = ws.ui.usage_date_menu_open;
         div()
             .id("usage-date-filter-btn")
             .cursor_pointer()
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .bg(t.input_bg)
             .border_1()
-            .border_color(if is_open { t.accent } else { t.card_border })
+            .border_color(if is_open { t.card_border_hover } else { t.card_border })
             .flex()
             .items_center()
             .gap(px(6.0))
             .text_size(px(12.0))
             .text_color(t.text_primary)
-            .hover(|s| s.bg(t.card_hover))
+            .hover(|s| s.bg(t.row_hover))
             .child(crate::icons::svg_icon(crate::icons::CALENDAR_SVG, px(13.0), t.text_muted))
             .child(current_range.label(&i))
             .child(crate::icons::svg_icon(
@@ -336,16 +320,9 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 px(11.0),
                 t.text_muted,
             ))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
-                cx.stop_propagation();
-                ws.ui.usage_date_menu_open = !is_open;
-                ws.ui.usage_provider_menu_open = false;
-                ws.ui.usage_model_menu_open = false;
-                cx.notify();
-            }))
     };
 
-    let date_menu = if ws.ui.usage_date_menu_open {
+    let date_menu_list = if ws.ui.usage_date_menu_open {
         let presets = [
             UsageRangePreset::Today,
             UsageRangePreset::Days7,
@@ -358,14 +335,18 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             div()
                 .id(gpui::ElementId::Name(format!("date-menu-item-{:?}", preset).into()))
                 .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(4.0))
+                .rounded(px(6.0))
                 .text_size(px(12.0))
-                .text_color(if is_sel { t.accent } else { t.text_primary })
-                .bg(if is_sel { t.tab_active_bg } else { crate::rgba_const(0x00000000) })
-                .hover(|s| s.bg(t.card_hover))
+                .text_color(t.text_primary)
+                .bg(if is_sel { t.row_selected } else { crate::rgba_const(0x00000000) })
+                .hover(|s| s.bg(t.row_hover))
                 .child(label)
+                .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.accent)))
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
                     cx.stop_propagation();
                     ws.ui.usage_range = preset;
@@ -377,36 +358,35 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 }))
         }).collect();
 
-        Some(
-            div()
-                .id("usage-date-menu-dropdown")
-                .on_mouse_down_out(cx.listener(|_ws, _, window, cx| {
-                    let entity = cx.entity().clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = entity.update(cx, |ws, cx| {
-                            ws.ui.usage_date_menu_open = false;
-                            cx.notify();
-                        });
-                        window.refresh();
-                    });
-                }))
-                .absolute()
-                .top(px(36.0))
-                .right_0()
-                .w(px(110.0))
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.accent)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .children(items),
-        )
+        Some(div().flex().flex_col().gap(px(2.0)).children(items))
     } else {
         None
+    };
+
+    let date_dropdown = {
+        let mut drop = crate::components::MenuDrop::new(
+            "usage-date-dropdown",
+            ws.ui.usage_date_menu_open,
+            &t,
+            cx,
+        )
+        .align_end(true)
+        .menu_width(128.0)
+        .trigger(date_range_trigger);
+        if let Some(menu) = date_menu_list {
+            drop = drop.menu(menu);
+        }
+        drop.render(
+            |ws, was_open, _cx| {
+                ws.ui.usage_date_menu_open = !was_open;
+                ws.ui.usage_provider_menu_open = false;
+                ws.ui.usage_model_menu_open = false;
+                ws.ui.usage_status_menu_open = false;
+            },
+            |ws, _cx| {
+                ws.ui.usage_date_menu_open = false;
+            },
+        )
     };
 
     // Refresh action button
@@ -489,19 +469,29 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 .bg(if auto_scan_sessions { crate::rgba_const(0x10b981ff) } else { t.text_muted }),
         );
 
-    // Floating Provider Menu (if open)
-    let provider_menu = if ws.ui.usage_provider_menu_open {
+    // Floating Provider Menu (Popup-backed via MenuDrop)
+    let provider_menu_list = if ws.ui.usage_provider_menu_open {
+        let provider_choices: Vec<(String, String)> = if ws.ui.usage_provider_options.is_empty() {
+            ws.ui.usage_provider_stats.iter().map(|s| (s.provider_id.clone(), s.provider_name.clone())).collect()
+        } else {
+            ws.ui.usage_provider_options.iter().map(|s| (s.provider_id.clone(), s.provider_name.clone())).collect()
+        };
+        let is_all_sel = ws.ui.usage_provider_filter.is_none();
         let mut list = vec![div()
             .id("prov-menu-item-all")
             .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
             .px(px(10.0))
             .py(px(6.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .text_size(px(12.0))
-            .text_color(if ws.ui.usage_provider_filter.is_none() { t.accent } else { t.text_primary })
-            .bg(if ws.ui.usage_provider_filter.is_none() { t.tab_active_bg } else { crate::rgba_const(0x00000000) })
-            .hover(|s| s.bg(t.card_hover))
+            .text_color(t.text_primary)
+            .bg(if is_all_sel { t.row_selected } else { crate::rgba_const(0x00000000) })
+            .hover(|s| s.bg(t.row_hover))
             .child(i.t("usage.all_sources"))
+            .children(is_all_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.accent)))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|ws, _, _, cx| {
                 cx.stop_propagation();
                 ws.ui.usage_provider_filter = None;
@@ -512,27 +502,24 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 cx.notify();
             }))];
 
-        let provider_choices = if ws.ui.usage_provider_options.is_empty() {
-            &ws.ui.usage_provider_stats
-        } else {
-            &ws.ui.usage_provider_options
-        };
-        for (idx, stat) in provider_choices.iter().enumerate() {
-            let pid = stat.provider_id.clone();
-            let pname = stat.provider_name.clone();
+        for (idx, (pid, pname)) in provider_choices.into_iter().enumerate() {
             let is_sel = ws.ui.usage_provider_filter.as_deref() == Some(&pid);
             list.push(
                 div()
                     .id(gpui::ElementId::Name(format!("prov-menu-item-{}", idx).into()))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .text_size(px(12.0))
-                    .text_color(if is_sel { t.accent } else { t.text_primary })
-                    .bg(if is_sel { t.tab_active_bg } else { crate::rgba_const(0x00000000) })
-                    .hover(|s| s.bg(t.card_hover))
+                    .text_color(t.text_primary)
+                    .bg(if is_sel { t.row_selected } else { crate::rgba_const(0x00000000) })
+                    .hover(|s| s.bg(t.row_hover))
                     .child(pname)
+                    .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.accent)))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
                         cx.stop_propagation();
                         ws.ui.usage_provider_filter = Some(pid.clone());
@@ -545,53 +532,60 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             );
         }
 
-        Some(
-            div()
-                .id("usage-provider-menu-dropdown")
-                .on_mouse_down_out(cx.listener(|_ws, _, window, cx| {
-                    let entity = cx.entity().clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = entity.update(cx, |ws, cx| {
-                            ws.ui.usage_provider_menu_open = false;
-                            cx.notify();
-                        });
-                        window.refresh();
-                    });
-                }))
-                .absolute()
-                .top(px(42.0))
-                .left_0()
-                .w(px(180.0))
-                .max_h(px(240.0))
-                .overflow_y_scroll()
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.accent)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .children(list),
-        )
+        Some(div().flex().flex_col().gap(px(2.0)).children(list))
     } else {
         None
     };
 
-    // Floating Model Menu (if open)
-    let model_menu = if ws.ui.usage_model_menu_open {
+    let provider_dropdown = {
+        let mut drop = crate::components::MenuDrop::new(
+            "usage-provider-dropdown",
+            ws.ui.usage_provider_menu_open,
+            &t,
+            cx,
+        )
+        .menu_width(185.0)
+        .max_height(240.0)
+        .trigger(provider_trigger);
+        if let Some(menu) = provider_menu_list {
+            drop = drop.menu(menu);
+        }
+        drop.render(
+            |ws, was_open, _cx| {
+                ws.ui.usage_provider_menu_open = !was_open;
+                ws.ui.usage_model_menu_open = false;
+                ws.ui.usage_date_menu_open = false;
+                ws.ui.usage_status_menu_open = false;
+            },
+            |ws, _cx| {
+                ws.ui.usage_provider_menu_open = false;
+            },
+        )
+    };
+
+    // Floating Model Menu (Popup-backed via MenuDrop)
+    let model_menu_list = if ws.ui.usage_model_menu_open {
+        let model_choices: Vec<String> = if ws.ui.usage_model_options.is_empty() {
+            ws.ui.usage_model_stats.iter().map(|s| s.model.clone()).collect()
+        } else {
+            ws.ui.usage_model_options.iter().map(|s| s.model.clone()).collect()
+        };
+        let is_all_sel = ws.ui.usage_model_filter.is_none();
         let mut list = vec![div()
             .id("model-menu-item-all")
             .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
             .px(px(10.0))
             .py(px(6.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .text_size(px(12.0))
-            .text_color(if ws.ui.usage_model_filter.is_none() { t.accent } else { t.text_primary })
-            .bg(if ws.ui.usage_model_filter.is_none() { t.tab_active_bg } else { crate::rgba_const(0x00000000) })
-            .hover(|s| s.bg(t.card_hover))
+            .text_color(t.text_primary)
+            .bg(if is_all_sel { t.row_selected } else { crate::rgba_const(0x00000000) })
+            .hover(|s| s.bg(t.row_hover))
             .child(i.t("usage.all_models"))
+            .children(is_all_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.accent)))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|ws, _, _, cx| {
                 cx.stop_propagation();
                 ws.ui.usage_model_filter = None;
@@ -601,27 +595,25 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 cx.notify();
             }))];
 
-        let model_choices = if ws.ui.usage_model_options.is_empty() {
-            &ws.ui.usage_model_stats
-        } else {
-            &ws.ui.usage_model_options
-        };
-        for (idx, stat) in model_choices.iter().enumerate() {
-            let mname = stat.model.clone();
+        for (idx, mname) in model_choices.into_iter().enumerate() {
             let is_sel = ws.ui.usage_model_filter.as_deref() == Some(&mname);
             list.push(
                 div()
                     .id(gpui::ElementId::Name(format!("model-menu-item-{}", idx).into()))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .font_family(".AppleSystemUIFontMonospaced")
                     .text_size(px(11.5))
-                    .text_color(if is_sel { t.accent } else { t.text_primary })
-                    .bg(if is_sel { t.tab_active_bg } else { crate::rgba_const(0x00000000) })
-                    .hover(|s| s.bg(t.card_hover))
+                    .text_color(t.text_primary)
+                    .bg(if is_sel { t.row_selected } else { crate::rgba_const(0x00000000) })
+                    .hover(|s| s.bg(t.row_hover))
                     .child(mname.clone())
+                    .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.accent)))
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
                         cx.stop_propagation();
                         ws.ui.usage_model_filter = Some(mname.clone());
@@ -633,38 +625,35 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             );
         }
 
-        Some(
-            div()
-                .id("usage-model-menu-dropdown")
-                .on_mouse_down_out(cx.listener(|_ws, _, window, cx| {
-                    let entity = cx.entity().clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = entity.update(cx, |ws, cx| {
-                            ws.ui.usage_model_menu_open = false;
-                            cx.notify();
-                        });
-                        window.refresh();
-                    });
-                }))
-                .absolute()
-                .top(px(42.0))
-                .left_0()
-                .w(px(220.0))
-                .max_h(px(240.0))
-                .overflow_y_scroll()
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.accent)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .children(list),
-        )
+        Some(div().flex().flex_col().gap(px(2.0)).children(list))
     } else {
         None
+    };
+
+    let model_dropdown = {
+        let mut drop = crate::components::MenuDrop::new(
+            "usage-model-dropdown",
+            ws.ui.usage_model_menu_open,
+            &t,
+            cx,
+        )
+        .menu_width(225.0)
+        .max_height(240.0)
+        .trigger(model_trigger);
+        if let Some(menu) = model_menu_list {
+            drop = drop.menu(menu);
+        }
+        drop.render(
+            |ws, was_open, _cx| {
+                ws.ui.usage_model_menu_open = !was_open;
+                ws.ui.usage_provider_menu_open = false;
+                ws.ui.usage_date_menu_open = false;
+                ws.ui.usage_status_menu_open = false;
+            },
+            |ws, _cx| {
+                ws.ui.usage_model_menu_open = false;
+            },
+        )
     };
 
     div()
@@ -683,18 +672,8 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                         .items_center()
                         .gap(px(8.0))
                         .child(app_selector)
-                        .child(
-                            div()
-                                .relative()
-                                .child(provider_btn)
-                                .children(provider_menu.map(|menu| gpui::deferred(menu.occlude()))),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .child(model_btn)
-                                .children(model_menu.map(|menu| gpui::deferred(menu.occlude()))),
-                        ),
+                        .child(provider_dropdown)
+                        .child(model_dropdown),
                 )
                 .child(
                     div()
@@ -704,12 +683,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                         .child(auto_scan_toggle)
                         .child(sync_sessions_btn)
                         .child(refresh_interval_btn)
-                        .child(
-                            div()
-                                .relative()
-                                .child(date_range_btn)
-                                .children(date_menu.map(|menu| gpui::deferred(menu.occlude()))),
-                        )
+                        .child(date_dropdown)
                         .child(refresh_btn),
                 ),
         )

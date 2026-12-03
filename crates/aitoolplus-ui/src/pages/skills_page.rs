@@ -2369,50 +2369,211 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
 
             let is_repo_open = ws.ui.skill_store_repo_dropdown_open;
             let is_status_open = ws.ui.skill_store_status_dropdown_open;
+            let current_repo_filter = ws.ui.skill_store_repo_filter.clone();
+            let current_status_filter = ws.ui.skill_store_status_filter.clone();
 
-            let repo_dropdown_btn = button_with_icon_l(
-                "store-repo-filter-btn",
-                if is_repo_open {
-                    crate::icons::CHEVRON_UP_SVG
-                } else {
-                    crate::icons::CHEVRON_DOWN_SVG
-                },
-                repo_btn_label,
-                ButtonVariant::Secondary,
-                &t,
-                cx,
-                move |ws, _, _, cx| {
+            let repo_trigger = div()
+                .id("store-repo-filter-btn")
+                .cursor_pointer()
+                .h(px(30.0))
+                .px(px(12.0))
+                .rounded(px(8.0))
+                .bg(t.tab_active_bg)
+                .border_1()
+                .border_color(if is_repo_open { t.card_border_hover } else { t.card_border })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.card_hover).border_color(t.card_border_hover))
+                .child(crate::icons::svg_icon(
                     if is_repo_open {
-                        ws.ui.skill_store_repo_dropdown_open = false;
+                        crate::icons::CHEVRON_UP_SVG
                     } else {
-                        ws.ui.skill_store_repo_dropdown_open = true;
-                        ws.ui.skill_store_status_dropdown_open = false;
-                    }
-                    cx.notify();
-                },
-            );
+                        crate::icons::CHEVRON_DOWN_SVG
+                    },
+                    px(13.0),
+                    t.text_secondary,
+                ))
+                .child(repo_btn_label);
 
-            let status_dropdown_btn = button_with_icon_l(
-                "store-status-filter-btn",
-                if is_status_open {
-                    crate::icons::CHEVRON_UP_SVG
-                } else {
-                    crate::icons::CHEVRON_DOWN_SVG
-                },
-                status_btn_label,
-                ButtonVariant::Secondary,
-                &t,
-                cx,
-                move |ws, _, _, cx| {
-                    if is_status_open {
+            let repo_menu_list = if is_repo_open {
+                let mut rows = Vec::new();
+                let is_all = current_repo_filter == "all";
+                rows.push(
+                    div()
+                        .id("store-repo-opt-all")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .text_size(px(12.5))
+                        .text_color(t.text_primary)
+                        .bg(if is_all { t.row_selected } else { gpui::rgba(0x00000000) })
+                        .hover(|h| h.bg(t.row_hover))
+                        .child(i.t("skills.all_repositories"))
+                        .children(is_all.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|ws, _, _, cx| {
+                            cx.stop_propagation();
+                            ws.ui.skill_store_repo_filter = "all".to_string();
+                            ws.ui.skill_store_repo_dropdown_open = false;
+                            cx.notify();
+                        })),
+                );
+                for repo in &store.settings.repos {
+                    let repo_tag = format!("{}/{}", repo.owner, repo.name);
+                    let repo_tag_click = repo_tag.clone();
+                    let is_sel = current_repo_filter == repo_tag;
+                    let opt_id = format!("store-repo-opt-{}", repo_tag);
+                    rows.push(
+                        div()
+                            .id(gpui::SharedString::from(opt_id))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .text_size(px(12.5))
+                            .text_color(t.text_primary)
+                            .bg(if is_sel { t.row_selected } else { gpui::rgba(0x00000000) })
+                            .hover(|h| h.bg(t.row_hover))
+                            .child(repo_tag)
+                            .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                                cx.stop_propagation();
+                                ws.ui.skill_store_repo_filter = repo_tag_click.clone();
+                                ws.ui.skill_store_repo_dropdown_open = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+                Some(div().flex().flex_col().gap(px(2.0)).children(rows))
+            } else {
+                None
+            };
+
+            let repo_dropdown_btn = {
+                let mut drop = crate::components::MenuDrop::new(
+                    "store-repo-dropdown",
+                    is_repo_open,
+                    &t,
+                    cx,
+                )
+                .align_end(true)
+                .menu_width(250.0)
+                .max_height(280.0)
+                .trigger(repo_trigger);
+                if let Some(menu) = repo_menu_list {
+                    drop = drop.menu(menu);
+                }
+                drop.render(
+                    |ws, was_open, _cx| {
+                        ws.ui.skill_store_repo_dropdown_open = !was_open;
                         ws.ui.skill_store_status_dropdown_open = false;
-                    } else {
-                        ws.ui.skill_store_status_dropdown_open = true;
+                    },
+                    |ws, _cx| {
                         ws.ui.skill_store_repo_dropdown_open = false;
-                    }
-                    cx.notify();
-                },
-            );
+                    },
+                )
+            };
+
+            let status_trigger = div()
+                .id("store-status-filter-btn")
+                .cursor_pointer()
+                .h(px(30.0))
+                .px(px(12.0))
+                .rounded(px(8.0))
+                .bg(t.tab_active_bg)
+                .border_1()
+                .border_color(if is_status_open { t.card_border_hover } else { t.card_border })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.card_hover).border_color(t.card_border_hover))
+                .child(crate::icons::svg_icon(
+                    if is_status_open {
+                        crate::icons::CHEVRON_UP_SVG
+                    } else {
+                        crate::icons::CHEVRON_DOWN_SVG
+                    },
+                    px(13.0),
+                    t.text_secondary,
+                ))
+                .child(status_btn_label);
+
+            let status_menu_list = if is_status_open {
+                let status_options = [
+                    ("all", i.t("skills.all_status")),
+                    ("installed", i.t("skills.installed")),
+                    ("uninstalled", i.t("skills.uninstalled")),
+                ];
+                let mut rows = Vec::new();
+                for (opt_val, opt_label) in status_options {
+                    let is_sel = current_status_filter == opt_val;
+                    let opt_val_str = opt_val.to_string();
+                    let opt_id = format!("store-status-opt-{}", opt_val);
+                    rows.push(
+                        div()
+                            .id(gpui::SharedString::from(opt_id))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .text_size(px(12.5))
+                            .text_color(t.text_primary)
+                            .bg(if is_sel { t.row_selected } else { gpui::rgba(0x00000000) })
+                            .hover(|h| h.bg(t.row_hover))
+                            .child(opt_label)
+                            .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                                cx.stop_propagation();
+                                ws.ui.skill_store_status_filter = opt_val_str.clone();
+                                ws.ui.skill_store_status_dropdown_open = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+                Some(div().flex().flex_col().gap(px(2.0)).children(rows))
+            } else {
+                None
+            };
+
+            let status_dropdown_btn = {
+                let mut drop = crate::components::MenuDrop::new(
+                    "store-status-dropdown",
+                    is_status_open,
+                    &t,
+                    cx,
+                )
+                .align_end(true)
+                .menu_width(148.0)
+                .trigger(status_trigger);
+                if let Some(menu) = status_menu_list {
+                    drop = drop.menu(menu);
+                }
+                drop.render(
+                    |ws, was_open, _cx| {
+                        ws.ui.skill_store_status_dropdown_open = !was_open;
+                        ws.ui.skill_store_repo_dropdown_open = false;
+                    },
+                    |ws, _cx| {
+                        ws.ui.skill_store_status_dropdown_open = false;
+                    },
+                )
+            };
 
             let manage_repos_btn = button_with_icon_l(
                 "store-manage-repos-btn",
@@ -2601,162 +2762,6 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
                         .overflow_hidden()
                         .child(v_list),
                 );
-            }
-
-            // Dropdown menus
-            if ws.ui.skill_store_repo_dropdown_open {
-                let backdrop = div()
-                    .id("store-repo-backdrop")
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.ui.skill_store_repo_dropdown_open = false;
-                        cx.notify();
-                    }));
-
-                let mut menu = div()
-                    .id("store-repo-menu")
-                    .occlude()
-                    .absolute()
-                    .top(px(85.0))
-                    .right(px(240.0))
-                    .w(px(250.0))
-                    .max_h(px(280.0))
-                    .overflow_y_scroll()
-                    .p(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(t.card_border)
-                    .shadow_xl()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-
-                let is_all = ws.ui.skill_store_repo_filter == "all";
-                menu = menu.child(
-                    div()
-                        .id("store-repo-opt-all")
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .text_size(px(12.5))
-                        .text_color(if is_all { t.accent } else { t.text_primary })
-                        .bg(if is_all { t.card_hover } else { gpui::rgba(0x00000000) })
-                        .hover(|h| h.bg(t.card_hover))
-                        .child(i.t("skills.all_repositories"))
-                        .children(is_all.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            ws.ui.skill_store_repo_filter = "all".to_string();
-                            ws.ui.skill_store_repo_dropdown_open = false;
-                            cx.notify();
-                        })),
-                );
-
-                for repo in &store.settings.repos {
-                    let repo_tag = format!("{}/{}", repo.owner, repo.name);
-                    let repo_tag_click = repo_tag.clone();
-                    let is_sel = ws.ui.skill_store_repo_filter == repo_tag;
-                    let opt_id = format!("store-repo-opt-{}", repo_tag);
-                    menu = menu.child(
-                        div()
-                            .id(gpui::SharedString::from(opt_id))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(4.0))
-                            .text_size(px(12.5))
-                            .text_color(if is_sel { t.accent } else { t.text_primary })
-                            .bg(if is_sel { t.card_hover } else { gpui::rgba(0x00000000) })
-                            .hover(|h| h.bg(t.card_hover))
-                            .child(repo_tag)
-                            .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
-                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                ws.ui.skill_store_repo_filter = repo_tag_click.clone();
-                                ws.ui.skill_store_repo_dropdown_open = false;
-                                cx.notify();
-                            })),
-                    );
-                }
-
-                section = section.child(backdrop).child(menu);
-            }
-
-            if ws.ui.skill_store_status_dropdown_open {
-                let backdrop = div()
-                    .id("store-status-backdrop")
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.ui.skill_store_status_dropdown_open = false;
-                        cx.notify();
-                    }));
-
-                let mut menu = div()
-                    .id("store-status-menu")
-                    .occlude()
-                    .absolute()
-                    .top(px(85.0))
-                    .right(px(160.0))
-                    .w(px(140.0))
-                    .p(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(t.card_border)
-                    .shadow_xl()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-
-                let status_options = [
-                    ("all", i.t("skills.all_status")),
-                    ("installed", i.t("skills.installed")),
-                    ("uninstalled", i.t("skills.uninstalled")),
-                ];
-
-                for (opt_val, opt_label) in status_options {
-                    let is_sel = ws.ui.skill_store_status_filter == opt_val;
-                    let opt_val_str = opt_val.to_string();
-                    let opt_id = format!("store-status-opt-{}", opt_val);
-                    menu = menu.child(
-                        div()
-                            .id(gpui::SharedString::from(opt_id))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(4.0))
-                            .text_size(px(12.5))
-                            .text_color(if is_sel { t.accent } else { t.text_primary })
-                            .bg(if is_sel { t.card_hover } else { gpui::rgba(0x00000000) })
-                            .hover(|h| h.bg(t.card_hover))
-                            .child(opt_label)
-                            .children(is_sel.then(|| crate::icons::svg_icon(crate::icons::CHECK_SVG, px(12.0), t.accent)))
-                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                ws.ui.skill_store_status_filter = opt_val_str.clone();
-                                ws.ui.skill_store_status_dropdown_open = false;
-                                cx.notify();
-                            })),
-                    );
-                }
-
-                section = section.child(backdrop).child(menu);
             }
         }
         SkillStoreSource::SkillsSh => {

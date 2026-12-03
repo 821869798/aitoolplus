@@ -4,6 +4,7 @@
 //! from flyclip's guidelines).
 
 use gpui::{Animation, AnimationExt, ClickEvent, Context, IntoElement, Rgba, SharedString, Window, div, prelude::*, px};
+use gpui_kit::base::Popup;
 
 use crate::theme::Theme;
 
@@ -1481,6 +1482,7 @@ pub struct MenuDrop<'a, 'v, V: 'static> {
     menu: Option<gpui::AnyElement>,
     align_end: bool,
     menu_w: Option<f32>,
+    max_h: Option<f32>,
 }
 
 impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
@@ -1499,6 +1501,7 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
             menu: None,
             align_end: false,
             menu_w: None,
+            max_h: None,
         }
     }
 
@@ -1522,6 +1525,11 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
         self
     }
 
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_h = Some(height);
+        self
+    }
+
     pub fn render(
         self,
         on_toggle: impl Fn(&mut V, bool, &mut gpui::App) + 'static,
@@ -1529,339 +1537,73 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
     ) -> gpui::AnyElement {
         let open = self.open;
         let id = self.id.clone();
-        let mut root = div().relative().child(
-            div()
-                .id(id)
-                .cursor_pointer()
-                .on_mouse_down(gpui::MouseButton::Left, {
-                    let entity = self.cx.entity().clone();
-                    move |_ev, _, cx| {
-                        cx.stop_propagation();
-                        let _ = entity.update(cx, |view, cx| on_toggle(view, open, cx));
-                        cx.notify(entity.entity_id());
-                    }
-                })
-                .child(self.trigger.unwrap_or_else(|| div().into_any_element())),
-        );
+        let entity = self.cx.entity().clone();
+        let trigger_entity = entity.clone();
+
+        let trigger_wrap = div()
+            .id(id.clone())
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, move |_ev, _, cx| {
+                cx.stop_propagation();
+                let _ = trigger_entity.update(cx, |view, cx| on_toggle(view, open, cx));
+                cx.notify(trigger_entity.entity_id());
+            })
+            .child(self.trigger.unwrap_or_else(|| div().into_any_element()));
+
+        let mut popup = Popup::new(SharedString::from(format!("{id}-popup")), trigger_wrap)
+            .anchor(if self.align_end {
+                gpui::Anchor::TopRight
+            } else {
+                gpui::Anchor::TopLeft
+            })
+            .offset(px(4.0));
+
         if open {
             if let Some(menu) = self.menu {
-                let entity = self.cx.entity().clone();
                 let on_close = std::rc::Rc::new(on_close);
+                let out_entity = entity.clone();
+                let out_close = on_close.clone();
+                let esc_entity = entity;
+                let esc_close = on_close;
+
                 let mut panel = div()
-                    .id(SharedString::from(format!("{}-menu", self.id)))
-                    .occlude()
-                    .absolute()
-                    .top(px(36.0))
+                    .id(SharedString::from(format!("{id}-menu")))
                     .min_w(px(self.menu_w.unwrap_or(160.0)))
                     .bg(self.t.card_bg)
                     .border_1()
                     .border_color(self.t.card_border)
-                    .rounded(px(6.0))
-                    .shadow_xl()
-                    .p(px(4.0))
+                    .rounded(px(10.0))
+                    .shadow_lg()
+                    .p(px(5.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .on_mouse_down_out({
-                        let on_close = on_close.clone();
-                        move |_ev, window, cx| {
-                            let entity = entity.clone();
-                            let on_close = on_close.clone();
-                            window.defer(cx, move |window, cx| {
-                                let _ = entity.update(cx, |view, cx| on_close(view, cx));
-                                cx.notify(entity.entity_id());
-                                window.refresh();
-                            });
-                        }
-                    })
-                    .child(menu);
-                panel = if self.align_end {
-                    panel.right_0()
-                } else {
-                    panel.left_0()
-                };
-                root = root.child(gpui::deferred(panel));
-            }
-        }
-        root.into_any_element()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Fused Combobox (Searchable Select / Autocomplete)
-// ---------------------------------------------------------------------------
-
-/// A reusable fused combobox component (input field + dropdown options fused into one).
-/// The trigger box itself is the editable text input with clear '✕' and toggle chevron '∨'/'∧'.
-/// The floating options list uses `gpui::deferred` to overlay above all subsequent content
-/// without pushing down elements below.
-pub fn fused_combobox<V: 'static>(
-    id: impl Into<SharedString>,
-    label: Option<impl Into<SharedString>>,
-    input_entity: gpui::Entity<crate::text_input::TextInput>,
-    is_open: bool,
-    is_typing: bool,
-    options: Vec<String>,
-    empty_hint: Option<impl Into<SharedString>>,
-    theme: &Theme,
-    cx: &mut Context<V>,
-    on_open: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    on_close: impl Fn(&mut V, &mut Context<V>) + 'static,
-    on_clear: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    on_select: impl Fn(&mut V, String, &mut Window, &mut Context<V>) + 'static,
-) -> gpui::AnyElement {
-    let t = theme.clone();
-    let id_str: SharedString = id.into();
-    let current_text = input_entity.read(cx).text().trim().to_string();
-    let has_val = !current_text.is_empty();
-
-    let on_open = std::rc::Rc::new(on_open);
-    let on_close = std::rc::Rc::new(on_close);
-    let on_clear = std::rc::Rc::new(on_clear);
-    let on_select = std::rc::Rc::new(on_select);
-
-    let mut col = div()
-        .id(SharedString::from(format!("{id_str}-col")))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .flex_1()
-        .min_w(px(0.0))
-        .relative();
-
-    let has_label = label.is_some();
-    if let Some(lbl) = label {
-        col = col.child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(t.text_secondary)
-                .child(lbl.into()),
-        );
-    }
-
-    let on_open_click = on_open.clone();
-    let on_close_click = on_close.clone();
-    let mut trigger_box = div()
-        .id(id_str.clone())
-        .h(px(34.0))
-        .w_full()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(if is_open { t.accent } else { t.input_border })
-        .bg(t.input_bg)
-        .flex()
-        .items_center()
-        .justify_between()
-        .hover(|h| h.border_color(if is_open { t.accent } else { t.card_border_hover }))
-        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, window, cx| {
-            cx.stop_propagation();
-            if is_open {
-                on_close_click(view, cx);
-            } else {
-                on_open_click(view, window, cx);
-            }
-        }));
-
-    let on_open_input = on_open.clone();
-    let input_wrapper = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
-        .flex()
-        .items_center()
-        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, window, cx| {
-            cx.stop_propagation();
-            if !is_open {
-                on_open_input(view, window, cx);
-            }
-        }))
-        .child(input_entity.clone());
-
-    let mut right_icons = div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .pr(px(6.0))
-        .flex_none();
-
-    if has_val {
-        let on_clear_click = on_clear.clone();
-        right_icons = right_icons.child(
-            div()
-                .id(SharedString::from(format!("{id_str}-clear-btn")))
-                .cursor_pointer()
-                .px(px(4.0))
-                .py(px(2.0))
-                .rounded(px(3.0))
-                .text_size(px(12.0))
-                .text_color(t.text_muted)
-                .hover(|h| h.text_color(t.text_primary))
-                .child("✕")
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    on_clear_click(view, window, cx);
-                })),
-        );
-    }
-
-    let on_open_chevron = on_open.clone();
-    let on_close_chevron = on_close.clone();
-    right_icons = right_icons.child(
-        div()
-            .id(SharedString::from(format!("{id_str}-chevron-btn")))
-            .cursor_pointer()
-            .px(px(4.0))
-            .py(px(4.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                gpui::svg()
-                    .data(if is_open {
-                        crate::icons::CHEVRON_UP_SVG
-                    } else {
-                        crate::icons::CHEVRON_DOWN_SVG
-                    })
-                    .size(px(12.0))
-                    .text_color(if is_open { t.accent } else { t.text_muted }),
-            )
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                if is_open {
-                    on_close_chevron(view, cx);
-                } else {
-                    on_open_chevron(view, window, cx);
-                }
-            })),
-    );
-
-    trigger_box = trigger_box.child(input_wrapper).child(right_icons);
-    col = col.child(trigger_box);
-
-    if is_open {
-        let top_offset = if has_label { px(60.0) } else { px(38.0) };
-        let on_close_out = on_close.clone();
-        let mut dropdown_menu = div()
-            .id(SharedString::from(format!("{id_str}-menu")))
-            .occlude()
-            .absolute()
-            .top(top_offset)
-            .left_0()
-            .w_full()
-            .rounded(px(8.0))
-            .bg(t.card_bg)
-            .border_1()
-            .border_color(t.accent)
-            .shadow_xl()
-            .p(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .on_mouse_down_out({
-                let entity = cx.entity().clone();
-                move |_ev, window, cx| {
-                    let entity = entity.clone();
-                    let on_close_out = on_close_out.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = entity.update(cx, |view, cx| {
-                            on_close_out(view, cx);
+                    .on_mouse_down_out(move |_ev, window, cx| {
+                        let out_entity = out_entity.clone();
+                        let out_close = out_close.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = out_entity.update(cx, |view, cx| out_close(view, cx));
+                            cx.notify(out_entity.entity_id());
+                            window.refresh();
                         });
-                        window.refresh();
+                    })
+                    .on_key_down(move |ev: &gpui::KeyDownEvent, _, cx| {
+                        if ev.keystroke.key == "escape" {
+                            let _ = esc_entity.update(cx, |view, cx| esc_close(view, cx));
+                            cx.notify(esc_entity.entity_id());
+                        }
                     });
-                }
-            });
 
-        let filtered_options: Vec<String> = if !is_typing {
-            options
-        } else {
-            let search_lower = current_text.to_lowercase();
-            options
-                .into_iter()
-                .filter(|opt| search_lower.is_empty() || opt.to_lowercase().contains(&search_lower))
-                .collect()
-        };
-
-        let mut list_container = div()
-            .id(SharedString::from(format!("{id_str}-list")))
-            .max_h(px(200.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
-
-        if filtered_options.is_empty() {
-            let no_matches = empty_hint
-                .map(|h| h.into())
-                .unwrap_or_else(|| SharedString::from("无匹配项"));
-            list_container = list_container.child(
-                div()
-                    .py(px(12.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(t.text_muted)
-                    .child(no_matches),
-            );
-        } else {
-            for (idx, opt) in filtered_options.into_iter().enumerate() {
-                let is_sel = current_text == opt;
-                let opt_for_click = opt.clone();
-                let on_select_click = on_select.clone();
-                let mut opt_row = div()
-                    .id(SharedString::from(format!("{id_str}-opt-{idx}")))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .text_color(if is_sel { t.accent } else { t.text_primary })
-                    .bg(if is_sel { t.accent_subtle } else { t.card_bg })
-                    .hover(|h| h.bg(t.row_hover))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_weight(if is_sel {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .child(opt.clone()),
-                    );
-
-                if is_sel {
-                    opt_row = opt_row.child(
-                        gpui::svg()
-                            .data(crate::icons::CHECK_SVG)
-                            .size(px(12.0))
-                            .text_color(t.accent)
-                            .flex_none(),
-                    );
+                if let Some(max_h) = self.max_h {
+                    panel = panel.max_h(px(max_h)).overflow_y_scroll();
                 }
 
-                opt_row = opt_row.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    on_select_click(view, opt_for_click.clone(), window, cx);
-                }));
-
-                list_container = list_container.child(opt_row);
+                popup = popup.content(panel.child(menu));
             }
         }
 
-        dropdown_menu = dropdown_menu.child(list_container);
-        col = col.child(gpui::deferred(dropdown_menu));
+        popup.into_any_element()
     }
-
-    col.into_any_element()
 }
 
 // ---------------------------------------------------------------------------

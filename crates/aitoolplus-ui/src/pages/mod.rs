@@ -1493,6 +1493,36 @@ impl WorkspaceState {
             || self.usage_editing_pricing.is_some()
     }
 
+    pub fn close_all_modals(&mut self) {
+        self.provider_dialog = None;
+        self.prompt_dialog = None;
+        self.mcp_dialog = None;
+        self.confirm = None;
+        self.rename_dialog = None;
+        self.session_cleanup_dialog = None;
+        self.backup_rename_dialog = None;
+        self.runtime_edit_dialog = None;
+        self.skill_detail_dialog = None;
+        self.selected_skill_id = None;
+        self.skill_editing_metadata = None;
+        self.skill_adding_tag = None;
+        self.skill_git_modal = None;
+        self.skill_store_repo_manager_open = false;
+        self.selected_mcp_id = None;
+        self.mcp_import_json_modal = None;
+        self.mcp_import_existing_modal = false;
+        self.mcp_editing_metadata = None;
+        self.mcp_adding_tag = None;
+        self.antigravity_dialog = None;
+        self.antigravity_details_account = None;
+        self.antigravity_device_account = None;
+        self.antigravity_editing_label = None;
+        self.update_install_confirm_dialog = None;
+        self.codex_unify_dialog = None;
+        self.gateway_selected_request = None;
+        self.usage_editing_pricing = None;
+    }
+
     /// Resolve or lazily create the common-config editor for a tool.
     /// `current` is the persisted common config text, read by the caller.
     pub fn common_editor(
@@ -1549,6 +1579,9 @@ pub fn modal_scaffold_custom(
     modal_scaffold_sized(theme, title, width, Some(px(720.0)), body, cx, on_close)
 }
 
+pub struct ModalFocusHandle(pub gpui::FocusHandle);
+impl gpui::Global for ModalFocusHandle {}
+
 pub fn modal_scaffold_sized(
     theme: &Theme,
     title: &str,
@@ -1558,10 +1591,13 @@ pub fn modal_scaffold_sized(
     cx: &mut Context<Workspace>,
     on_close: impl Fn(&mut Workspace, &ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> gpui::AnyElement {
+    use gpui_kit::base::FocusTrapElement as _;
+
     let t = theme.clone();
     let on_close = std::rc::Rc::new(on_close);
     let on_close_backdrop = on_close.clone();
     let on_close_button = on_close.clone();
+    let modal_focus = cx.try_global::<ModalFocusHandle>().map(|g| g.0.clone());
 
     let backdrop = div()
         .id("modal-backdrop")
@@ -1581,11 +1617,11 @@ pub fn modal_scaffold_sized(
         .max_w(gpui::relative(0.92))
         .max_h(gpui::relative(0.90))
         .p(px(20.0))
-        .rounded(px(12.0))
+        .rounded(px(14.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
-        .shadow_lg()
+        .shadow_xl()
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -1596,7 +1632,13 @@ pub fn modal_scaffold_sized(
         .on_click(|_, _, cx| {
             // stop clicks inside the dialog from closing it
             cx.stop_propagation();
-        });
+        })
+        .on_key_down(cx.listener(|ws, ev: &gpui::KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "escape" {
+                ws.ui.close_all_modals();
+                cx.notify();
+            }
+        }));
 
     if let Some(h) = height {
         dialog = dialog.h(h);
@@ -1621,27 +1663,11 @@ pub fn modal_scaffold_sized(
                     "modal-close",
                     crate::icons::X_SVG,
                     "Close",
-                    true,
+                    false,
                     theme,
                     cx,
                     move |ws, ev, window, cx| {
-                        ws.ui.provider_dialog = None;
-                        ws.ui.prompt_dialog = None;
-                        ws.ui.mcp_dialog = None;
-                        ws.ui.confirm = None;
-                        ws.ui.rename_dialog = None;
-                        ws.ui.session_cleanup_dialog = None;
-                        ws.ui.antigravity_dialog = None;
-                        ws.ui.antigravity_details_account = None;
-                        ws.ui.antigravity_device_account = None;
-                        ws.ui.antigravity_editing_label = None;
-                        ws.ui.skill_detail_dialog = None;
-                        ws.ui.selected_skill_id = None;
-                        ws.ui.skill_editing_metadata = None;
-                        ws.ui.skill_adding_tag = None;
-                        ws.ui.skill_git_modal = None;
-                        ws.ui.runtime_edit_dialog = None;
-                        ws.ui.usage_editing_pricing = None;
+                        ws.ui.close_all_modals();
                         on_close_button(ws, ev, window, cx);
                         cx.notify();
                     },
@@ -1656,7 +1682,16 @@ pub fn modal_scaffold_sized(
                 .child(body),
         );
 
-    backdrop.child(dialog).into_any_element()
+    let dialog_el: gpui::AnyElement = if let Some(fh) = modal_focus {
+        dialog
+            .track_focus(&fh)
+            .focus_trap("workspace-modal-trap", &fh)
+            .into_any_element()
+    } else {
+        dialog.into_any_element()
+    };
+
+    backdrop.child(dialog_el).into_any_element()
 }
 
 pub fn render_confirm_dialog(

@@ -242,48 +242,272 @@ pub fn render_session_detail(
         ));
     }
 
-    // Actions Dropdown Trigger (constant dimensions, zero layout shift)
+    // Actions Dropdown Trigger (Popup-backed via MenuDrop)
     let btn_bg = if is_actions_menu_open { t.card_hover } else { t.tab_active_bg };
-    let btn_border = if is_actions_menu_open { t.accent } else { t.card_border };
-    let btn_text = if is_actions_menu_open { t.accent } else { t.text_primary };
+    let btn_border = if is_actions_menu_open { t.card_border_hover } else { t.card_border };
+    let btn_text = t.text_primary;
 
-    right_actions = right_actions.child(
-        div()
-            .id("sess-actions-dropdown-trigger")
-            .cursor_pointer()
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(6.0))
-            .bg(btn_bg)
-            .border_1()
-            .border_color(btn_border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .text_size(px(12.5))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(btn_text)
-            .hover(|h| h.bg(t.card_hover))
-            .on_click(cx.listener(move |ws, _, _, cx| {
-                if is_actions_menu_open {
+    let actions_trigger = div()
+        .id("sess-actions-dropdown-trigger")
+        .cursor_pointer()
+        .h(px(30.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .bg(btn_bg)
+        .border_1()
+        .border_color(btn_border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(btn_text)
+        .hover(|h| h.bg(t.card_hover).border_color(t.card_border_hover))
+        .child(i.t("session_detail.actions"))
+        .child(crate::icons::svg_icon(
+            if is_actions_menu_open {
+                crate::icons::CHEVRON_UP_SVG
+            } else {
+                crate::icons::CHEVRON_DOWN_SVG
+            },
+            px(12.0),
+            t.text_secondary,
+        ));
+
+    let actions_menu_list = if is_actions_menu_open {
+        let meta_c = meta.clone();
+        let sid = meta.session_id.clone();
+        let source_p = meta.source_path.clone();
+
+        let mut menu = div().flex().flex_col().gap(px(2.0));
+
+        // 1. Rename
+        let meta_for_rename = meta_c.clone();
+        menu = menu.child(
+            div()
+                .id("menu-rename-btn")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.row_hover))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, window, cx| {
+                    cx.stop_propagation();
                     ws.ui.session_actions_menu_open = false;
-                } else {
-                    ws.ui.session_actions_menu_open = true;
-                }
-                cx.notify();
-            }))
-            .child(i.t("session_detail.actions"))
-            .child(crate::icons::svg_icon(
-                if is_actions_menu_open {
-                    crate::icons::CHEVRON_UP_SVG
-                } else {
-                    crate::icons::CHEVRON_DOWN_SVG
-                },
-                px(12.0),
-                btn_text,
-            )),
-    );
+                    let current = session::sidecar_title(&meta_for_rename)
+                        .or_else(|| meta_for_rename.title.clone())
+                        .unwrap_or_default();
+                    let input = cx.new(|cx| {
+                        let mut inp = TextInput::new("输入新标题…", cx);
+                        inp.set_text_silent(current, cx);
+                        inp.focus_handle.focus(window, cx);
+                        inp.start_blink(cx);
+                        inp
+                    });
+                    ws.ui.rename_dialog = Some((meta_for_rename.clone(), input));
+                    cx.notify();
+                }))
+                .child(crate::icons::svg_icon(crate::icons::PENCIL_SVG, px(12.0), t.text_secondary))
+                .child(i.t("session_detail.rename_session")),
+        );
+
+        // 2. Export JSON
+        let meta_for_json = meta_c.clone();
+        menu = menu.child(
+            div()
+                .id("menu-export-json-btn")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.row_hover))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                    cx.stop_propagation();
+                    ws.ui.session_actions_menu_open = false;
+                    match session::export_session(&ws.paths, &meta_for_json) {
+                        Ok(json) => {
+                            let out = ws.paths.app_data.join(format!("session-{}.json", meta_for_json.session_id));
+                            match std::fs::write(&out, json) {
+                                Ok(()) => {
+                                    let msg = ws.i18n.raw(
+                                        &format!("已导出 JSON 到 {}", out.display()),
+                                        &format!("exported JSON to {}", out.display()),
+                                    ).to_string();
+                                    ws.ui.toast(msg, false);
+                                }
+                                Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
+                            }
+                        }
+                        Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
+                    }
+                    cx.notify();
+                }))
+                .child(crate::icons::svg_icon(crate::icons::DOWNLOAD_SVG, px(12.0), t.text_secondary))
+                .child(i.t("session_detail.export_json")),
+        );
+
+        // 3. Export Markdown
+        let meta_for_md = meta_c.clone();
+        menu = menu.child(
+            div()
+                .id("menu-export-md-btn")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.row_hover))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                    cx.stop_propagation();
+                    ws.ui.session_actions_menu_open = false;
+                    match session::export_session_markdown(&ws.paths, &meta_for_md) {
+                        Ok(md) => {
+                            let out = ws.paths.app_data.join(format!("session-{}.md", meta_for_md.session_id));
+                            match std::fs::write(&out, md) {
+                                Ok(()) => {
+                                    let msg = ws.i18n.raw(
+                                        &format!("已导出 Markdown 到 {}", out.display()),
+                                        &format!("exported Markdown to {}", out.display()),
+                                    ).to_string();
+                                    ws.ui.toast(msg, false);
+                                }
+                                Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
+                            }
+                        }
+                        Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
+                    }
+                    cx.notify();
+                }))
+                .child(crate::icons::svg_icon(crate::icons::FILE_TEXT_SVG, px(12.0), t.text_secondary))
+                .child(i.t("session_detail.export_markdown")),
+        );
+
+        // 4. Reveal in explorer
+        let p_clone = source_p.clone();
+        menu = menu.child(
+            div()
+                .id("menu-reveal-btn")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(t.text_primary)
+                .hover(|h| h.bg(t.row_hover))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                    cx.stop_propagation();
+                    ws.ui.session_actions_menu_open = false;
+                    let path = std::path::PathBuf::from(&p_clone);
+                    if path.exists() {
+                        reveal_in_explorer(&path);
+                    } else {
+                        ws.ui.toast(ws.i18n.t("session_detail.source_file_not_found").to_string(), true);
+                    }
+                    cx.notify();
+                }))
+                .child(crate::icons::svg_icon(crate::icons::FOLDER_SVG, px(12.0), t.text_secondary))
+                .child(i.t("session_detail.reveal_in_explorer")),
+        );
+
+        menu = menu.child(div().h(px(1.0)).bg(t.card_border).my(px(2.0)));
+
+        // 5. Delete session
+        let sid_del = sid.clone();
+        let meta_del = meta_c.clone();
+        menu = menu.child(
+            div()
+                .id("menu-delete-btn")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(t.danger)
+                .hover(|h| h.bg(t.danger_subtle))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
+                    cx.stop_propagation();
+                    ws.ui.session_actions_menu_open = false;
+                    let action = if meta_del.provider_id.starts_with("antigravity") {
+                        let session = aitoolplus_core::antigravity::AntigravitySessionMeta {
+                            session_id: meta_del.session_id.clone(),
+                            source: meta_del
+                                .provider_id
+                                .strip_prefix("antigravity:")
+                                .unwrap_or("cli")
+                                .to_string(),
+                            title: meta_del.title.clone().unwrap_or_default(),
+                            preview: meta_del.summary.clone().unwrap_or_default(),
+                            project_dir: meta_del.project_dir.clone(),
+                            last_active_at: meta_del.last_active_at,
+                            step_count: 0,
+                            source_path: meta_del.source_path.clone(),
+                            resume_command: meta_del.resume_command.clone(),
+                        };
+                        super::ConfirmAction::DeleteAntigravitySession { session }
+                    } else {
+                        super::ConfirmAction::DeleteSession { tool, id: sid_del.clone() }
+                    };
+                    ws.ui.confirm = Some(super::ConfirmState {
+                        title: ws.i18n.t("session_detail.delete_session").to_string(),
+                        message: ws.i18n.t("session_detail.delete_this_session_this").to_string(),
+                        action,
+                    });
+                    cx.notify();
+                }))
+                .child(crate::icons::svg_icon(crate::icons::TRASH_SVG, px(12.0), t.danger))
+                .child(i.t("session_detail.delete_session")),
+        );
+
+        Some(menu)
+    } else {
+        None
+    };
+
+    let actions_dropdown = {
+        let mut drop = crate::components::MenuDrop::new(
+            "session-actions-dropdown",
+            is_actions_menu_open,
+            &t,
+            cx,
+        )
+        .align_end(true)
+        .menu_width(168.0)
+        .trigger(actions_trigger);
+        if let Some(menu) = actions_menu_list {
+            drop = drop.menu(menu);
+        }
+        drop.render(
+            |ws, was_open, _cx| {
+                ws.ui.session_actions_menu_open = !was_open;
+            },
+            |ws, _cx| {
+                ws.ui.session_actions_menu_open = false;
+            },
+        )
+    };
+
+    right_actions = right_actions.child(actions_dropdown);
 
     row1 = row1.child(left_info).child(right_actions);
     top_bar = top_bar.child(row1);
@@ -508,241 +732,6 @@ pub fn render_session_detail(
     }
 
     section = section.child(msg_container);
-
-    if is_actions_menu_open {
-        let meta_c = meta.clone();
-        let sid = meta.session_id.clone();
-        let source_p = meta.source_path.clone();
-
-        // 1. Transparent click-away backdrop to close the menu on clicking outside.
-        let backdrop = div()
-            .id("session-actions-backdrop")
-            .occlude()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .on_click(cx.listener(|ws, _, _, cx| {
-                ws.ui.session_actions_menu_open = false;
-                cx.notify();
-            }));
-        section = section.child(backdrop);
-
-        // 2. Dropdown Menu positioned under the [操作] button, painted on top of msg_list
-        let mut menu = div()
-            .id("session-actions-menu")
-            .occlude()
-            .absolute()
-            .top(px(40.0))
-            .right(px(8.0))
-            .w(px(160.0))
-            .p(px(4.0))
-            .rounded(px(6.0))
-            .bg(t.card_bg)
-            .border_1()
-            .border_color(t.card_border)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
-
-        // 1. Rename
-        let meta_for_rename = meta_c.clone();
-        menu = menu.child(
-            div()
-                .id("menu-rename-btn")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .on_click(cx.listener(move |ws, _, window, cx| {
-                    ws.ui.session_actions_menu_open = false;
-                    let current = session::sidecar_title(&meta_for_rename)
-                        .or_else(|| meta_for_rename.title.clone())
-                        .unwrap_or_default();
-                    let input = cx.new(|cx| {
-                        let mut inp = TextInput::new("输入新标题…", cx);
-                        inp.set_text_silent(current, cx);
-                        inp.focus_handle.focus(window, cx);
-                        inp.start_blink(cx);
-                        inp
-                    });
-                    ws.ui.rename_dialog = Some((meta_for_rename.clone(), input));
-                    cx.notify();
-                }))
-                .child(crate::icons::svg_icon(crate::icons::PENCIL_SVG, px(12.0), t.text_secondary))
-                .child(i.t("session_detail.rename_session")),
-        );
-
-        // 2. Export JSON
-        let meta_for_json = meta_c.clone();
-        menu = menu.child(
-            div()
-                .id("menu-export-json-btn")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.ui.session_actions_menu_open = false;
-                    match session::export_session(&ws.paths, &meta_for_json) {
-                        Ok(json) => {
-                            let out = ws.paths.app_data.join(format!("session-{}.json", meta_for_json.session_id));
-                            match std::fs::write(&out, json) {
-                                Ok(()) => {
-                                    let msg = ws.i18n.raw(
-                                        &format!("已导出 JSON 到 {}", out.display()),
-                                        &format!("exported JSON to {}", out.display()),
-                                    ).to_string();
-                                    ws.ui.toast(msg, false);
-                                }
-                                Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
-                            }
-                        }
-                        Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
-                    }
-                    cx.notify();
-                }))
-                .child(crate::icons::svg_icon(crate::icons::DOWNLOAD_SVG, px(12.0), t.text_secondary))
-                .child(i.t("session_detail.export_json")),
-        );
-
-        // 3. Export Markdown
-        let meta_for_md = meta_c.clone();
-        menu = menu.child(
-            div()
-                .id("menu-export-md-btn")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.ui.session_actions_menu_open = false;
-                    match session::export_session_markdown(&ws.paths, &meta_for_md) {
-                        Ok(md) => {
-                            let out = ws.paths.app_data.join(format!("session-{}.md", meta_for_md.session_id));
-                            match std::fs::write(&out, md) {
-                                Ok(()) => {
-                                    let msg = ws.i18n.raw(
-                                        &format!("已导出 Markdown 到 {}", out.display()),
-                                        &format!("exported Markdown to {}", out.display()),
-                                    ).to_string();
-                                    ws.ui.toast(msg, false);
-                                }
-                                Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
-                            }
-                        }
-                        Err(e) => ws.ui.toast(format!("export failed: {e}"), true),
-                    }
-                    cx.notify();
-                }))
-                .child(crate::icons::svg_icon(crate::icons::FILE_TEXT_SVG, px(12.0), t.text_secondary))
-                .child(i.t("session_detail.export_markdown")),
-        );
-
-        // 4. Reveal in explorer
-        let p_clone = source_p.clone();
-        menu = menu.child(
-            div()
-                .id("menu-reveal-btn")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.ui.session_actions_menu_open = false;
-                    let path = std::path::PathBuf::from(&p_clone);
-                    if path.exists() {
-                        reveal_in_explorer(&path);
-                    } else {
-                        ws.ui.toast(ws.i18n.t("session_detail.source_file_not_found").to_string(), true);
-                    }
-                    cx.notify();
-                }))
-                .child(crate::icons::svg_icon(crate::icons::FOLDER_SVG, px(12.0), t.text_secondary))
-                .child(i.t("session_detail.reveal_in_explorer")),
-        );
-
-        // Separator
-        menu = menu.child(
-            div().h(px(1.0)).bg(t.card_border).my(px(2.0))
-        );
-
-        // 5. Delete session
-        let sid_del = sid.clone();
-        let meta_del = meta_c.clone();
-        menu = menu.child(
-            div()
-                .id("menu-delete-btn")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.0))
-                .text_color(t.danger)
-                .hover(|h| h.bg(crate::rgba_const(0xef444415)))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.ui.session_actions_menu_open = false;
-                    let action = if meta_del.provider_id.starts_with("antigravity") {
-                        let session = aitoolplus_core::antigravity::AntigravitySessionMeta {
-                            session_id: meta_del.session_id.clone(),
-                            source: meta_del
-                                .provider_id
-                                .strip_prefix("antigravity:")
-                                .unwrap_or("cli")
-                                .to_string(),
-                            title: meta_del.title.clone().unwrap_or_default(),
-                            preview: meta_del.summary.clone().unwrap_or_default(),
-                            project_dir: meta_del.project_dir.clone(),
-                            last_active_at: meta_del.last_active_at,
-                            step_count: 0,
-                            source_path: meta_del.source_path.clone(),
-                            resume_command: meta_del.resume_command.clone(),
-                        };
-                        super::ConfirmAction::DeleteAntigravitySession { session }
-                    } else {
-                        super::ConfirmAction::DeleteSession { tool, id: sid_del.clone() }
-                    };
-                    ws.ui.confirm = Some(super::ConfirmState {
-                        title: ws.i18n.t("session_detail.delete_session").to_string(),
-                        message: ws.i18n.t("session_detail.delete_this_session_this").to_string(),
-                        action,
-                    });
-                    cx.notify();
-                }))
-                .child(crate::icons::svg_icon(crate::icons::TRASH_SVG, px(12.0), t.danger))
-                .child(i.t("session_detail.delete_session")),
-        );
-
-        section = section.child(menu);
-    }
 
     section.into_any_element()
 }

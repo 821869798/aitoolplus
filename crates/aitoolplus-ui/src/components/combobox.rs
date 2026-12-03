@@ -11,9 +11,10 @@
 
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, deferred, div,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
     prelude::*, px,
 };
+use gpui_kit::base::Popup;
 use std::rc::Rc;
 
 use crate::text_input::{TextInput, TextInputEvent};
@@ -318,7 +319,6 @@ pub fn searchable_combobox<V: 'static>(
         .relative();
 
     // Optional top label
-    let has_label = label.is_some();
     if let Some(lbl) = label {
         col = col.child(
             div()
@@ -336,16 +336,16 @@ pub fn searchable_combobox<V: 'static>(
         .id(id_str.clone())
         .h(px(34.0))
         .w_full()
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .border_1()
-        .border_color(if is_open { t.accent } else { t.input_border })
+        .border_color(if is_open { t.card_border_hover } else { t.input_border })
         .bg(t.input_bg)
         .flex()
         .items_center()
         .justify_between()
         .px(px(10.0))
         .cursor_pointer()
-        .hover(|h| h.border_color(if is_open { t.accent } else { t.card_border_hover }))
+        .hover(|h| h.border_color(t.card_border_hover))
         .capture_any_mouse_down(cx.listener(move |view, _ev: &gpui::MouseDownEvent, _window, cx| {
             on_note_press_cap(view, cx);
         }))
@@ -425,31 +425,30 @@ pub fn searchable_combobox<V: 'static>(
                         crate::icons::CHEVRON_DOWN_SVG
                     })
                     .size(px(13.0))
-                    .text_color(if is_open { t.accent } else { t.text_muted }),
+                    .text_color(if is_open { t.text_primary } else { t.text_muted }),
             ),
     );
 
     trigger_box = trigger_box.child(label_view).child(right_icons);
-    col = col.child(trigger_box);
+
+    let mut popup = Popup::new(SharedString::from(format!("{id_str}-popup")), trigger_box)
+        .anchor(gpui::Anchor::TopLeft)
+        .offset(px(4.0))
+        .w_full();
 
     // Floating popover menu when open
     if is_open {
-        let top_offset = if has_label { px(60.0) } else { px(38.0) };
         let on_toggle_close = on_toggle.clone();
 
         let mut dropdown_menu = div()
             .id(SharedString::from(format!("{id_str}-menu")))
-            .occlude()
-            .absolute()
-            .top(top_offset)
-            .left_0()
-            .w_full()
+            .w(px(260.0))
             .min_w(px(220.0))
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .bg(t.card_bg)
             .border_1()
-            .border_color(t.accent)
-            .shadow_xl()
+            .border_color(t.card_border)
+            .shadow_lg()
             .p(px(6.0))
             .flex()
             .flex_col()
@@ -476,7 +475,7 @@ pub fn searchable_combobox<V: 'static>(
             .gap(px(6.0))
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .bg(t.input_bg)
             .border_1()
             .border_color(t.input_border)
@@ -532,18 +531,14 @@ pub fn searchable_combobox<V: 'static>(
                     .id(SharedString::from(format!("{id_str}-opt-{opt_idx}")))
                     .px(px(8.0))
                     .py(px(6.0))
-                    .rounded(px(5.0))
+                    .rounded(px(6.0))
                     .cursor_pointer()
                     .text_size(px(12.5))
-                    .text_color(if is_selected {
-                        t.accent
-                    } else {
-                        t.text_primary
-                    })
-                    .bg(if is_active {
+                    .text_color(t.text_primary)
+                    .bg(if is_selected {
+                        t.row_selected
+                    } else if is_active {
                         t.row_hover
-                    } else if is_selected {
-                        t.accent_subtle
                     } else {
                         t.card_bg
                     })
@@ -597,10 +592,10 @@ pub fn searchable_combobox<V: 'static>(
         }
 
         dropdown_menu = dropdown_menu.child(list_container);
-        col = col.child(deferred(dropdown_menu));
+        popup = popup.content(dropdown_menu);
     }
 
-    col.into_any_element()
+    col.child(popup).into_any_element()
 }
 
 // ---------------------------------------------------------------------------
