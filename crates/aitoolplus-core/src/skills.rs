@@ -483,6 +483,7 @@ pub fn central_repo_path(settings: &SkillSettings, paths: &Paths) -> PathBuf {
 
 /// Enumerate central-repo skills as records (idempotent by name).
 pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
+    deduplicate_skills(store);
     let repo = central_repo_path(&store.settings, paths);
     let mut added = 0;
     let mut next = store
@@ -513,7 +514,11 @@ pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
 
     for (name, dir) in names {
         let desc = read_skill_description(&dir);
-        if let Some(existing) = store.skills.iter_mut().find(|s| s.name == name) {
+        if let Some(existing) = store
+            .skills
+            .iter_mut()
+            .find(|s| s.name.eq_ignore_ascii_case(&name) || s.central_path.eq_ignore_ascii_case(&name))
+        {
             // refresh central path + hash fields only
             existing.central_path = name.clone();
             existing.status = if dir.join("SKILL.md").is_file() || dir.join("skill.md").is_file() {
@@ -759,20 +764,159 @@ pub fn list(store: &SkillsStore) -> Vec<Skill> {
     v
 }
 
+fn skill_identity_key(skill: &Skill) -> String {
+    let central = skill.central_path.trim();
+    if !central.is_empty() {
+        central.to_lowercase()
+    } else {
+        skill.name.trim().to_lowercase()
+    }
+}
+
+fn merge_sync_details(target: &mut Option<Value>, incoming: Option<Value>) {
+    let Some(Value::Object(inc_map)) = incoming else {
+        return;
+    };
+    let mut out_map = match target.take() {
+        Some(Value::Object(existing)) => existing,
+        _ => serde_json::Map::new(),
+    };
+    for (tool_key, inc_val) in inc_map {
+        let should_replace = match out_map.get(&tool_key) {
+            None => true,
+            Some(cur_val) => {
+                let inc_ts = inc_val.get("syncedAt").and_then(Value::as_i64).unwrap_or(-1);
+                let cur_ts = cur_val.get("syncedAt").and_then(Value::as_i64).unwrap_or(-1);
+                inc_ts > cur_ts
+            }
+        };
+        if should_replace {
+            out_map.insert(tool_key, inc_val);
+        }
+    }
+    if !out_map.is_empty() {
+        *target = Some(Value::Object(out_map));
+    }
+}
+
+fn merge_skill_into(target: &mut Skill, incoming: Skill, prefer_incoming_source: bool) {
+    target.created_at = target.created_at.min(incoming.created_at);
+    target.updated_at = target.updated_at.max(incoming.updated_at);
+    target.last_sync_at = match (target.last_sync_at, incoming.last_sync_at) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    if target.name.trim().is_empty() && !incoming.name.trim().is_empty() {
+        target.name = incoming.name;
+    }
+    if target.central_path.trim().is_empty() && !incoming.central_path.trim().is_empty() {
+        target.central_path = incoming.central_path;
+    }
+    if (prefer_incoming_source && incoming.source_type != "central")
+        || (target.source_type == "central" && incoming.source_type != "central")
+    {
+        target.source_type = incoming.source_type;
+        if incoming.source_ref.is_some() {
+            target.source_ref = incoming.source_ref;
+        }
+    } else if target.source_ref.is_none() {
+        target.source_ref = incoming.source_ref;
+    }
+    if target.content_hash.is_none() || (prefer_incoming_source && incoming.content_hash.is_some()) {
+        target.content_hash = incoming.content_hash;
+    }
+    if target.user_group.is_none() {
+        target.user_group = incoming.user_group;
+    }
+    if target.user_note.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        target.user_note = incoming.user_note;
+    }
+    if target.description.as_deref().map(str::trim).unwrap_or("").is_empty()
+        || (prefer_incoming_source
+            && incoming
+                .description
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()))
+    {
+        target.description = incoming.description;
+    }
+    if target.origin_tool.is_none() {
+        target.origin_tool = incoming.origin_tool;
+    }
+    if target.status != "ok" && incoming.status == "ok" {
+        target.status = incoming.status;
+    }
+    for tag in incoming.tags {
+        if !target.tags.contains(&tag) {
+            target.tags.push(tag);
+        }
+    }
+    for tool in incoming.enabled_tools {
+        if !target.enabled_tools.contains(&tool) {
+            target.enabled_tools.push(tool);
+        }
+    }
+    merge_sync_details(&mut target.sync_details, incoming.sync_details);
+}
+
+/// Remove duplicate skill records sharing the same `id` or normalized `central_path`/`name`,
+/// merging metadata into the earliest retained record. Returns the number of removed duplicates.
+pub fn deduplicate_skills(store: &mut SkillsStore) -> usize {
+    let raw = std::mem::take(&mut store.skills);
+    let before = raw.len();
+    let mut deduped: Vec<Skill> = Vec::with_capacity(before);
+    let mut by_id: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for skill in raw {
+        let key = skill_identity_key(&skill);
+        let existing_idx = by_id
+            .get(&skill.id)
+            .copied()
+            .or_else(|| if !key.is_empty() { by_key.get(&key).copied() } else { None });
+        if let Some(idx) = existing_idx {
+            merge_skill_into(&mut deduped[idx], skill, false);
+        } else {
+            let idx = deduped.len();
+            by_id.insert(skill.id.clone(), idx);
+            if !key.is_empty() {
+                by_key.insert(key, idx);
+            }
+            deduped.push(skill);
+        }
+    }
+
+    store.skills = deduped;
+    before.saturating_sub(store.skills.len())
+}
+
 pub fn upsert(store: &mut SkillsStore, mut skill: Skill) {
     skill.touch();
     if let Some(existing) = store.skills.iter_mut().find(|s| s.id == skill.id) {
         *existing = skill;
-    } else {
-        skill.sort_index = store
-            .skills
-            .iter()
-            .map(|s| s.sort_index)
-            .max()
-            .unwrap_or(-1)
-            + 1;
-        store.skills.push(skill);
+        return;
     }
+    let key = skill_identity_key(&skill);
+    if !key.is_empty() {
+        if let Some(existing) = store
+            .skills
+            .iter_mut()
+            .find(|s| skill_identity_key(s) == key)
+        {
+            merge_skill_into(existing, skill, true);
+            existing.touch();
+            return;
+        }
+    }
+    skill.sort_index = store
+        .skills
+        .iter()
+        .map(|s| s.sort_index)
+        .max()
+        .unwrap_or(-1)
+        + 1;
+    store.skills.push(skill);
 }
 
 pub fn delete(store: &mut SkillsStore, id: &str) -> bool {
@@ -1803,8 +1947,13 @@ pub fn install_from_store(
                 skill.source_type = "store".into();
                 skill.source_ref = Some(format!("https://github.com/{}/{}", item.repo_owner, item.repo_name));
                 skill.user_note = Some(item.description.clone());
+                skill.description = read_skill_description(&dest);
+                skill.status = if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
+                    "ok".into()
+                } else {
+                    "error".into()
+                };
                 upsert(store, skill);
-                scan_central(store, paths);
                 return Ok(install_name.to_string());
             }
             let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1926,6 +2075,11 @@ pub fn install_from_zip(
         entry.source_type = "zip".to_string();
         entry.source_ref = Some(zip_path.to_string_lossy().to_string());
         entry.description = desc;
+        entry.status = if dst.join("SKILL.md").is_file() || dst.join("skill.md").is_file() {
+            "ok".into()
+        } else {
+            "error".into()
+        };
         entry.origin_tool = Some(ToolId::Agents.key().to_string());
         entry.enabled_tools = vec![ToolId::Agents.key().to_string()];
         entry.tags = vec!["ZIP导入".to_string()];
@@ -1935,7 +2089,6 @@ pub fn install_from_zip(
         installed_names.push(install_name);
     }
 
-    scan_central(store, paths);
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     if installed_names.is_empty() {
@@ -2366,6 +2519,83 @@ mod tests {
         assert_eq!(skill.source_type, "zip");
         assert!(skill.tags.contains(&"ZIP导入".to_string()));
         assert!(paths.home.join(".agents").join("skills").join("my-test-skill").join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn deduplicate_skills_merges_duplicate_entries_preserving_original_metadata() {
+        let mut store = SkillsStore::default();
+        let mut original = Skill::new("docx", "docx");
+        let original_id = original.id.clone();
+        original.created_at = 1000;
+        original.sort_index = 2;
+        original.user_group = Some("Docs".into());
+        original.user_note = Some("Primary docx skill".into());
+        original.enabled_tools = vec!["agents".into()];
+
+        let mut dup = Skill::new("docx", "docx");
+        dup.created_at = 2000;
+        dup.sort_index = 40;
+        dup.enabled_tools = vec!["agents".into(), "claude_code".into()];
+        dup.tags = vec!["imported".into()];
+
+        store.skills = vec![original, dup];
+        let removed = deduplicate_skills(&mut store);
+
+        assert_eq!(removed, 1);
+        assert_eq!(store.skills.len(), 1);
+        let merged = &store.skills[0];
+        assert_eq!(merged.id, original_id);
+        assert_eq!(merged.sort_index, 2);
+        assert_eq!(merged.created_at, 1000);
+        assert_eq!(merged.user_group.as_deref(), Some("Docs"));
+        assert_eq!(merged.user_note.as_deref(), Some("Primary docx skill"));
+        assert_eq!(merged.enabled_tools, vec!["agents".to_string(), "claude_code".to_string()]);
+        assert_eq!(merged.tags, vec!["imported".to_string()]);
+    }
+
+    #[test]
+    fn upsert_updates_existing_skill_with_same_central_path_instead_of_duplicating() {
+        let mut store = SkillsStore::default();
+        let mut existing = Skill::new("apple-design", "apple-design");
+        let existing_id = existing.id.clone();
+        existing.sort_index = 5;
+        existing.management_enabled = false;
+        existing.user_group = Some("UI".into());
+        existing.enabled_tools = vec!["agents".into()];
+        store.skills.push(existing);
+
+        let mut incoming = Skill::new("apple-design", "apple-design");
+        incoming.source_type = "store".into();
+        incoming.source_ref = Some("https://github.com/example/apple-design".into());
+
+        upsert(&mut store, incoming);
+
+        assert_eq!(store.skills.len(), 1);
+        let kept = &store.skills[0];
+        assert_eq!(kept.id, existing_id);
+        assert_eq!(kept.sort_index, 5);
+        assert!(!kept.management_enabled);
+        assert_eq!(kept.source_type, "store");
+        assert_eq!(kept.source_ref.as_deref(), Some("https://github.com/example/apple-design"));
+        assert_eq!(kept.user_group.as_deref(), Some("UI"));
+        assert_eq!(kept.enabled_tools, vec!["agents".to_string()]);
+    }
+
+    #[test]
+    fn scan_central_heals_preexisting_duplicates() {
+        let (_dir, paths, mut store) = setup();
+        let s1 = Skill::new("alpha-skill", "alpha-skill");
+        let s2 = Skill::new("alpha-skill", "alpha-skill");
+        assert_ne!(s1.id, s2.id);
+        store.skills = vec![s1, s2];
+
+        let added = scan_central(&mut store, &paths);
+        assert_eq!(added, 1);
+        assert_eq!(store.skills.len(), 2);
+        assert_eq!(
+            store.skills.iter().filter(|s| s.name == "alpha-skill").count(),
+            1
+        );
     }
 }
 

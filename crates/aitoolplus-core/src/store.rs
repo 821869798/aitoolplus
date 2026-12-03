@@ -76,7 +76,10 @@ impl StoreHandle {
     /// Load (or initialize) the store at `paths.store_file()`.
     pub fn open(paths: &Paths) -> Result<Self, StoreError> {
         let path = paths.store_file();
-        let store = load_or_default(&path)?;
+        let mut store: Store = load_or_default(&path)?;
+        if crate::skills::deduplicate_skills(&mut store.skills) > 0 {
+            let _ = save_json_atomic(&path, &store);
+        }
         Ok(Self { path, store })
     }
 
@@ -114,7 +117,8 @@ impl StoreHandle {
 
     /// Replace store contents from a backup, then persist.
     pub fn restore_backup(&mut self, json: &str) -> Result<(), StoreError> {
-        let store: Store = serde_json::from_str(json)?;
+        let mut store: Store = serde_json::from_str(json)?;
+        crate::skills::deduplicate_skills(&mut store.skills);
         self.store = store;
         self.save()
     }

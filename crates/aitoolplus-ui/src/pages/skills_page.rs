@@ -3797,6 +3797,7 @@ fn install_from_zip_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
                     Ok((installed, store)) => {
                         let _ = ws.store.update(|db| {
                             merge_skill_snapshot(&mut db.skills, store, &original);
+                            skills::scan_central(&mut db.skills, &ws.paths);
                         });
                         ws.persist_store();
                         let count = installed.len();
@@ -3857,7 +3858,7 @@ fn merge_skill_snapshot(
                 merge_skill_record(slot, original, &after);
             }
         } else if !before_ids.contains(after.id.as_str()) {
-            current.skills.push(after);
+            skills::upsert(current, after);
         }
     }
 }
