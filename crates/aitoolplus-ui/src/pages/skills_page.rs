@@ -166,7 +166,12 @@ pub fn render_skills_page(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(tab_selector)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(tab_selector),
+        )
         .child(content)
         .into_any_element()
 }

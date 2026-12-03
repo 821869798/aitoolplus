@@ -241,43 +241,43 @@ fn render_gateway_tabs(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::Any
     let t = &ws.theme;
     let current_tab = ws.ui.gateway_tab;
 
-    let tabs = [
-        (super::GatewayTab::Overview, "概览与接管"),
-        (super::GatewayTab::Failover, "故障转移队列"),
-        (super::GatewayTab::Requests, "请求审计"),
-        (super::GatewayTab::Settings, "网关设置"),
-    ];
+    let selector = crate::components::segmented_pill_selector(
+        "gateway-page-tab",
+        vec![
+            (
+                super::GatewayTab::Overview,
+                Some(crate::icons::LAYOUT_GRID_SVG),
+                gpui::SharedString::from("概览与接管"),
+            ),
+            (
+                super::GatewayTab::Failover,
+                Some(crate::icons::REPEAT_SVG),
+                gpui::SharedString::from("故障转移队列"),
+            ),
+            (
+                super::GatewayTab::Requests,
+                Some(crate::icons::ACTIVITY_SVG),
+                gpui::SharedString::from("请求审计"),
+            ),
+            (
+                super::GatewayTab::Settings,
+                Some(crate::icons::SETTINGS_SVG),
+                gpui::SharedString::from("网关设置"),
+            ),
+        ],
+        current_tab,
+        t,
+        cx,
+        |ws, tab, _, cx| {
+            ws.ui.gateway_tab = tab;
+            cx.notify();
+        },
+    );
 
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .pb(px(8.0))
-        .border_b_1()
-        .border_color(t.card_border)
-        .children(tabs.iter().map(|(tab, label)| {
-            let is_active = current_tab == *tab;
-            let tab_id = format!("gw-tab-{:?}", tab);
-            let target_tab = *tab;
-
-            div()
-                .id(gpui::ElementId::Name(tab_id.into()))
-                .cursor_pointer()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(if is_active { t.accent.opacity(0.12) } else { t.card_bg })
-                .border_1()
-                .border_color(if is_active { t.accent.opacity(0.4) } else { t.card_border })
-                .text_sm()
-                .font_weight(if is_active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
-                .text_color(if is_active { t.accent } else { t.text_primary })
-                .child(*label)
-                .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| {
-                    ws.ui.gateway_tab = target_tab;
-                    cx.notify();
-                }))
-        }))
+        .child(selector)
         .into_any_element()
 }
 
