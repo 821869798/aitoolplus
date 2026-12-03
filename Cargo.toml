@@ -36,7 +36,6 @@ gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre
 async-channel = "2"
 rfd = "0.15"
 opener = { version = "0.8", features = ["reveal"] }
-unicode-segmentation = "1.12"
 rust-i18n = "4.2"
 
 [profile.dev.package.aitoolplus-ui]

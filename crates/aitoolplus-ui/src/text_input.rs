@@ -1,8 +1,11 @@
 use gpui::{
-    div, px, rgba, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    div, px, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, Render, Styled, Window, prelude::*,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{Input, InputEvent, InputState},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextInputEvent {
@@ -239,6 +242,7 @@ impl Render for TextInput {
         };
 
         let is_focused = state.read(cx).presentation().focus_handle().is_focused(window);
+        let focus_ring = cx.theme().ring;
 
         div()
             .id(("text_input_wrapper", cx.entity_id()))
@@ -246,7 +250,7 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .when(!self.borderless && is_focused, |d| {
-                d.rounded(px(6.0)).border_1().border_color(rgba(0x3b82f6cc))
+                d.rounded(px(8.0)).border_1().border_color(focus_ring)
             })
             .child(
                 Input::new(&state)

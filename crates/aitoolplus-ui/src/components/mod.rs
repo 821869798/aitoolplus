@@ -4,7 +4,6 @@
 //! from flyclip's guidelines).
 
 use gpui::{Animation, AnimationExt, ClickEvent, Context, IntoElement, Rgba, SharedString, Window, div, prelude::*, px};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use crate::theme::Theme;
 
@@ -1404,7 +1403,7 @@ pub fn input_container(theme: &Theme, child: impl IntoElement) -> gpui::Div {
         .h(px(32.0))
         .flex()
         .items_center()
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .bg(t.input_bg)
         .border_1()
         .border_color(t.input_border)
@@ -1420,10 +1419,9 @@ pub fn textarea_container(theme: &Theme, child: impl IntoElement) -> gpui::State
     div()
         .id("textarea-container")
         .w_full()
-        .min_h(px(120.0))
-        .max_h(px(320.0))
-        .overflow_y_scroll()
-        .rounded(px(6.0))
+        .h(px(200.0))
+        .overflow_hidden()
+        .rounded(px(8.0))
         .bg(t.input_bg)
         .border_1()
         .border_color(t.input_border)
@@ -1433,48 +1431,39 @@ pub fn textarea_container(theme: &Theme, child: impl IntoElement) -> gpui::State
         .child(child)
 }
 
-/// A scrollable container for multi-line text areas with a vertical progress/scrollbar indicator.
-/// When the text lines exceed the container height, the scrollbar automatically appears on the right edge.
+/// Container for multi-line text areas backed by `gpui-kit`'s native scrollable `Textarea`.
 pub fn text_area_scroll_container(
     wrap_id: impl Into<gpui::ElementId>,
-    bar_id: impl Into<gpui::ElementId>,
+    _bar_id: impl Into<gpui::ElementId>,
     theme: &Theme,
     height: gpui::Pixels,
-    scroll_handle: &gpui::ScrollHandle,
+    _scroll_handle: &gpui::ScrollHandle,
     focus_handle: &gpui::FocusHandle,
     child: impl IntoElement,
 ) -> gpui::Div {
     let t = theme.clone();
-    let scrollbar = Scrollbar::vertical(scroll_handle)
-        .id(bar_id)
-        .mode(ScrollbarMode::Always);
+    let accent = t.accent;
 
     div()
         .relative()
         .w_full()
         .h(height)
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .bg(t.input_bg)
         .border_1()
         .border_color(t.input_border)
         .shadow_xs()
+        .overflow_hidden()
         .cursor_text()
         .track_focus(focus_handle)
-        .focus(|s| s.border_color(crate::rgba_const(0x3b82f6cc)))
+        .focus(move |s| s.border_color(accent))
         .hover(move |h| h.border_color(t.card_border_hover))
         .child(
             div()
                 .id(wrap_id)
                 .size_full()
-                .overflow_y_scroll()
-                .track_scroll(scroll_handle)
+                .overflow_hidden()
                 .child(child),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(scrollbar),
         )
 }
 

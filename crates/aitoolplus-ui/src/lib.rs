@@ -30,10 +30,6 @@ pub fn set_window_on_screen(visible: bool) {
     WINDOW_ON_SCREEN.store(visible, Ordering::Relaxed);
 }
 
-pub(crate) fn window_on_screen() -> bool {
-    WINDOW_ON_SCREEN.load(Ordering::Relaxed)
-}
-
 /// True while a backup restore is rewriting tool configs and `store.json`.
 /// The config watcher must not import that half-written tree back over the restore.
 static RESTORE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);

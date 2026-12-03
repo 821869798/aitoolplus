@@ -287,7 +287,6 @@ dependencies = [
  "serde_json",
  "toml_edit 0.22.27",
  "tracing",
- "unicode-segmentation",
  "uuid",
  "windows 0.62.2",
 ]
