@@ -65,7 +65,7 @@ pub fn button_loading_l<V: 'static>(
         .id(id)
         .h(px(30.0))
         .px(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .flex()
         .flex_none()
         .items_center()
@@ -188,7 +188,7 @@ pub fn button_with_icon_loading_l<V: 'static>(
         .cursor_pointer()
         .h(px(30.0))
         .px(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .flex()
         .flex_none()
         .items_center()
@@ -293,7 +293,7 @@ pub fn icon_button_svg<V: 'static>(
         .id(id)
         .cursor_pointer()
         .size(px(28.0))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .flex()
         .flex_none()
         .items_center()
@@ -340,7 +340,7 @@ pub fn icon_button_l<V: 'static>(
         .id(id)
         .cursor_pointer()
         .size(px(28.0))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .flex()
         .flex_none()
         .items_center()
@@ -920,7 +920,7 @@ pub fn card(theme: &Theme, children: Vec<gpui::AnyElement>) -> gpui::AnyElement 
         .flex_col()
         .w_full()
         .p(px(16.0))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
@@ -1016,10 +1016,10 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
         .items_center()
         .gap(px(3.0))
         .p(px(3.0))
-        .rounded(px(8.0))
+        .rounded(px(9.0))
         .bg(t.tab_bar_bg)
         .border_1()
-        .border_color(t.card_border);
+        .border_color(t.sidebar_border);
 
     for (item_val, icon_svg, label) in items {
         let is_active = item_val == active_val;
@@ -1030,7 +1030,7 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
             .cursor_pointer()
             .h(px(28.0))
             .px(px(12.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .flex()
             .items_center()
             .justify_center()
@@ -1055,7 +1055,7 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |h| {
                         h.text_color(tab_theme.text_primary)
-                            .bg(tab_theme.card_hover)
+                            .bg(tab_theme.row_hover)
                     })
             });
 
@@ -1097,7 +1097,7 @@ pub fn settings_card(
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
@@ -1233,10 +1233,10 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
         .items_center()
         .gap(px(3.0))
         .p(px(3.0))
-        .rounded(px(8.0))
+        .rounded(px(9.0))
         .bg(t.tab_bar_bg)
         .border_1()
-        .border_color(t.card_border);
+        .border_color(t.sidebar_border);
 
     for (tab_val, label, show_dot) in tabs {
         let is_active = tab_val == active_tab;
@@ -1247,7 +1247,7 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
             .cursor_pointer()
             .h(px(28.0))
             .px(px(14.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .flex()
             .items_center()
             .justify_center()
@@ -1264,7 +1264,7 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |h| {
                         h.text_color(tab_theme.text_primary)
-                            .bg(tab_theme.card_hover)
+                            .bg(tab_theme.row_hover)
                     })
             })
             .child(label)

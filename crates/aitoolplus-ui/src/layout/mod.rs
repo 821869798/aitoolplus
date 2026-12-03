@@ -156,8 +156,8 @@ impl Workspace {
             .justify_center()
             .gap(px(6.0))
             .when(is_active, |s| {
-                s.bg(t.accent_subtle)
-                    .text_color(t.accent)
+                s.bg(t.row_selected)
+                    .text_color(t.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .when(!is_active, |s| s.text_color(t.text_secondary))
@@ -165,7 +165,7 @@ impl Workspace {
                 if is_active {
                     h
                 } else {
-                    h.bg(t.card_hover).text_color(t.text_primary)
+                    h.bg(t.row_hover).text_color(t.text_primary)
                 }
             })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -244,11 +244,11 @@ impl Workspace {
             .mx(px(8.0))
             .my(px(1.5))
             .px(px(10.0))
-            .h(px(36.0))
+            .h(px(34.0))
             .rounded(px(8.0))
             .when(is_active, |s| {
-                s.bg(t.accent_subtle)
-                    .text_color(t.accent)
+                s.bg(t.row_selected)
+                    .text_color(t.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .when(!is_active, |s| s.text_color(t.text_secondary))
@@ -256,7 +256,7 @@ impl Workspace {
                 if is_active {
                     h
                 } else {
-                    h.bg(t.card_hover).text_color(t.text_primary)
+                    h.bg(t.row_hover).text_color(t.text_primary)
                 }
             })
             .on_click(cx.listener(move |this, _ev: &gpui::ClickEvent, _window, cx| {

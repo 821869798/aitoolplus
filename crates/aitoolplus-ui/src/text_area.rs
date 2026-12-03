@@ -1135,13 +1135,6 @@ pub struct TextAreaElement {
     pub input: Entity<TextArea>,
 }
 
-impl IntoElement for TextAreaElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub struct TextAreaPrepaint {
     lines: Vec<ShapedLine>,
     visual_lines: Vec<(Range<usize>, ShapedLine)>,
