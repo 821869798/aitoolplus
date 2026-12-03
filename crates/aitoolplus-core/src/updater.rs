@@ -394,19 +394,16 @@ fn is_installer_path(exe_path: &Path) -> bool {
         {
             return true;
         }
-        let path_str = parent
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .replace('/', "\\");
-        if path_str.contains(r"programs\aitoolplus")
-            || path_str.contains(r"program files\aitoolplus")
-            || path_str.contains(r"programs\ai toolplus")
-            || path_str.contains(r"program files\ai toolplus")
-        {
-            return true;
-        }
     }
-    false
+    let normalized = exe_path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    let parent_str = normalized.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    parent_str.contains("programs/aitoolplus")
+        || parent_str.contains("program files/aitoolplus")
+        || parent_str.contains("programs/ai toolplus")
+        || parent_str.contains("program files/ai toolplus")
 }
 
 /// Check if the currently running executable was installed via installer (Inno Setup or legacy NSIS)
