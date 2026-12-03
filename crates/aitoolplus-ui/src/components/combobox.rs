@@ -10,8 +10,8 @@
 //! - Selection indicator (Checkmark `✓`).
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    Animation, AnimationExt as _, Context, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
     prelude::*, px,
 };
 use gpui_kit::base::Popup;
@@ -592,7 +592,13 @@ pub fn searchable_combobox<V: 'static>(
         }
 
         dropdown_menu = dropdown_menu.child(list_container);
-        popup = popup.content(dropdown_menu);
+        let animated_menu = dropdown_menu.with_animation(
+            gpui::ElementId::Name(format!("{id_str}-menu-anim").into()),
+            Animation::new(crate::motion::POPOVER_ENTER)
+                .with_easing(crate::motion::ease_out_cubic),
+            |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
+        );
+        popup = popup.content(animated_menu);
     }
 
     col.child(popup).into_any_element()

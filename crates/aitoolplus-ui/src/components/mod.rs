@@ -409,7 +409,12 @@ impl gpui::Render for Tooltip {
             el = el.whitespace_nowrap();
         }
 
-        el.child(self.text.clone())
+        el.child(self.text.clone()).with_animation(
+            "tooltip-enter",
+            Animation::new(crate::motion::TOOLTIP_ENTER)
+                .with_easing(crate::motion::ease_out_cubic),
+            |el, delta| el.mt(px(-3.0 * (1.0 - delta))).opacity(0.25 + 0.75 * delta),
+        )
     }
 }
 
@@ -879,7 +884,24 @@ pub fn toggle<V: 'static>(
 ) -> gpui::AnyElement {
     let t = theme.clone();
     let id = id.into();
+    let id_arc = std::sync::Arc::new(id.clone());
+    let track_anim_id = gpui::ElementId::NamedChild(id_arc.clone(), "track".into());
+    let thumb_anim_id = gpui::ElementId::NamedChild(id_arc, "thumb".into());
+    let target = if on { 1.0_f32 } else { 0.0_f32 };
+    let track_off = t.track_off;
+    let track_on = t.track_on;
     let on_toggle = std::rc::Rc::new(on_toggle);
+
+    let thumb = div()
+        .size(px(16.0))
+        .rounded_full()
+        .bg(t.thumb)
+        .shadow_sm()
+        .with_spring(
+            thumb_anim_id,
+            gpui::SpringAnimation::new(crate::motion::SPRING_TOGGLE).to(target),
+            |thumb, progress| thumb.ml(px((progress * 14.0).clamp(0.0, 14.0))),
+        );
 
     div()
         .id(id)
@@ -891,21 +913,17 @@ pub fn toggle<V: 'static>(
         .flex()
         .flex_none()
         .items_center()
-        .bg(if on { t.track_on } else { t.track_off })
         .hover(move |h| h.opacity(0.92))
         .active(move |a| a.opacity(0.85))
-        .when(on, |s| s.justify_end())
-        .when(!on, |s| s.justify_start())
-        .child(
-            div()
-                .size(px(16.0))
-                .rounded_full()
-                .bg(t.thumb)
-                .shadow_sm(),
-        )
+        .child(thumb)
         .on_click(cx.listener(move |view, ev: &ClickEvent, window, cx| {
             on_toggle(view, ev, window, cx);
         }))
+        .with_spring(
+            track_anim_id,
+            gpui::SpringAnimation::new(crate::motion::SPRING_TOGGLE).to(target),
+            move |track, progress| track.bg(crate::motion::lerp_rgba(track_off, track_on, progress)),
+        )
         .into_any_element()
 }
 
@@ -1057,6 +1075,7 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
                         h.text_color(tab_theme.text_primary)
                             .bg(tab_theme.row_hover)
                     })
+                    .active(|a| a.opacity(0.78))
             });
 
         if let Some(svg_data) = icon_svg {
@@ -1274,6 +1293,7 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
                         h.text_color(tab_theme.text_primary)
                             .bg(tab_theme.row_hover)
                     })
+                    .active(|a| a.opacity(0.78))
             })
             .child(label)
             .when(show_dot, |s| {
@@ -1642,7 +1662,13 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
                     panel = panel.max_h(px(max_h)).overflow_y_scroll();
                 }
 
-                popup = popup.content(panel.child(menu));
+                let animated_panel = panel.child(menu).with_animation(
+                    gpui::ElementId::Name(format!("{id}-menu-anim").into()),
+                    Animation::new(crate::motion::POPOVER_ENTER)
+                        .with_easing(crate::motion::ease_out_cubic),
+                    |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
+                );
+                popup = popup.content(animated_panel);
             }
         }
 

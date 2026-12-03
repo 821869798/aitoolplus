@@ -12,7 +12,7 @@ pub mod tool_page;
 pub mod usage_page;
 
 use aitoolplus_core::tools::ToolId;
-use gpui::{ClickEvent, Context, IntoElement, MouseButton, Window, div, prelude::*, px};
+use gpui::{AnimationExt as _, ClickEvent, Context, IntoElement, MouseButton, Window, div, prelude::*, px};
 
 use crate::components::{ButtonVariant, button_l, button_loading_l, toggle};
 use crate::text_area::TextArea;
@@ -1635,6 +1635,8 @@ pub fn modal_scaffold_sized(
     let on_close_backdrop = on_close.clone();
     let on_close_button = on_close.clone();
     let modal_focus = cx.try_global::<ModalFocusHandle>().map(|g| g.0.clone());
+    let modal_title_key = title.to_string();
+    let backdrop_bg = t.modal_backdrop;
 
     let backdrop = div()
         .id("modal-backdrop")
@@ -1642,7 +1644,6 @@ pub fn modal_scaffold_sized(
         .top(px(0.0))
         .left(px(0.0))
         .size_full()
-        .bg(t.modal_backdrop)
         .flex()
         .items_center()
         .justify_center()
@@ -1728,7 +1729,29 @@ pub fn modal_scaffold_sized(
         dialog.into_any_element()
     };
 
-    backdrop.child(dialog_el).into_any_element()
+    let dialog_wrap = div()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(dialog_el)
+        .with_animation(
+            gpui::ElementId::Name(format!("modal-card-anim-{modal_title_key}").into()),
+            gpui::Animation::new(crate::motion::MODAL_ENTER)
+                .with_easing(crate::motion::ease_out_cubic),
+            |el, delta| el.pt(px((1.0 - delta) * 16.0)).opacity(0.65 + 0.35 * delta),
+        );
+
+    backdrop
+        .child(dialog_wrap)
+        .with_animation(
+            gpui::ElementId::Name(format!("modal-backdrop-anim-{modal_title_key}").into()),
+            gpui::Animation::new(crate::motion::MODAL_BACKDROP_ENTER)
+                .with_easing(crate::motion::ease_out_cubic),
+            move |el, delta| el.bg(crate::motion::scale_alpha(backdrop_bg, delta)),
+        )
+        .into_any_element()
 }
 
 pub fn drawer_scaffold(
@@ -1748,27 +1771,28 @@ pub fn drawer_scaffold(
     let on_close_esc = on_close;
     let drawer_focus = cx.try_global::<DrawerFocusHandle>().map(|g| g.0.clone());
 
+    let backdrop_scrim = crate::rgba_const(0x00000038);
     let backdrop = div()
         .id(gpui::SharedString::from(format!("{id_prefix}-backdrop")))
         .absolute()
         .inset_0()
         .occlude()
-        .bg(gpui::rgba(0x00000038))
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
         .on_click(cx.listener(move |ws, _, window, cx| {
             on_close_backdrop(ws, window, cx);
-        }));
+        }))
+        .with_animation(
+            gpui::ElementId::Name(format!("{id_prefix}-backdrop-anim").into()),
+            gpui::Animation::new(crate::motion::MODAL_BACKDROP_ENTER)
+                .with_easing(crate::motion::ease_out_cubic),
+            move |el, delta| el.bg(crate::motion::scale_alpha(backdrop_scrim, delta)),
+        );
 
     let panel = div()
         .id(gpui::SharedString::from(format!("{id_prefix}-panel")))
-        .absolute()
-        .top_0()
-        .right_0()
-        .bottom_0()
-        .h_full()
-        .w(width)
+        .size_full()
         .occlude()
         .bg(t.card_bg)
         .border_l_1()
@@ -1806,6 +1830,21 @@ pub fn drawer_scaffold(
         panel.into_any_element()
     };
 
+    let panel_slot = div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .h_full()
+        .w(width)
+        .child(panel_el)
+        .with_animation(
+            gpui::ElementId::Name(format!("{id_prefix}-panel-anim").into()),
+            gpui::Animation::new(crate::motion::DRAWER_ENTER)
+                .with_easing(crate::motion::ease_out_quint),
+            |el, delta| el.right(px(-64.0 * (1.0 - delta))).opacity(0.75 + 0.25 * delta),
+        );
+
     div()
         .id(gpui::SharedString::from(format!("{id_prefix}-overlay")))
         .absolute()
@@ -1816,7 +1855,7 @@ pub fn drawer_scaffold(
             cx.stop_propagation();
         })
         .child(backdrop)
-        .child(panel_el)
+        .child(panel_slot)
         .into_any_element()
 }
 
@@ -2543,7 +2582,6 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
             .id("toast-container")
             .occlude()
             .absolute()
-            .bottom(px(20.0))
             .right(px(20.0))
             .min_w(px(320.0))
             .max_w(px(520.0))
@@ -2608,6 +2646,12 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
                         cx.notify();
                     }))
                     .child(crate::icons::svg_icon(crate::icons::X_SVG, px(14.0), t.text_muted)),
+            )
+            .with_animation(
+                gpui::ElementId::NamedInteger("toast-enter".into(), toast_id),
+                gpui::Animation::new(crate::motion::TOAST_ENTER)
+                    .with_easing(crate::motion::ease_out_quint),
+                |el, delta| el.bottom(px(8.0 + 12.0 * delta)).opacity(delta),
             )
             .into_any_element(),
     )

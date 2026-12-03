@@ -168,6 +168,7 @@ impl Workspace {
                     h.bg(t.row_hover).text_color(t.text_primary)
                 }
             })
+            .active(|a| a.opacity(0.82))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.navigate(page, cx);
             }))
@@ -259,6 +260,7 @@ impl Workspace {
                     h.bg(t.row_hover).text_color(t.text_primary)
                 }
             })
+            .active(|a| a.opacity(0.82))
             .on_click(cx.listener(move |this, _ev: &gpui::ClickEvent, _window, cx| {
                 this.navigate(page, cx);
             }))
