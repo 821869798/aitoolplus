@@ -275,7 +275,7 @@ pub(super) fn extensions_section(
                         .justify_between()
                         .gap(px(12.0))
                         .p(px(12.0))
-                        .rounded(px(8.0))
+                        .rounded(px(12.0))
                         .bg(t.card_bg)
                         .border_1()
                         .border_color(if item.update_available {
@@ -320,7 +320,7 @@ pub(super) fn extensions_section(
                     .items_center()
                     .justify_center()
                     .p(px(32.0))
-                    .rounded(px(8.0))
+                    .rounded(px(12.0))
                     .bg(t.card_bg)
                     .border_1()
                     .border_color(t.card_border)

@@ -43,13 +43,13 @@ pub(super) fn cc_switch_migration_card(ws: &mut Workspace, cx: &mut Context<Work
                     .w(px(8.0))
                     .h(px(8.0))
                     .rounded_full()
-                    .bg(crate::rgba_const(0x22c55eff)),
+                    .bg(t.success),
             )
             .child(
                 div()
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(crate::rgba_const(0x22c55eff))
+                    .text_color(t.text_primary)
                     .child(if custom_path.is_some() {
                         i.t("settings_import.cc_switch_database_file")
                     } else {
@@ -66,13 +66,13 @@ pub(super) fn cc_switch_migration_card(ws: &mut Workspace, cx: &mut Context<Work
                     .w(px(8.0))
                     .h(px(8.0))
                     .rounded_full()
-                    .bg(crate::rgba_const(0xef4444ff)),
+                    .bg(t.danger),
             )
             .child(
                 div()
                     .text_size(px(12.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(crate::rgba_const(0xef4444ff))
+                    .text_color(t.danger)
                     .child(i.t("settings_import.cc_switch_database_not")),
             )
     };

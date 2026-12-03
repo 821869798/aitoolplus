@@ -343,10 +343,10 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                 .cursor_pointer()
                                 .px(px(8.0))
                                 .py(px(4.0))
-                                .rounded(px(6.0))
+                                .rounded(px(8.0))
                                 .bg(if auto_on { chip_theme.tab_active_bg } else { chip_theme.sidebar_bg })
                                 .border_1()
-                                .border_color(if auto_on { chip_theme.accent } else { chip_theme.card_border })
+                                .border_color(if auto_on { chip_theme.card_border_hover } else { chip_theme.card_border })
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
@@ -357,7 +357,7 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                         .w(px(6.0))
                                         .h(px(6.0))
                                         .rounded_full()
-                                        .bg(if auto_on { crate::rgba_const(0x22c55eff) } else { chip_theme.text_muted }),
+                                        .bg(if auto_on { chip_theme.success } else { chip_theme.text_muted }),
                                 )
                                 .child(if auto_on {
                                     format!("自动刷新: {}m", interval)
@@ -414,10 +414,10 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                 .cursor_pointer()
                                 .px(px(8.0))
                                 .py(px(4.0))
-                                .rounded(px(6.0))
+                                .rounded(px(8.0))
                                 .bg(if lock_on { chip_theme.tab_active_bg } else { chip_theme.sidebar_bg })
                                 .border_1()
-                                .border_color(if lock_on { crate::rgba_const(0x10b98188) } else { chip_theme.card_border })
+                                .border_color(if lock_on { chip_theme.card_border_hover } else { chip_theme.card_border })
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
@@ -429,7 +429,7 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                         .w(px(6.0))
                                         .h(px(6.0))
                                         .rounded_full()
-                                        .bg(if lock_on { crate::rgba_const(0x10b981ff) } else { chip_theme.text_muted }),
+                                        .bg(if lock_on { chip_theme.success } else { chip_theme.text_muted }),
                                 )
                                 .child(if lock_on {
                                     i.raw("CLI 锁定: 开", "CLI Lock: ON")
@@ -3626,15 +3626,21 @@ pub fn render_add_account_dialog(
     let is_token = state.active_tab == AntigravityDialogTab::Token;
     let is_import = state.active_tab == AntigravityDialogTab::Import;
 
+    let active_tab_border = if t.is_dark {
+        t.card_border_hover
+    } else {
+        t.card_border
+    };
+
     let tab_bar = div()
         .grid()
         .grid_cols(3)
-        .gap(px(4.0))
+        .gap(px(3.0))
         .p(px(3.0))
-        .rounded(px(10.0))
-        .bg(t.card_bg)
+        .rounded(px(9.0))
+        .bg(t.tab_bar_bg)
         .border_1()
-        .border_color(t.card_border)
+        .border_color(t.sidebar_border)
         .mb(px(12.0))
         .child(
             div()
@@ -3647,10 +3653,17 @@ pub fn render_add_account_dialog(
                 .font_weight(if is_oauth { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                 .text_center()
                 .when(is_oauth, |s| {
-                    s.bg(t.input_bg).text_color(t.accent).shadow_sm()
+                    s.bg(t.tab_active_bg)
+                        .border_1()
+                        .border_color(active_tab_border)
+                        .text_color(t.text_primary)
+                        .shadow_xs()
                 })
                 .when(!is_oauth, |s| {
-                    s.text_color(t.text_secondary).hover(|h| h.bg(t.card_hover))
+                    s.border_1()
+                        .border_color(gpui::transparent_black())
+                        .text_color(t.text_secondary)
+                        .hover(|h| h.text_color(t.text_primary).bg(t.row_hover))
                 })
                 .on_click(cx.listener(|ws, _, _, cx| {
                     if let Some(d) = &mut ws.ui.antigravity_dialog {
@@ -3682,10 +3695,17 @@ pub fn render_add_account_dialog(
                 .font_weight(if is_token { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                 .text_center()
                 .when(is_token, |s| {
-                    s.bg(t.input_bg).text_color(t.accent).shadow_sm()
+                    s.bg(t.tab_active_bg)
+                        .border_1()
+                        .border_color(active_tab_border)
+                        .text_color(t.text_primary)
+                        .shadow_xs()
                 })
                 .when(!is_token, |s| {
-                    s.text_color(t.text_secondary).hover(|h| h.bg(t.card_hover))
+                    s.border_1()
+                        .border_color(gpui::transparent_black())
+                        .text_color(t.text_secondary)
+                        .hover(|h| h.text_color(t.text_primary).bg(t.row_hover))
                 })
                 .on_click(cx.listener(|ws, _, _, cx| {
                     if let Some(d) = &mut ws.ui.antigravity_dialog {
@@ -3710,10 +3730,17 @@ pub fn render_add_account_dialog(
                 .font_weight(if is_import { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                 .text_center()
                 .when(is_import, |s| {
-                    s.bg(t.input_bg).text_color(t.accent).shadow_sm()
+                    s.bg(t.tab_active_bg)
+                        .border_1()
+                        .border_color(active_tab_border)
+                        .text_color(t.text_primary)
+                        .shadow_xs()
                 })
                 .when(!is_import, |s| {
-                    s.text_color(t.text_secondary).hover(|h| h.bg(t.card_hover))
+                    s.border_1()
+                        .border_color(gpui::transparent_black())
+                        .text_color(t.text_secondary)
+                        .hover(|h| h.text_color(t.text_primary).bg(t.row_hover))
                 })
                 .on_click(cx.listener(|ws, _, _, cx| {
                     if let Some(d) = &mut ws.ui.antigravity_dialog {

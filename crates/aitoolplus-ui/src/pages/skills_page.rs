@@ -426,7 +426,7 @@ fn render_virtual_skill_card(
                         .h(px(8.0))
                         .rounded(px(4.0))
                         .bg(if is_enabled {
-                            crate::rgba_const(0x10b981ff)
+                            t.success
                         } else {
                             t.card_border
                         }),
@@ -549,14 +549,15 @@ fn render_virtual_skill_card(
                 .rounded(px(4.0))
                 .bg(t.input_bg)
                 .border_1()
-                .border_color(t.accent.opacity(0.4))
+                .border_color(t.card_border)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .hover({
                     let bg = t.card_hover;
-                    move |h| h.bg(bg)
+                    let border = t.card_border_hover;
+                    move |h| h.bg(bg).border_color(border)
                 })
                 .tooltip(move |_window, cx| {
                     cx.new(|_| crate::components::Tooltip::new(tooltip_msg.clone())).into()
@@ -663,7 +664,7 @@ fn render_virtual_skill_card(
         .min_w(px(0.0))
         .p(px(8.0))
         .px(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
@@ -3140,7 +3141,7 @@ fn render_virtual_store_skill_card(
         .justify_between()
         .h_full()
         .p(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)

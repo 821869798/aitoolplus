@@ -1053,7 +1053,7 @@ fn render_tool_failover_card(
         .flex_col()
         .gap(px(8.0))
         .p(px(14.0))
-        .rounded(px(8.0))
+        .rounded(px(12.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)

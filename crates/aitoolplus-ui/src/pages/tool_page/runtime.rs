@@ -411,7 +411,7 @@ pub(super) fn runtime_section(
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(12.0))
-                .rounded(px(8.0))
+                .rounded(px(12.0))
                 .bg(t.card_bg)
                 .border_1()
                 .border_color(if exists { t.card_border } else { t.danger })
@@ -582,7 +582,7 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
         .flex_col()
         .gap(px(12.0))
         .p(px(14.0))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border);

@@ -638,7 +638,7 @@ fn render_virtual_mcp_card(
                         .h(px(8.0))
                         .rounded(px(4.0))
                         .bg(if management_enabled {
-                            crate::rgba_const(0x10b981ff)
+                            t.success
                         } else {
                             t.card_border
                         }),
@@ -771,14 +771,15 @@ fn render_virtual_mcp_card(
                 .rounded(px(4.0))
                 .bg(t.input_bg)
                 .border_1()
-                .border_color(t.accent.opacity(0.4))
+                .border_color(t.card_border)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .hover({
                     let bg = t.card_hover;
-                    move |h| h.bg(bg)
+                    let border = t.card_border_hover;
+                    move |h| h.bg(bg).border_color(border)
                 })
                 .child(crate::icons::svg_icon(tool_icon_svg, px(12.0), t.text_primary))
                 .on_click(move |_, _, cx| {
@@ -881,7 +882,7 @@ fn render_virtual_mcp_card(
         .min_w(px(0.0))
         .p(px(8.0))
         .px(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
@@ -951,12 +952,12 @@ pub fn render_mcp_detail_drawer(
         div()
             .size(px(9.0))
             .rounded_full()
-            .bg(crate::rgba_const(0x10b981ff))
+            .bg(t.success)
     } else {
         div()
             .size(px(9.0))
             .rounded_full()
-            .bg(crate::rgba_const(0x6b7280ff))
+            .bg(t.text_muted)
     };
 
     let header = div()

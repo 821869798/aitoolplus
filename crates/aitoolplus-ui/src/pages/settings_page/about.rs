@@ -185,12 +185,12 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 ];
                 let mirror_trigger = div()
                     .flex().items_center().justify_between().w_full()
-                    .px(px(10.0)).py(px(5.5)).rounded(px(6.0))
+                    .px(px(10.0)).py(px(5.5)).rounded(px(8.0))
                     .bg(t.input_bg).border_1()
-                    .border_color(if is_open { t.accent } else { t.card_border })
-                    .hover(|s| s.border_color(t.accent))
+                    .border_color(if is_open { t.card_border_hover } else { t.card_border })
+                    .hover(|s| s.border_color(t.card_border_hover))
                     .child(div().flex().items_center().gap(px(6.0))
-                        .child(gpui::svg().data(if current_mirror == aitoolplus_core::updater::UpdateMirror::GhProxy { crate::icons::CLOUD_DOWNLOAD_SVG } else { crate::icons::GLOBE_SVG }).size(px(13.0)).text_color(t.accent))
+                        .child(gpui::svg().data(if current_mirror == aitoolplus_core::updater::UpdateMirror::GhProxy { crate::icons::CLOUD_DOWNLOAD_SVG } else { crate::icons::GLOBE_SVG }).size(px(13.0)).text_color(t.text_secondary))
                         .child(div().text_size(px(12.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(t.text_primary).child(current_mirror_name.to_string())))
                     .child(gpui::svg().data(if is_open { crate::icons::CHEVRON_UP_SVG } else { crate::icons::CHEVRON_DOWN_SVG }).size(px(11.0)).text_color(t.text_muted));
                 let mirror_rows = mirror_options.into_iter().map(|(m, label, icon)| {
@@ -451,10 +451,10 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 .flex_col()
                 .gap(px(10.0))
                 .p(px(12.0))
-                .rounded(px(8.0))
+                .rounded(px(12.0))
                 .bg(t.input_bg)
                 .border_1()
-                .border_color(t.accent)
+                .border_color(t.card_border_hover)
                 .child(
                     div()
                         .flex()

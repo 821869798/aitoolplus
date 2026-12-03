@@ -130,7 +130,7 @@ pub(super) fn prompts_section(
 
     let hint_block = div()
         .p(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(12.0))
         .bg(t.card_bg)
         .border_1()
         .border_color(t.card_border)
@@ -459,7 +459,7 @@ pub(super) fn prompts_section(
                 .min_w(px(0.0))
                 .gap(px(8.0))
                 .p(px(12.0))
-                .rounded(px(8.0))
+                .rounded(px(12.0))
                 .bg(t.card_bg)
                 .border_1()
                 .border_color(if p.is_applied {

@@ -2532,10 +2532,10 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
 
     let t = &ws.theme;
     let is_error = toast.error;
-    let (accent_color, icon_data, default_title) = if is_error {
-        (t.danger, crate::icons::ALERT_SVG, ws.i18n.t("pages.operation_failed"))
+    let (accent_color, icon_bg, icon_data, default_title) = if is_error {
+        (t.danger, t.danger_subtle, crate::icons::ALERT_SVG, ws.i18n.t("pages.operation_failed"))
     } else {
-        (t.success, crate::icons::CHECK_SVG, ws.i18n.t("pages.success"))
+        (t.success, t.success_subtle, crate::icons::CHECK_SVG, ws.i18n.t("pages.success"))
     };
 
     Some(
@@ -2547,12 +2547,13 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
             .right(px(20.0))
             .min_w(px(320.0))
             .max_w(px(520.0))
-            .rounded(px(8.0))
+            .rounded(px(12.0))
             .bg(t.card_bg)
             .border_1()
-            .border_color(t.card_border)
+            .border_color(t.card_border_hover)
             .shadow_xl()
-            .p(px(12.0))
+            .px(px(14.0))
+            .py(px(12.0))
             .flex()
             .flex_row()
             .items_start()
@@ -2563,16 +2564,13 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
             .child(
                 div()
                     .flex_none()
-                    .w(px(3.5))
-                    .self_stretch()
-                    .rounded(px(2.0))
-                    .bg(accent_color),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .pt(px(2.0))
-                    .child(crate::icons::svg_icon(icon_data, px(16.0), accent_color)),
+                    .size(px(24.0))
+                    .rounded_full()
+                    .bg(icon_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::svg_icon(icon_data, px(13.5), accent_color)),
             )
             .child(
                 div()

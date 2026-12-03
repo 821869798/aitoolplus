@@ -1255,12 +1255,20 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
             .text_size(px(12.5))
             .when(is_active, |s| {
                 s.bg(tab_theme.tab_active_bg)
+                    .border_1()
+                    .border_color(if tab_theme.is_dark {
+                        tab_theme.card_border_hover
+                    } else {
+                        tab_theme.card_border
+                    })
                     .text_color(tab_theme.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .shadow_xs()
             })
             .when(!is_active, |s| {
-                s.text_color(tab_theme.text_secondary)
+                s.border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_color(tab_theme.text_secondary)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |h| {
                         h.text_color(tab_theme.text_primary)
