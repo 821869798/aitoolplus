@@ -3,19 +3,17 @@
 use std::time::Duration;
 
 /// Brief entrance duration for tooltips.
-pub const TOOLTIP_ENTER: Duration = Duration::from_millis(140);
+pub const TOOLTIP_ENTER: Duration = Duration::from_millis(110);
 /// Crisp reveal duration for menus and combobox popovers.
-pub const POPOVER_ENTER: Duration = Duration::from_millis(175);
-/// Subtle cross-fade duration for page and sub-tab switches.
-pub const PAGE_TRANSITION: Duration = Duration::from_millis(210);
+pub const POPOVER_ENTER: Duration = Duration::from_millis(135);
 /// Backdrop scrim fade-in duration for modal sheets and drawers.
-pub const MODAL_BACKDROP_ENTER: Duration = Duration::from_millis(200);
+pub const MODAL_BACKDROP_ENTER: Duration = Duration::from_millis(150);
 /// Entrance duration for modal dialog sheets.
-pub const MODAL_ENTER: Duration = Duration::from_millis(240);
+pub const MODAL_ENTER: Duration = Duration::from_millis(170);
 /// Notification toast entrance duration.
-pub const TOAST_ENTER: Duration = Duration::from_millis(260);
+pub const TOAST_ENTER: Duration = Duration::from_millis(200);
 /// Right-side inspector drawer slide-in duration.
-pub const DRAWER_ENTER: Duration = Duration::from_millis(280);
+pub const DRAWER_ENTER: Duration = Duration::from_millis(230);
 
 /// Smooth Apple spring (`zeta` ~ 0.895) for toggle switches (~210ms settle, minimal overshoot).
 pub const SPRING_TOGGLE: gpui::SpringConfig = gpui::SpringConfig::new(300.0, 31.0, 1.0);

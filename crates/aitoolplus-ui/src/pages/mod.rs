@@ -1748,7 +1748,7 @@ pub fn modal_scaffold_sized(
             gpui::ElementId::Name(format!("modal-card-anim-{modal_title_key}").into()),
             gpui::Animation::new(crate::motion::MODAL_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.pt(px((1.0 - delta) * 44.0)).opacity(delta),
+            |el, delta| el.pt(px((1.0 - delta) * 12.0)).opacity(0.4 + 0.6 * delta),
         );
 
     backdrop
@@ -1850,7 +1850,7 @@ pub fn drawer_scaffold(
             gpui::ElementId::Name(format!("{id_prefix}-panel-anim").into()),
             gpui::Animation::new(crate::motion::DRAWER_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.right(px(-260.0 * (1.0 - delta))).opacity(0.2 + 0.8 * delta),
+            |el, delta| el.right(px(-220.0 * (1.0 - delta))).opacity(0.65 + 0.35 * delta),
         );
 
     div()
@@ -2662,7 +2662,7 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
                 gpui::ElementId::NamedInteger("toast-enter".into(), toast_id),
                 gpui::Animation::new(crate::motion::TOAST_ENTER)
                     .with_easing(crate::motion::ease_out_cubic),
-                |el, delta| el.bottom(px(-8.0 + 28.0 * delta)).opacity(delta),
+                |el, delta| el.bottom(px(4.0 + 16.0 * delta)).opacity(delta),
             )
             .into_any_element(),
     )

@@ -9,7 +9,7 @@ use aitoolplus_core::providers::ProviderRecord;
 use aitoolplus_core::settings::{AppSettings, Language as CoreLanguage};
 use aitoolplus_core::store::{Store, StoreHandle};
 use aitoolplus_core::tools::ToolId;
-use gpui::{AnimationExt as _, Context, MouseButton, Render, Window, div, prelude::*, px};
+use gpui::{Context, MouseButton, Render, Window, div, prelude::*, px};
 
 use crate::i18n::I18n;
 use crate::pages::{self, Page, WorkspaceState};
@@ -891,23 +891,6 @@ impl Workspace {
             || (matches!(self.page, Page::Antigravity)
                 && matches!(self.ui.antigravity_tab, pages::AntigravityPageTab::Sessions));
 
-        let transition_key: gpui::SharedString = match self.page {
-            Page::Tool(t) => format!(
-                "view-tool-{}-{:?}-{}",
-                t.key(),
-                self.ui.tool_tab,
-                self.ui.open_session.is_some()
-            ),
-            Page::Gateway => format!("view-gateway-{:?}", self.ui.gateway_tab),
-            Page::Antigravity => format!(
-                "view-ag-{:?}-{}",
-                self.ui.antigravity_tab,
-                self.ui.antigravity_open_session.is_some()
-            ),
-            other => format!("view-{}", other.key()),
-        }
-        .into();
-
         let pane = if is_session_open {
             div()
                 .id("page-scroll")
@@ -928,13 +911,7 @@ impl Workspace {
                         .min_h(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(pages::render_page(self, cx))
-                        .with_animation(
-                            transition_key,
-                            gpui::Animation::new(crate::motion::PAGE_TRANSITION)
-                                .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(delta),
-                        ),
+                        .child(pages::render_page(self, cx)),
                 )
         } else if is_custom_scroll {
             div()
@@ -957,13 +934,7 @@ impl Workspace {
                         .min_h(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(pages::render_page(self, cx))
-                        .with_animation(
-                            transition_key,
-                            gpui::Animation::new(crate::motion::PAGE_TRANSITION)
-                                .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(delta),
-                        ),
+                        .child(pages::render_page(self, cx)),
                 )
         } else {
             div()
@@ -982,13 +953,7 @@ impl Workspace {
                         .w_full()
                         .max_w(px(1120.0))
                         .min_w(px(0.0))
-                        .child(pages::render_page(self, cx))
-                        .with_animation(
-                            transition_key,
-                            gpui::Animation::new(crate::motion::PAGE_TRANSITION)
-                                .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(delta).mt(px(12.0 * (1.0 - delta))),
-                        ),
+                        .child(pages::render_page(self, cx)),
                 )
         };
 

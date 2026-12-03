@@ -413,7 +413,7 @@ impl gpui::Render for Tooltip {
             "tooltip-enter",
             Animation::new(crate::motion::TOOLTIP_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(delta),
+            |el, delta| el.opacity(delta),
         )
     }
 }
@@ -1745,7 +1745,7 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
                     gpui::ElementId::Name(format!("{id}-menu-anim").into()),
                     Animation::new(crate::motion::POPOVER_ENTER)
                         .with_easing(crate::motion::ease_out_cubic),
-                    |el, delta| el.mt(px(-10.0 * (1.0 - delta))).opacity(delta),
+                    |el, delta| el.mt(px(-4.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
                 );
                 popup = popup.content(animated_panel);
             }
