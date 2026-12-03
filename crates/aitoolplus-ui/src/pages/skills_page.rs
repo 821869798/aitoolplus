@@ -605,9 +605,10 @@ fn render_virtual_skill_card(
             move |h| h.bg(bg)
         })
         .child(crate::icons::svg_icon(crate::icons::PLUS_SVG, px(10.0), t.text_muted))
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             cx.stop_propagation();
             let sid = sid_plus.clone();
+            crate::pages::focus_drawer(window, cx);
             let _ = ws_entity_plus.update(cx, |ws, cx| {
                 ws.ui.selected_skill_id = Some(sid);
                 cx.notify();
@@ -674,8 +675,9 @@ fn render_virtual_skill_card(
         .child(header_row)
         .child(body_col)
         .child(footer_row)
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             let sid = sid_for_drawer.clone();
+            crate::pages::focus_drawer(window, cx);
             let _ = ws_entity_drawer.update(cx, |ws, cx| {
                 ws.ui.selected_skill_id = Some(sid);
                 cx.notify();
@@ -783,21 +785,172 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                         },
                     ));
 
-                    // 4. 其他操作 (下拉菜单触发按钮)
-                    actions_bar = actions_bar.child(button_with_icon_l(
-                        "skills-more-actions-btn",
-                        if is_more_open { crate::icons::CHEVRON_UP_SVG } else { crate::icons::CHEVRON_DOWN_SVG },
-                        i.t("skills.more_actions"),
-                        ButtonVariant::Secondary,
+                    // 4. 其他操作 (MenuDrop + Popup 浮动菜单)
+                    let repo_for_open = repo.clone();
+                    let more_trigger = div()
+                        .cursor_pointer()
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(t.card_bg)
+                        .border_1()
+                        .border_color(if is_more_open { t.card_border_hover } else { t.card_border })
+                        .shadow_xs()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .hover(|h| h.bg(t.card_hover).border_color(t.card_border_hover))
+                        .child(crate::icons::svg_icon(
+                            if is_more_open {
+                                crate::icons::CHEVRON_UP_SVG
+                            } else {
+                                crate::icons::CHEVRON_DOWN_SVG
+                            },
+                            px(13.0),
+                            t.text_secondary,
+                        ))
+                        .child(i.t("skills.more_actions"));
+
+                    let more_menu = if is_more_open {
+                        Some(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .id("skills-menu-sync-all")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.text_primary)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::REFRESH_SVG, px(13.0), t.text_secondary))
+                                        .child(i.t("skills.sync_all"))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            sync_all_action(ws, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("skills-menu-restore")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.text_primary)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::REPEAT_SVG, px(13.0), t.text_secondary))
+                                        .child(i.t("skills.restore_to_plain"))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            ws.ui.confirm = Some(super::ConfirmState {
+                                                title: ws.i18n.t("skills.restore_to_plain_folders").to_string(),
+                                                message: ws.i18n.t("skills.are_you_sure_you").to_string(),
+                                                action: super::ConfirmAction::RestoreSkillsToPlain,
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("skills-menu-import-dir")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.text_primary)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::FOLDER_SVG, px(13.0), t.text_secondary))
+                                        .child(i.t("skills.import_directory"))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            import_skill_dir(ws, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("skills-menu-import-zip")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.text_primary)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::FILE_TEXT_SVG, px(13.0), t.text_secondary))
+                                        .child(i.t("skills.install_from_zip"))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            install_from_zip_action(ws, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("skills-menu-open-dir")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.text_primary)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::EXTERNAL_LINK_SVG, px(13.0), t.text_secondary))
+                                        .child(i.t("skills.open_skills_directory"))
+                                        .on_click(cx.listener(move |ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            super::open_path_in_default_manager(&repo_for_open);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    } else {
+                        None
+                    };
+
+                    let mut more_drop = crate::components::MenuDrop::new(
+                        "skills-more-actions",
+                        is_more_open,
                         &t,
                         cx,
-                        move |ws, _, _, cx| {
-                            if is_more_open {
-                                ws.ui.skills_more_actions_open = false;
-                            } else {
-                                ws.ui.skills_more_actions_open = true;
-                            }
-                            cx.notify();
+                    )
+                    .align_end(true)
+                    .menu_width(184.0)
+                    .trigger(more_trigger);
+
+                    if let Some(menu_items) = more_menu {
+                        more_drop = more_drop.menu(menu_items);
+                    }
+
+                    actions_bar = actions_bar.child(more_drop.render(
+                        |ws, was_open, _cx| {
+                            ws.ui.skills_more_actions_open = !was_open;
+                        },
+                        |ws, _cx| {
+                            ws.ui.skills_more_actions_open = false;
                         },
                     ));
 
@@ -933,156 +1086,6 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
         );
     }
 
-    if ws.ui.skills_more_actions_open {
-        let repo_for_open = repo.clone();
-        let backdrop = div()
-            .id("skills-more-backdrop")
-            .occlude()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .on_click(cx.listener(|ws, _, _, cx| {
-                ws.ui.skills_more_actions_open = false;
-                cx.notify();
-            }));
-
-        let mut menu = div()
-            .id("skills-more-actions-menu")
-            .occlude()
-            .absolute()
-            .top(px(45.0))
-            .right(px(11.0))
-            .w(px(168.0))
-            .p(px(4.0))
-            .rounded(px(6.0))
-            .bg(t.card_bg)
-            .border_1()
-            .border_color(t.card_border)
-            .shadow_xl()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
-
-        // 选项 1: 全部同步
-        menu = menu.child(
-            div()
-                .id("skills-menu-sync-all")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.5))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .child(crate::icons::svg_icon(crate::icons::REFRESH_SVG, px(13.0), t.text_secondary))
-                .child(i.t("skills.sync_all"))
-                .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.ui.skills_more_actions_open = false;
-                    sync_all_action(ws, cx);
-                })),
-        );
-
-        // 选项 2: 还原实体目录
-        menu = menu.child(
-            div()
-                .id("skills-menu-restore")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.5))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .child(crate::icons::svg_icon(crate::icons::REPEAT_SVG, px(13.0), t.text_secondary))
-                .child(i.t("skills.restore_to_plain"))
-                .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.ui.skills_more_actions_open = false;
-                    ws.ui.confirm = Some(super::ConfirmState {
-                        title: ws.i18n.t("skills.restore_to_plain_folders").to_string(),
-                        message: ws.i18n.t("skills.are_you_sure_you").to_string(),
-                        action: super::ConfirmAction::RestoreSkillsToPlain,
-                    });
-                    cx.notify();
-                })),
-        );
-
-        // 选项 3: 手动导入目录...
-        menu = menu.child(
-            div()
-                .id("skills-menu-import-dir")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.5))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .child(crate::icons::svg_icon(crate::icons::FOLDER_SVG, px(13.0), t.text_secondary))
-                .child(i.t("skills.import_directory"))
-                .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.ui.skills_more_actions_open = false;
-                    import_skill_dir(ws, cx);
-                })),
-        );
-
-        // 选项 4: 从 ZIP 安装...
-        menu = menu.child(
-            div()
-                .id("skills-menu-import-zip")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.5))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .child(crate::icons::svg_icon(crate::icons::FILE_TEXT_SVG, px(13.0), t.text_secondary))
-                .child(i.t("skills.install_from_zip"))
-                .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.ui.skills_more_actions_open = false;
-                    install_from_zip_action(ws, cx);
-                })),
-        );
-
-        // 选项 5: 打开Skill目录
-        menu = menu.child(
-            div()
-                .id("skills-menu-open-dir")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
-                .text_size(px(12.5))
-                .text_color(t.text_primary)
-                .hover(|h| h.bg(t.card_hover))
-                .child(crate::icons::svg_icon(crate::icons::EXTERNAL_LINK_SVG, px(13.0), t.text_secondary))
-                .child(i.t("skills.open_skills_directory"))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.ui.skills_more_actions_open = false;
-                    super::open_path_in_default_manager(&repo_for_open);
-                    cx.notify();
-                })),
-        );
-
-        section = section.child(backdrop).child(menu);
-    }
-
     section.into_any_element()
 }
 
@@ -1141,21 +1144,6 @@ pub(crate) fn render_skill_detail_drawer(
     let tools: Vec<ToolId> = skills::skills_tools().to_vec();
     let synced_count = tools.iter().filter(|tool| skill.is_enabled_in(**tool)).count();
     let total_count = tools.len();
-
-    // Backdrop mask (clicking outside closes drawer)
-    let backdrop = div()
-        .id("drawer-backdrop")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(gpui::rgba(0x00000038))
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(cx.listener(|ws, _, _, cx| {
-            ws.ui.selected_skill_id = None;
-            cx.notify();
-        }));
 
     // Close button
     let close_btn = button_with_icon_l(
@@ -1668,32 +1656,18 @@ pub(crate) fn render_skill_detail_drawer(
         },
     );
 
-    // Right-docked drawer panel
-    let panel = div()
-        .id("drawer-panel")
-        .absolute()
-        .top_0()
-        .right_0()
-        .bottom_0()
-        .h_full()
-        .w(px(540.0))
-        .occlude()
-        .bg(t.card_bg)
-        .border_l_1()
-        .border_color(t.card_border)
-        .shadow_lg()
+    let drawer_body = div()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
+        .size_full()
+        .min_h(px(0.0))
         .child(header)
         // Scrollable content
         .child(
             div()
                 .id("drawer-scroll-container")
                 .flex_1()
+                .min_h(px(0.0))
                 .overflow_y_scroll()
                 .p(px(16.0))
                 .flex()
@@ -1810,18 +1784,18 @@ pub(crate) fn render_skill_detail_drawer(
                 .child(del_btn),
         );
 
-    div()
-        .id("skill-detail-drawer-overlay")
-        .absolute()
-        .inset_0()
-        .size_full()
-        .occlude()
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .child(backdrop)
-        .child(panel)
-        .into_any_element()
+    super::drawer_scaffold(
+        "skill-detail-drawer",
+        &t,
+        px(540.0),
+        ws.ui.has_non_drawer_modal(),
+        drawer_body.into_any_element(),
+        cx,
+        |ws, _, cx| {
+            ws.ui.selected_skill_id = None;
+            cx.notify();
+        },
+    )
 }
 
 /// Metadata edit modal (Group & Note)

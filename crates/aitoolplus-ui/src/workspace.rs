@@ -316,6 +316,7 @@ impl Workspace {
         ui.gateway_settings = aitoolplus_core::gateway::GatewaySettings::load(&paths);
 
         cx.set_global(crate::pages::ModalFocusHandle(cx.focus_handle()));
+        cx.set_global(crate::pages::DrawerFocusHandle(cx.focus_handle()));
         let root_focus = cx.focus_handle();
         let mut ws = Self {
             paths,

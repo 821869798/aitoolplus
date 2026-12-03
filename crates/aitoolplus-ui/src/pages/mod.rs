@@ -1493,6 +1493,34 @@ impl WorkspaceState {
             || self.usage_editing_pricing.is_some()
     }
 
+    pub fn has_non_drawer_modal(&self) -> bool {
+        self.provider_dialog.is_some()
+            || self.prompt_dialog.is_some()
+            || self.mcp_dialog.is_some()
+            || self.confirm.is_some()
+            || self.rename_dialog.is_some()
+            || self.session_cleanup_dialog.is_some()
+            || self.backup_rename_dialog.is_some()
+            || self.runtime_edit_dialog.is_some()
+            || self.skill_detail_dialog.is_some()
+            || self.skill_editing_metadata.is_some()
+            || self.skill_adding_tag.is_some()
+            || self.skill_git_modal.is_some()
+            || self.skill_store_repo_manager_open
+            || self.mcp_import_json_modal.is_some()
+            || self.mcp_import_existing_modal
+            || self.mcp_editing_metadata.is_some()
+            || self.mcp_adding_tag.is_some()
+            || self.antigravity_dialog.is_some()
+            || self.antigravity_details_account.is_some()
+            || self.antigravity_device_account.is_some()
+            || self.antigravity_editing_label.is_some()
+            || self.update_install_confirm_dialog.is_some()
+            || self.codex_unify_dialog.is_some()
+            || self.gateway_selected_request.is_some()
+            || self.usage_editing_pricing.is_some()
+    }
+
     pub fn close_all_modals(&mut self) {
         self.provider_dialog = None;
         self.prompt_dialog = None;
@@ -1581,6 +1609,15 @@ pub fn modal_scaffold_custom(
 
 pub struct ModalFocusHandle(pub gpui::FocusHandle);
 impl gpui::Global for ModalFocusHandle {}
+
+pub struct DrawerFocusHandle(pub gpui::FocusHandle);
+impl gpui::Global for DrawerFocusHandle {}
+
+pub fn focus_drawer(window: &mut Window, cx: &mut gpui::App) {
+    if let Some(fh) = cx.try_global::<DrawerFocusHandle>().map(|g| g.0.clone()) {
+        fh.focus(window, cx);
+    }
+}
 
 pub fn modal_scaffold_sized(
     theme: &Theme,
@@ -1692,6 +1729,95 @@ pub fn modal_scaffold_sized(
     };
 
     backdrop.child(dialog_el).into_any_element()
+}
+
+pub fn drawer_scaffold(
+    id_prefix: &'static str,
+    theme: &Theme,
+    width: gpui::Pixels,
+    modal_above: bool,
+    content: gpui::AnyElement,
+    cx: &mut Context<Workspace>,
+    on_close: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> gpui::AnyElement {
+    use gpui_kit::base::FocusTrapElement as _;
+
+    let t = theme.clone();
+    let on_close = std::rc::Rc::new(on_close);
+    let on_close_backdrop = on_close.clone();
+    let on_close_esc = on_close;
+    let drawer_focus = cx.try_global::<DrawerFocusHandle>().map(|g| g.0.clone());
+
+    let backdrop = div()
+        .id(gpui::SharedString::from(format!("{id_prefix}-backdrop")))
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(gpui::rgba(0x00000038))
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(move |ws, _, window, cx| {
+            on_close_backdrop(ws, window, cx);
+        }));
+
+    let panel = div()
+        .id(gpui::SharedString::from(format!("{id_prefix}-panel")))
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .h_full()
+        .w(width)
+        .occlude()
+        .bg(t.card_bg)
+        .border_l_1()
+        .border_color(t.card_border)
+        .shadow_xl()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_key_down(cx.listener(move |ws, ev: &gpui::KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" && !ws.ui.has_non_drawer_modal() {
+                on_close_esc(ws, window, cx);
+            }
+        }))
+        .child(content);
+
+    let panel_el: gpui::AnyElement = if !modal_above {
+        if let Some(fh) = drawer_focus {
+            panel
+                .track_focus(&fh)
+                .focus_trap("workspace-drawer-trap", &fh)
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        }
+    } else {
+        panel.into_any_element()
+    };
+
+    div()
+        .id(gpui::SharedString::from(format!("{id_prefix}-overlay")))
+        .absolute()
+        .inset_0()
+        .size_full()
+        .occlude()
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(backdrop)
+        .child(panel_el)
+        .into_any_element()
 }
 
 pub fn render_confirm_dialog(

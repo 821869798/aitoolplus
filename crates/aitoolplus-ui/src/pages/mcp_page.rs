@@ -824,9 +824,10 @@ fn render_virtual_mcp_card(
             move |h| h.bg(bg)
         })
         .child(crate::icons::svg_icon(icons::PLUS_SVG, px(10.0), t.text_muted))
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             cx.stop_propagation();
             let sid = sid_plus.clone();
+            crate::pages::focus_drawer(window, cx);
             let _ = ws_entity_plus.update(cx, |ws, cx| {
                 ws.ui.selected_mcp_id = Some(sid);
                 cx.notify();
@@ -898,8 +899,9 @@ fn render_virtual_mcp_card(
         .child(header_row)
         .child(body_col)
         .child(footer_row)
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             let sid = sid_for_drawer.clone();
+            crate::pages::focus_drawer(window, cx);
             let _ = ws_entity_drawer.update(cx, |ws, cx| {
                 ws.ui.selected_mcp_id = Some(sid);
                 cx.notify();
@@ -943,21 +945,6 @@ pub fn render_mcp_detail_drawer(
 
     let sid = srv.id.clone();
     let management_enabled = srv.management_enabled;
-
-    // Overlay backdrop
-    let backdrop = div()
-        .id("mcp-drawer-backdrop")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(gpui::rgba(0x00000038))
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(cx.listener(|ws, _, _, cx| {
-            ws.ui.selected_mcp_id = None;
-            cx.notify();
-        }));
 
     // Header: Status dot + Title + Close Button
     let status_dot = if management_enabled {
@@ -1708,26 +1695,11 @@ pub fn render_mcp_detail_drawer(
             },
         ));
 
-    // Drawer Container
-    let drawer = div()
-        .id("mcp-drawer-panel")
-        .absolute()
-        .top_0()
-        .right_0()
-        .bottom_0()
-        .h_full()
-        .w(px(540.0))
-        .occlude()
-        .bg(t.card_bg)
-        .border_l_1()
-        .border_color(t.card_border)
-        .shadow_lg()
+    let drawer_body = div()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
+        .size_full()
+        .min_h(px(0.0))
         .child(
             div()
                 .p(px(20.0))
@@ -1738,6 +1710,7 @@ pub fn render_mcp_detail_drawer(
             div()
                 .id("mcp-drawer-scroll")
                 .flex_1()
+                .min_h(px(0.0))
                 .overflow_y_scroll()
                 .p(px(20.0))
                 .flex()
@@ -1756,13 +1729,18 @@ pub fn render_mcp_detail_drawer(
                 .child(footer_bar),
         );
 
-    div()
-        .id("mcp-drawer-overlay")
-        .absolute()
-        .inset_0()
-        .child(backdrop)
-        .child(drawer)
-        .into_any_element()
+    super::drawer_scaffold(
+        "mcp-detail-drawer",
+        &t,
+        px(540.0),
+        ws.ui.has_non_drawer_modal(),
+        drawer_body.into_any_element(),
+        cx,
+        |ws, _, cx| {
+            ws.ui.selected_mcp_id = None;
+            cx.notify();
+        },
+    )
 }
 
 pub fn render_mcp_import_json_modal(
