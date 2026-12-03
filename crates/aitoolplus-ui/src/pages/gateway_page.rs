@@ -1896,123 +1896,73 @@ fn render_settings_tab(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::Any
     let t = &ws.theme;
     let settings = &ws.ui.gateway_settings;
 
+    let port_badge = div()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(t.input_bg)
+        .border_1()
+        .border_color(t.card_border)
+        .text_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(t.text_primary)
+        .child(format!("{}", settings.port))
+        .into_any_element();
+
+    let rows = vec![
+        crate::components::settings_row(
+            t,
+            "监听端口 (Listen Port)",
+            Some("默认 15721，仅绑定本地回环地址 127.0.0.1".into()),
+            port_badge,
+        ),
+        crate::components::settings_row(
+            t,
+            "端口冲突自动顺延",
+            Some("当 15721 被占用时自动尝试可用端口".into()),
+            toggle("tg-port-auto", settings.port_auto_select, t, cx, |ws, _, _, cx| {
+                ws.ui.gateway_settings.port_auto_select = !ws.ui.gateway_settings.port_auto_select;
+                ws.persist_gateway_settings(cx);
+                cx.notify();
+            }),
+        ),
+        crate::components::settings_row(
+            t,
+            "自动故障转移 (Failover)",
+            Some("主提供商异常时自动尝试后续候补提供商".into()),
+            toggle("tg-settings-failover", settings.failover_enabled, t, cx, |ws, _, _, cx| {
+                ws.ui.gateway_settings.failover_enabled = !ws.ui.gateway_settings.failover_enabled;
+                ws.persist_gateway_settings(cx);
+                if ws.ui.gateway_settings.failover_enabled {
+                    ws.ui.toast("已开启自动故障转移", false);
+                } else {
+                    ws.ui.toast("已关闭故障转移，所有请求仅路由至 P0 主提供商", false);
+                }
+                cx.notify();
+            }),
+        ),
+        crate::components::settings_row(
+            t,
+            "记录完整请求审计体",
+            Some("用于调试查看完整的 Inbound / Outbound 报文".into()),
+            toggle("tg-log-body", settings.request_log_body_enabled, t, cx, |ws, _, _, cx| {
+                ws.ui.gateway_settings.request_log_body_enabled = !ws.ui.gateway_settings.request_log_body_enabled;
+                ws.persist_gateway_settings(cx);
+                cx.notify();
+            }),
+        ),
+    ];
+
     div()
         .flex()
         .flex_col()
+        .w_full()
         .gap(px(16.0))
-        .w(px(600.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.card_border)
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child("网关网络与启动设置")
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.text_primary).child("监听端口 (Listen Port)"))
-                                .child(div().text_xs().text_color(t.text_muted).child("默认 15721，仅绑定本地回环地址 127.0.0.1"))
-                        )
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(4.0))
-                                .bg(t.input_bg)
-                                .border_1()
-                                .border_color(t.card_border)
-                                .text_sm()
-                                .text_color(t.text_primary)
-                                .child(format!("{}", settings.port))
-                        )
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.text_primary).child("端口冲突自动顺延"))
-                                .child(div().text_xs().text_color(t.text_muted).child("当 15721 被占用时自动尝试可用端口"))
-                        )
-                        .child(
-                            toggle("tg-port-auto", settings.port_auto_select, t, cx, |ws, _, _, cx| {
-                                ws.ui.gateway_settings.port_auto_select = !ws.ui.gateway_settings.port_auto_select;
-                                ws.persist_gateway_settings(cx);
-                                cx.notify();
-                            })
-                        )
-                )
-
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.text_primary).child("自动故障转移 (Failover)"))
-                                .child(div().text_xs().text_color(t.text_muted).child("主提供商异常时自动尝试后续候补提供商"))
-                        )
-                        .child(
-                            toggle("tg-settings-failover", settings.failover_enabled, t, cx, |ws, _, _, cx| {
-                                ws.ui.gateway_settings.failover_enabled = !ws.ui.gateway_settings.failover_enabled;
-                                ws.persist_gateway_settings(cx);
-                                if ws.ui.gateway_settings.failover_enabled {
-                                    ws.ui.toast("已开启自动故障转移", false);
-                                } else {
-                                    ws.ui.toast("已关闭故障转移，所有请求仅路由至 P0 主提供商", false);
-                                }
-                                cx.notify();
-                            })
-                        )
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.text_primary).child("记录完整请求审计体"))
-                                .child(div().text_xs().text_color(t.text_muted).child("用于调试查看完整的 Inbound / Outbound 报文"))
-                        )
-                        .child(
-                            toggle("tg-log-body", settings.request_log_body_enabled, t, cx, |ws, _, _, cx| {
-                                ws.ui.gateway_settings.request_log_body_enabled = !ws.ui.gateway_settings.request_log_body_enabled;
-                                ws.persist_gateway_settings(cx);
-                                cx.notify();
-                            })
-                        )
-                )
-        )
+        .child(crate::components::settings_card(
+            t,
+            "网关网络与启动设置",
+            None,
+            rows,
+        ))
         .into_any_element()
 }
