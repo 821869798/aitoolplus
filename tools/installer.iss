@@ -44,6 +44,8 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppFullName}
+DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\{#MyAppIcoName}
 ; 允许用户在安装时选择“仅为当前用户”或“为所有用户”
 PrivilegesRequiredOverridesAllowed=dialog
