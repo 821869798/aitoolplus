@@ -30,15 +30,10 @@ impl Workspace {
             );
 
         // 2. Scrollable Navigation List
-        let mut nav_list = div()
-            .id("sidebar-nav")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .py(px(6.0));
+        let mut nav_children: Vec<gpui::AnyElement> = Vec::new();
+        let mut active_child_index: Option<usize> = None;
 
-        nav_list = nav_list.child(self.sidebar_group(i.t("layout.coding_tools")));
+        nav_children.push(self.sidebar_group(i.t("layout.coding_tools")).into_any_element());
 
         let mut ag_rendered = false;
         let show_ag = self.settings.visible_tools.is_empty()
@@ -55,25 +50,47 @@ impl Workspace {
                 continue;
             }
             let page = Page::Tool(tool);
-            nav_list = nav_list.child(self.sidebar_item(cx, page));
+            if self.page == page {
+                active_child_index = Some(nav_children.len());
+            }
+            nav_children.push(self.sidebar_item(cx, page).into_any_element());
 
             // Right after Codex, show Antigravity if visible
             if tool == aitoolplus_core::ToolId::Codex && show_ag {
-                nav_list = nav_list.child(self.sidebar_item(cx, Page::Antigravity));
+                if self.page == Page::Antigravity {
+                    active_child_index = Some(nav_children.len());
+                }
+                nav_children.push(self.sidebar_item(cx, Page::Antigravity).into_any_element());
                 ag_rendered = true;
             }
         }
 
         // If Codex was hidden or not rendered, but Antigravity is enabled, render it in Coding Tools
         if show_ag && !ag_rendered {
-            nav_list = nav_list.child(self.sidebar_item(cx, Page::Antigravity));
+            if self.page == Page::Antigravity {
+                active_child_index = Some(nav_children.len());
+            }
+            nav_children.push(self.sidebar_item(cx, Page::Antigravity).into_any_element());
         }
 
-        nav_list = nav_list.child(self.sidebar_group(i.t("layout.shared_resources")));
-        nav_list = nav_list.child(self.sidebar_item(cx, Page::Gateway));
-        nav_list = nav_list.child(self.sidebar_item(cx, Page::Mcp));
-        nav_list = nav_list.child(self.sidebar_item(cx, Page::Skills));
-        nav_list = nav_list.child(self.sidebar_item(cx, Page::Usage));
+        nav_children.push(self.sidebar_group(i.t("layout.shared_resources")).into_any_element());
+        for page in [Page::Gateway, Page::Mcp, Page::Skills, Page::Usage] {
+            if self.page == page {
+                active_child_index = Some(nav_children.len());
+            }
+            nav_children.push(self.sidebar_item(cx, page).into_any_element());
+        }
+
+        let nav_list = div()
+            .id("sidebar-nav")
+            .flex_1()
+            .overflow_y_scroll()
+            .py(px(6.0))
+            .child(SlidingSidebarNav {
+                active_child_index,
+                row_selected: t.row_selected,
+                children: nav_children,
+            });
 
         // 3. Docked Apps & Settings at Bottom (parity with cc-switch dual-grid bottom bar)
         let apps_update = self.ui.local_env_tools.iter().any(|t| {
@@ -248,8 +265,7 @@ impl Workspace {
             .h(px(34.0))
             .rounded(px(8.0))
             .when(is_active, |s| {
-                s.bg(t.row_selected)
-                    .text_color(t.text_primary)
+                s.text_color(t.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .when(!is_active, |s| s.text_color(t.text_secondary))
@@ -416,5 +432,75 @@ impl Workspace {
             )
             .child(div())
             .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct SlidingSidebarNav {
+    active_child_index: Option<usize>,
+    row_selected: gpui::Rgba,
+    children: Vec<gpui::AnyElement>,
+}
+
+impl gpui::RenderOnce for SlidingSidebarNav {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let bounds_rc: std::rc::Rc<std::cell::RefCell<Vec<(gpui::Pixels, gpui::Pixels)>>> = window
+            .use_keyed_state("sidebar-nav-bounds", cx, |_, _| {
+                std::rc::Rc::new(std::cell::RefCell::new(Vec::new()))
+            })
+            .read(cx)
+            .clone();
+
+        let child_count = self.children.len();
+        let indicator = {
+            let measured = bounds_rc.borrow();
+            if measured.len() == child_count {
+                self.active_child_index.and_then(|idx| measured.get(idx).copied())
+            } else {
+                None
+            }
+        }
+        .map(|(target_top, target_height)| {
+            let anim_top = gpui_kit::base::spring(
+                ("sidebar-nav-pill", "top"),
+                target_top,
+                crate::motion::spring_indicator(),
+                window,
+                cx,
+            );
+            div()
+                .absolute()
+                .left(px(8.0))
+                .right(px(8.0))
+                .top(anim_top)
+                .h(target_height)
+                .rounded(px(8.0))
+                .bg(self.row_selected)
+        });
+
+        let bounds_writer = bounds_rc;
+        let items_col = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, _cx| {
+                let origin_y = bounds.first().map(|b| b.origin.y).unwrap_or(px(0.0));
+                let new_rects: Vec<(gpui::Pixels, gpui::Pixels)> = bounds
+                    .iter()
+                    .map(|b| (b.origin.y - origin_y, b.size.height))
+                    .collect();
+                let mut current = bounds_writer.borrow_mut();
+                if *current != new_rects {
+                    *current = new_rects;
+                    window.refresh();
+                }
+            })
+            .children(self.children);
+
+        div()
+            .relative()
+            .w_full()
+            .when_some(indicator, |this, ind| this.child(ind))
+            .child(items_col)
     }
 }

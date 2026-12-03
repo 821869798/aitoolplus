@@ -1644,9 +1644,13 @@ pub fn modal_scaffold_sized(
         .top(px(0.0))
         .left(px(0.0))
         .size_full()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(cx.listener(move |ws, ev, window, cx| on_close_backdrop(ws, ev, window, cx)));
 
     let mut dialog = div()
@@ -1660,9 +1664,13 @@ pub fn modal_scaffold_sized(
         .border_1()
         .border_color(t.card_border)
         .shadow_xl()
+        .occlude()
         .flex()
         .flex_col()
         .overflow_hidden()
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             // stop mouse down inside the dialog from bubbling
             cx.stop_propagation();
@@ -1740,7 +1748,7 @@ pub fn modal_scaffold_sized(
             gpui::ElementId::Name(format!("modal-card-anim-{modal_title_key}").into()),
             gpui::Animation::new(crate::motion::MODAL_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.pt(px((1.0 - delta) * 16.0)).opacity(0.65 + 0.35 * delta),
+            |el, delta| el.pt(px((1.0 - delta) * 44.0)).opacity(delta),
         );
 
     backdrop
@@ -1841,8 +1849,8 @@ pub fn drawer_scaffold(
         .with_animation(
             gpui::ElementId::Name(format!("{id_prefix}-panel-anim").into()),
             gpui::Animation::new(crate::motion::DRAWER_ENTER)
-                .with_easing(crate::motion::ease_out_quint),
-            |el, delta| el.right(px(-64.0 * (1.0 - delta))).opacity(0.75 + 0.25 * delta),
+                .with_easing(crate::motion::ease_out_cubic),
+            |el, delta| el.right(px(-260.0 * (1.0 - delta))).opacity(0.2 + 0.8 * delta),
         );
 
     div()
@@ -2596,6 +2604,9 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
             .flex_row()
             .items_start()
             .gap(px(10.0))
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
             })
@@ -2650,8 +2661,8 @@ pub fn render_toast(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<g
             .with_animation(
                 gpui::ElementId::NamedInteger("toast-enter".into(), toast_id),
                 gpui::Animation::new(crate::motion::TOAST_ENTER)
-                    .with_easing(crate::motion::ease_out_quint),
-                |el, delta| el.bottom(px(8.0 + 12.0 * delta)).opacity(delta),
+                    .with_easing(crate::motion::ease_out_cubic),
+                |el, delta| el.bottom(px(-8.0 + 28.0 * delta)).opacity(delta),
             )
             .into_any_element(),
     )

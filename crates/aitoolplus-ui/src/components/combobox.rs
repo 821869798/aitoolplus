@@ -596,7 +596,7 @@ pub fn searchable_combobox<V: 'static>(
             gpui::ElementId::Name(format!("{id_str}-menu-anim").into()),
             Animation::new(crate::motion::POPOVER_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
+            |el, delta| el.mt(px(-10.0 * (1.0 - delta))).opacity(delta),
         );
         popup = popup.content(animated_menu);
     }

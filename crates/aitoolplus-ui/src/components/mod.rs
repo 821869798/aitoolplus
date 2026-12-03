@@ -413,7 +413,7 @@ impl gpui::Render for Tooltip {
             "tooltip-enter",
             Animation::new(crate::motion::TOOLTIP_ENTER)
                 .with_easing(crate::motion::ease_out_cubic),
-            |el, delta| el.mt(px(-3.0 * (1.0 - delta))).opacity(0.25 + 0.75 * delta),
+            |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(delta),
         )
     }
 }
@@ -1017,6 +1017,106 @@ pub fn page_header(
 // Segmented Pill Selector & Settings Card Components
 // ---------------------------------------------------------------------------
 
+#[derive(IntoElement)]
+struct SlidingSegmentedBar {
+    id_prefix: &'static str,
+    active_index: Option<usize>,
+    theme: Theme,
+    self_start: bool,
+    children: Vec<gpui::AnyElement>,
+}
+
+impl gpui::RenderOnce for SlidingSegmentedBar {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let t = self.theme;
+        let bounds_rc: std::rc::Rc<std::cell::RefCell<Vec<(gpui::Pixels, gpui::Pixels)>>> = window
+            .use_keyed_state(
+                gpui::SharedString::from(format!("{}-seg-bounds", self.id_prefix)),
+                cx,
+                |_, _| std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            )
+            .read(cx)
+            .clone();
+
+        let child_count = self.children.len();
+        let indicator = {
+            let measured = bounds_rc.borrow();
+            if measured.len() == child_count {
+                self.active_index.and_then(|idx| measured.get(idx).copied())
+            } else {
+                None
+            }
+        }
+        .map(|(target_left, target_width)| {
+            let policy = crate::motion::spring_indicator();
+            let anim_left = gpui_kit::base::spring(
+                (gpui::SharedString::from(self.id_prefix), "seg-left"),
+                target_left,
+                policy,
+                window,
+                cx,
+            );
+            let anim_width = gpui_kit::base::spring(
+                (gpui::SharedString::from(self.id_prefix), "seg-width"),
+                target_width,
+                policy,
+                window,
+                cx,
+            );
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(anim_left)
+                .w(anim_width)
+                .rounded(px(7.0))
+                .bg(t.tab_active_bg)
+                .border_1()
+                .border_color(if t.is_dark {
+                    t.card_border_hover
+                } else {
+                    t.card_border
+                })
+                .shadow_xs()
+        });
+
+        let bounds_writer = bounds_rc;
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .on_children_prepainted(move |bounds, window, _cx| {
+                let origin_x = bounds.first().map(|b| b.origin.x).unwrap_or(px(0.0));
+                let new_rects: Vec<(gpui::Pixels, gpui::Pixels)> = bounds
+                    .iter()
+                    .map(|b| (b.origin.x - origin_x, b.size.width))
+                    .collect();
+                let mut current = bounds_writer.borrow_mut();
+                if *current != new_rects {
+                    *current = new_rects;
+                    window.refresh();
+                }
+            })
+            .children(self.children);
+
+        div()
+            .flex()
+            .flex_none()
+            .when(self.self_start, |s| s.self_start())
+            .p(px(3.0))
+            .rounded(px(9.0))
+            .bg(t.tab_bar_bg)
+            .border_1()
+            .border_color(t.sidebar_border)
+            .child(
+                div()
+                    .relative()
+                    .when_some(indicator, |this, ind| this.child(ind))
+                    .child(row),
+            )
+    }
+}
+
 /// A modern segmented pill selector that supports optional SVG icons and high-contrast active state.
 pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
     id_prefix: &'static str,
@@ -1027,17 +1127,8 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
     on_select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static + Copy,
 ) -> gpui::AnyElement {
     let t = theme.clone();
-
-    let mut row = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(3.0))
-        .p(px(3.0))
-        .rounded(px(9.0))
-        .bg(t.tab_bar_bg)
-        .border_1()
-        .border_color(t.sidebar_border);
+    let active_index = items.iter().position(|(v, ..)| *v == active_val);
+    let mut children = Vec::with_capacity(items.len());
 
     for (item_val, icon_svg, label) in items {
         let is_active = item_val == active_val;
@@ -1054,22 +1145,14 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
             .justify_center()
             .gap(px(6.0))
             .text_size(px(12.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .when(is_active, |s| {
-                s.bg(tab_theme.tab_active_bg)
-                    .border_1()
-                    .border_color(if tab_theme.is_dark {
-                        tab_theme.card_border_hover
-                    } else {
-                        tab_theme.card_border
-                    })
-                    .text_color(tab_theme.text_primary)
+                s.text_color(tab_theme.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .shadow_xs()
             })
             .when(!is_active, |s| {
-                s.border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(tab_theme.text_secondary)
+                s.text_color(tab_theme.text_secondary)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |h| {
                         h.text_color(tab_theme.text_primary)
@@ -1096,10 +1179,17 @@ pub fn segmented_pill_selector<V: 'static, T: PartialEq + Copy + 'static>(
             on_select(view, item_val, window, cx);
         }));
 
-        row = row.child(pill);
+        children.push(pill.into_any_element());
     }
 
-    row.into_any_element()
+    SlidingSegmentedBar {
+        id_prefix,
+        active_index,
+        theme: t,
+        self_start: false,
+        children,
+    }
+    .into_any_element()
 }
 
 /// Settings section card with Sonora / pure-clash design language.
@@ -1244,18 +1334,8 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
     on_select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static + Copy,
 ) -> gpui::AnyElement {
     let t = theme.clone();
-
-    let mut row = div()
-        .flex()
-        .flex_none()
-        .self_start()
-        .items_center()
-        .gap(px(3.0))
-        .p(px(3.0))
-        .rounded(px(9.0))
-        .bg(t.tab_bar_bg)
-        .border_1()
-        .border_color(t.sidebar_border);
+    let active_index = tabs.iter().position(|(v, ..)| *v == active_tab);
+    let mut children = Vec::with_capacity(tabs.len());
 
     for (tab_val, label, show_dot) in tabs {
         let is_active = tab_val == active_tab;
@@ -1272,22 +1352,14 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
             .justify_center()
             .gap(px(6.0))
             .text_size(px(12.5))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .when(is_active, |s| {
-                s.bg(tab_theme.tab_active_bg)
-                    .border_1()
-                    .border_color(if tab_theme.is_dark {
-                        tab_theme.card_border_hover
-                    } else {
-                        tab_theme.card_border
-                    })
-                    .text_color(tab_theme.text_primary)
+                s.text_color(tab_theme.text_primary)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .shadow_xs()
             })
             .when(!is_active, |s| {
-                s.border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(tab_theme.text_secondary)
+                s.text_color(tab_theme.text_secondary)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |h| {
                         h.text_color(tab_theme.text_primary)
@@ -1309,10 +1381,17 @@ pub fn segmented_tab_bar_with_dots<V: 'static, T: PartialEq + Copy + 'static>(
                 on_select(view, tab_val, window, cx);
             }));
 
-        row = row.child(tab_btn);
+        children.push(tab_btn.into_any_element());
     }
 
-    row.into_any_element()
+    SlidingSegmentedBar {
+        id_prefix,
+        active_index,
+        theme: t,
+        self_start: true,
+        children,
+    }
+    .into_any_element()
 }
 
 // ---------------------------------------------------------------------------
@@ -1666,7 +1745,7 @@ impl<'a, 'v, V: 'static> MenuDrop<'a, 'v, V> {
                     gpui::ElementId::Name(format!("{id}-menu-anim").into()),
                     Animation::new(crate::motion::POPOVER_ENTER)
                         .with_easing(crate::motion::ease_out_cubic),
-                    |el, delta| el.mt(px(-5.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
+                    |el, delta| el.mt(px(-10.0 * (1.0 - delta))).opacity(delta),
                 );
                 popup = popup.content(animated_panel);
             }

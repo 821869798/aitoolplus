@@ -933,7 +933,7 @@ impl Workspace {
                             transition_key,
                             gpui::Animation::new(crate::motion::PAGE_TRANSITION)
                                 .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(0.75 + 0.25 * delta),
+                            |el, delta| el.opacity(delta),
                         ),
                 )
         } else if is_custom_scroll {
@@ -962,7 +962,7 @@ impl Workspace {
                             transition_key,
                             gpui::Animation::new(crate::motion::PAGE_TRANSITION)
                                 .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(0.75 + 0.25 * delta),
+                            |el, delta| el.opacity(delta),
                         ),
                 )
         } else {
@@ -987,7 +987,7 @@ impl Workspace {
                             transition_key,
                             gpui::Animation::new(crate::motion::PAGE_TRANSITION)
                                 .with_easing(crate::motion::ease_out_cubic),
-                            |el, delta| el.opacity(0.75 + 0.25 * delta).mt(px(4.0 * (1.0 - delta))),
+                            |el, delta| el.opacity(delta).mt(px(12.0 * (1.0 - delta))),
                         ),
                 )
         };

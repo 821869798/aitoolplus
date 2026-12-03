@@ -3,22 +3,27 @@
 use std::time::Duration;
 
 /// Brief entrance duration for tooltips.
-pub const TOOLTIP_ENTER: Duration = Duration::from_millis(100);
+pub const TOOLTIP_ENTER: Duration = Duration::from_millis(140);
 /// Crisp reveal duration for menus and combobox popovers.
-pub const POPOVER_ENTER: Duration = Duration::from_millis(135);
+pub const POPOVER_ENTER: Duration = Duration::from_millis(175);
 /// Subtle cross-fade duration for page and sub-tab switches.
-pub const PAGE_TRANSITION: Duration = Duration::from_millis(145);
+pub const PAGE_TRANSITION: Duration = Duration::from_millis(210);
 /// Backdrop scrim fade-in duration for modal sheets and drawers.
-pub const MODAL_BACKDROP_ENTER: Duration = Duration::from_millis(150);
+pub const MODAL_BACKDROP_ENTER: Duration = Duration::from_millis(200);
 /// Entrance duration for modal dialog sheets.
-pub const MODAL_ENTER: Duration = Duration::from_millis(185);
+pub const MODAL_ENTER: Duration = Duration::from_millis(240);
 /// Notification toast entrance duration.
-pub const TOAST_ENTER: Duration = Duration::from_millis(200);
+pub const TOAST_ENTER: Duration = Duration::from_millis(260);
 /// Right-side inspector drawer slide-in duration.
-pub const DRAWER_ENTER: Duration = Duration::from_millis(220);
+pub const DRAWER_ENTER: Duration = Duration::from_millis(280);
 
-/// Critically damped spring (`zeta` ~ 0.984) for toggle switches (~150ms settle, zero overshoot).
-pub const SPRING_TOGGLE: gpui::SpringConfig = gpui::SpringConfig::new(500.0, 44.0, 1.0);
+/// Smooth Apple spring (`zeta` ~ 0.895) for toggle switches (~210ms settle, minimal overshoot).
+pub const SPRING_TOGGLE: gpui::SpringConfig = gpui::SpringConfig::new(300.0, 31.0, 1.0);
+
+/// Fluid macOS spring for sliding segmented-control pills and sidebar selection highlights.
+pub fn spring_indicator() -> gpui_kit::base::Spring {
+    gpui_kit::base::Spring::new(Duration::from_millis(240)).with_damping(0.90)
+}
 
 /// Standard macOS deceleration curve (`1 - (1 - t)^3`).
 pub fn ease_out_cubic(t: f32) -> f32 {
@@ -117,8 +122,9 @@ mod tests {
     fn spring_toggle_is_critically_damped() {
         let (_omega, zeta) = SPRING_TOGGLE.canonical();
         assert!(
-            (0.90..=1.05).contains(&zeta),
+            (0.85..=1.05).contains(&zeta),
             "expected near-critical damping ratio, got {zeta}"
         );
+        let _indicator = spring_indicator();
     }
 }
