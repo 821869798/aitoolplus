@@ -572,7 +572,7 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                     .rounded(px(6.0))
                     .bg(t.card_bg)
                     .border_1()
-                    .border_color(t.accent.opacity(0.3))
+                    .border_color(t.card_border)
                     .child(
                         div()
                             .flex()
@@ -581,7 +581,7 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                             .child(crate::components::badge(
                                 &t,
                                 manual_badge,
-                                crate::components::BadgeKind::Accent,
+                                crate::components::BadgeKind::Neutral,
                             ))
                             .child(
                                 div()

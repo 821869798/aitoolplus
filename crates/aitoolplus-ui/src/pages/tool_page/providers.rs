@@ -4,7 +4,7 @@ use gpui::{Context, IntoElement, MouseButton, div, prelude::*, px};
 use serde_json::Value;
 
 use crate::components::{
-    self, BadgeKind, ButtonVariant, Tooltip, badge, button_with_icon_l,
+    self, ButtonVariant, Tooltip, button_with_icon_l,
 };
 use crate::workspace::Workspace;
 
@@ -96,10 +96,10 @@ pub(super) fn providers_section(
                 .px(px(10.0))
                 .py(px(4.0))
                 .rounded(px(16.0))
-                .bg(t.success.opacity(0.12))
+                .bg(t.card_bg)
                 .border_1()
-                .border_color(t.success.opacity(0.35))
-                .hover(|s| s.bg(t.success.opacity(0.2)))
+                .border_color(t.card_border)
+                .hover(|s| s.bg(t.card_hover).border_color(t.card_border_hover))
                 .child(
                     div()
                         .w(px(7.0))
@@ -111,7 +111,7 @@ pub(super) fn providers_section(
                     div()
                         .text_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(t.success)
+                        .text_color(t.text_primary)
                         .child(capsule_label),
                 )
                 .child(
@@ -168,7 +168,7 @@ pub(super) fn providers_section(
                 .bg(t.card_bg)
                 .border_1()
                 .border_color(t.card_border)
-                .hover(|s| s.bg(t.card_hover).border_color(t.accent))
+                .hover(|s| s.bg(t.card_hover).border_color(t.card_border_hover))
                 .child(
                     div()
                         .w(px(7.0))
@@ -207,18 +207,18 @@ pub(super) fn providers_section(
                     .px(px(8.0))
                     .py(px(4.0))
                     .rounded(px(16.0))
-                    .bg(t.accent.opacity(0.12))
+                    .bg(t.card_bg)
                     .border_1()
-                    .border_color(t.accent.opacity(0.35))
-                    .hover(|s| s.bg(t.accent.opacity(0.22)))
+                    .border_color(t.card_border)
+                    .hover(|s| s.bg(t.card_hover).border_color(t.card_border_hover))
                     .child(
-                        crate::icons::svg_icon(crate::icons::LAYOUT_GRID_SVG, px(12.0), t.accent)
+                        crate::icons::svg_icon(crate::icons::LAYOUT_GRID_SVG, px(12.0), t.text_muted)
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.accent)
+                            .text_color(t.text_secondary)
                             .child(next_label)
                     )
                     .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| {
@@ -451,13 +451,19 @@ pub(super) fn provider_row(
             };
             div()
                 .id(gpui::SharedString::from(format!("provider-test-ok-{pid}")))
-                .px(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(7.0))
                 .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(crate::rgba_const(0x10b98115))
+                .rounded(px(6.0))
+                .bg(t.row_hover)
+                .border_1()
+                .border_color(t.card_border)
                 .text_size(px(11.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(crate::rgba_const(0x10b981ff))
+                .text_color(t.text_secondary)
+                .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
                 .child(format!("{}ms", result.latency_ms))
                 .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(msg.clone())).into())
                 .into_any_element()
@@ -495,16 +501,14 @@ pub(super) fn provider_row(
         .py(px(4.0))
         .rounded(px(6.0))
         .bg(if is_this_being_dragged {
-            t.accent.opacity(0.2)
-        } else if p.is_applied {
-            t.accent.opacity(0.12)
+            t.accent_subtle
         } else {
-            t.card_border.opacity(0.35)
+            t.row_hover
         })
         .border_1()
-        .border_color(if is_this_being_dragged || p.is_applied { t.accent.opacity(0.3) } else { t.card_border })
+        .border_color(if is_this_being_dragged { t.accent.opacity(0.4) } else { t.card_border })
         .cursor_grab()
-        .hover(|s| s.bg(t.card_hover).border_color(t.accent))
+        .hover(|s| s.bg(t.row_selected).border_color(t.card_border_hover))
         .active(|s| s.cursor_grabbing())
         .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| {
             ws.ui.drag_reorder = Some(crate::pages::DragReorderState::Provider {
@@ -521,14 +525,13 @@ pub(super) fn provider_row(
             gpui::svg()
                 .data(crate::icons::GRIP_VERTICAL_SVG)
                 .size(px(13.0))
-                .text_color(if p.is_applied || is_this_being_dragged { t.accent } else { t.text_muted })
-                .hover(|s| s.text_color(t.accent)),
+                .text_color(if is_this_being_dragged { t.accent } else { t.text_muted }),
         )
         .child(
             div()
                 .text_size(px(11.5))
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if p.is_applied || is_this_being_dragged { t.accent } else { t.text_secondary })
+                .text_color(if is_this_being_dragged { t.accent } else { t.text_secondary })
                 .child(format!("#{}", rank_num)),
         );
 
@@ -606,12 +609,12 @@ pub(super) fn provider_row(
                                     .px(px(6.0))
                                     .py(px(1.5))
                                     .rounded(px(4.0))
-                                    .bg(t.accent.opacity(0.12))
+                                    .bg(t.row_hover)
                                     .border_1()
-                                    .border_color(t.accent.opacity(0.25))
+                                    .border_color(t.card_border)
                                     .text_size(px(11.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(t.accent)
+                                    .text_color(t.text_secondary)
                                     .child(format!("{prefix}.*"))
                             )
                         })
@@ -635,7 +638,7 @@ pub(super) fn provider_row(
                                 .border_1()
                                 .border_color(t.card_border)
                                 .cursor_pointer()
-                                .hover(|s| s.border_color(t.accent).bg(t.card_hover))
+                                .hover(|s| s.border_color(t.card_border_hover).bg(t.card_hover))
                                 .tooltip({
                                     let tip = format!("官网: {web_url_for_click}");
                                     move |_window, cx| cx.new(|_| Tooltip::new(tip.clone())).into()
@@ -647,13 +650,13 @@ pub(super) fn provider_row(
                                     gpui::svg()
                                         .data(crate::icons::EXTERNAL_LINK_SVG)
                                         .size(px(10.5))
-                                        .text_color(t.accent),
+                                        .text_color(t.text_muted),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(t.accent)
+                                        .text_color(t.text_secondary)
                                         .child(i.t("tool_providers.website")),
                                 )
                         })),
@@ -719,11 +722,15 @@ pub(super) fn provider_row(
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    badge(
-                        &t,
-                        if is_enabled { i.t("tool_providers.enabled") } else { i.t("tool_providers.disabled") },
-                        if is_enabled { BadgeKind::Success } else { BadgeKind::Neutral },
-                    )
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if is_enabled { t.text_secondary } else { t.text_muted })
+                        .child(if is_enabled {
+                            i.t("tool_providers.enabled")
+                        } else {
+                            i.t("tool_providers.disabled")
+                        }),
                 )
                 .child(components::toggle(
                     gpui::SharedString::from(format!("pi-prov-toggle-{}", p.id)),
@@ -743,24 +750,19 @@ pub(super) fn provider_row(
         };
         actions = actions.child(
             div()
-                .px(px(14.0))
+                .px(px(12.0))
                 .py(px(5.0))
                 .rounded(px(16.0))
-                .bg(gpui::rgb(0x2563eb))
+                .bg(t.row_selected)
+                .border_1()
+                .border_color(t.card_border_hover)
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(crate::rgba_const(0xffffffff))
+                .text_color(t.text_primary)
                 .flex()
                 .items_center()
-                .gap(px(5.0))
-                .shadow_xs()
-                .child(
-                    gpui::svg()
-                        .data(crate::icons::CHECK_SVG)
-                        .size(px(12.0))
-                        .text_color(crate::rgba_const(0xffffffff))
-                        .flex_none(),
-                )
+                .gap(px(6.0))
+                .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
                 .child(in_use_text),
         );
     } else {
@@ -773,16 +775,16 @@ pub(super) fn provider_row(
             div()
                 .id(gpui::SharedString::from(format!("prov-apply-{pid}")))
                 .cursor_pointer()
-                .px(px(14.0))
+                .px(px(12.0))
                 .py(px(5.0))
                 .rounded(px(16.0))
-                .bg(if is_p0_action { t.accent.opacity(0.12) } else { t.card_hover })
+                .bg(t.row_hover)
                 .border_1()
-                .border_color(if is_p0_action { t.accent.opacity(0.3) } else { t.card_border.opacity(0.0) })
+                .border_color(t.card_border)
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if is_p0_action { t.accent } else { t.text_secondary })
-                .hover(|h| h.bg(t.row_hover).text_color(t.text_primary))
+                .text_color(t.text_secondary)
+                .hover(|h| h.bg(t.row_selected).border_color(t.card_border_hover).text_color(t.text_primary))
                 .on_click(cx.listener(move |ws, _, _, cx| {
                     if is_gateway_taken_over {
                         if let Some(cli) = card_cli_key {
@@ -799,7 +801,7 @@ pub(super) fn provider_row(
                     gpui::svg()
                         .data(if is_p0_action { crate::icons::ZAP_SVG } else { crate::icons::PLAY_SVG })
                         .size(px(10.5))
-                        .text_color(if is_p0_action { t.accent } else { t.text_muted })
+                        .text_color(t.text_muted)
                         .flex_none(),
                 )
                 .child(apply_text),
@@ -909,60 +911,14 @@ pub(super) fn provider_row(
         ));
     }
 
-    let border_color = if p.is_applied {
-        if tool == ToolId::Pi {
-            gpui::rgba(0x22c55e66)
-        } else {
-            gpui::rgb(0x3b82f6)
-        }
+    let border_color = if p.is_applied && tool != ToolId::Pi {
+        t.card_border_hover
     } else {
         t.card_border
     };
-    let bg_color = if p.is_applied {
-        if tool == ToolId::Pi {
-            if t.is_dark {
-                crate::rgba_const(0x102418ff)
-            } else {
-                crate::rgba_const(0xf0fdf4ff)
-            }
-        } else if t.is_dark {
-            crate::rgba_const(0x121722ff)
-        } else {
-            crate::rgba_const(0xf0f7ffff)
-        }
-    } else {
-        t.card_bg
-    };
-    let hover_bg = if t.is_dark {
-        if p.is_applied {
-            if tool == ToolId::Pi {
-                crate::rgba_const(0x143020ff)
-            } else {
-                crate::rgba_const(0x151c2aff)
-            }
-        } else {
-            t.card_hover
-        }
-    } else {
-        if p.is_applied {
-            if tool == ToolId::Pi {
-                crate::rgba_const(0xdcfce7ff)
-            } else {
-                crate::rgba_const(0xe6f0feff)
-            }
-        } else {
-            t.card_hover
-        }
-    };
-    let hover_border = if p.is_applied {
-        if tool == ToolId::Pi {
-            gpui::rgb(0x22c55e)
-        } else {
-            gpui::rgb(0x60a5fa)
-        }
-    } else {
-        t.card_border_hover
-    };
+    let bg_color = t.card_bg;
+    let hover_bg = t.card_hover;
+    let hover_border = t.card_border_hover;
 
     div()
         .id(gpui::SharedString::from(format!("provider-card-{}", p.id)))

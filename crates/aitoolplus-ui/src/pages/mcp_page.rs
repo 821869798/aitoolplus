@@ -1827,18 +1827,18 @@ pub fn render_mcp_import_json_modal(
                         .gap(px(8.0))
                         .p(px(8.0))
                         .rounded(px(6.0))
-                        .bg(crate::rgba_const(0x10b9811a))
+                        .bg(t.row_hover)
                         .border_1()
-                        .border_color(crate::rgba_const(0x10b9814d))
+                        .border_color(t.card_border)
                         .child(crate::icons::svg_icon(
                             icons::CHECK_SVG,
                             px(16.0),
-                            crate::rgba_const(0x10b981ff),
+                            t.success,
                         ))
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(crate::rgba_const(0x10b981ff))
+                                .text_color(t.text_secondary)
                                 .child(i.raw(
                                     &format!(
                                         "JSON 格式正确，已识别到 {} 个 MCP 服务: {}",

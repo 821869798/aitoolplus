@@ -395,13 +395,19 @@ impl Workspace {
                     .when(has_proxy, |p| {
                         p.child(
                             div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(t.success_subtle)
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(8.0))
+                                .py(px(2.5))
+                                .rounded(px(6.0))
+                                .bg(t.row_hover)
+                                .border_1()
+                                .border_color(t.card_border)
                                 .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(t.success)
+                                .text_color(t.text_secondary)
+                                .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
                                 .child(i.t("layout.proxy_active")),
                         )
                     }),

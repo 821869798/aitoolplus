@@ -206,16 +206,16 @@ pub fn render_session_detail(
     );
 
     if let Some(source) = meta.provider_id.strip_prefix("antigravity:") {
-        left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Accent));
+        left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Neutral));
         if source == "cli" {
-            left_info = left_info.child(badge(&t, "CLI", BadgeKind::Accent));
+            left_info = left_info.child(badge(&t, "CLI", BadgeKind::Neutral));
         } else {
             left_info = left_info.child(badge(&t, "App", BadgeKind::Neutral));
         }
     } else if meta.provider_id == "antigravity" {
-        left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Accent));
+        left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Neutral));
     } else {
-        left_info = left_info.child(badge(&t, i.raw(tool.name_zh(), tool.name_en()), BadgeKind::Accent));
+        left_info = left_info.child(badge(&t, i.raw(tool.name_zh(), tool.name_en()), BadgeKind::Neutral));
     }
     left_info = left_info.child(badge(&t, fmt_time(meta.last_active_at), BadgeKind::Neutral));
     if let Some(ref dir) = meta.project_dir {
@@ -596,7 +596,7 @@ pub fn render_session_detail(
                 .text_size(px(11.0))
                 .border_1()
                 .when(is_on, |s| {
-                    s.bg(t.accent).border_color(t.accent).text_color(crate::rgba_const(0xffffffff))
+                    s.bg(t.row_selected).border_color(t.card_border_hover).text_color(t.text_primary)
                 })
                 .when(!is_on, |s| {
                     s.bg(t.input_bg).border_color(t.card_border).text_color(t.text_muted)
@@ -619,7 +619,7 @@ pub fn render_session_detail(
                 .child(crate::icons::svg_icon(
                     icon_svg,
                     px(11.0),
-                    if is_on { crate::rgba_const(0xffffffff) } else { t.text_muted },
+                    if is_on { t.text_primary } else { t.text_muted },
                 ))
                 .child(label),
         );

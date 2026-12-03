@@ -884,9 +884,9 @@ pub fn toggle<V: 'static>(
     div()
         .id(id)
         .cursor_pointer()
-        .w(px(38.0))
-        .h(px(22.0))
-        .p(px(2.5))
+        .w(px(34.0))
+        .h(px(20.0))
+        .p(px(2.0))
         .rounded_full()
         .flex()
         .flex_none()
@@ -898,7 +898,7 @@ pub fn toggle<V: 'static>(
         .when(!on, |s| s.justify_start())
         .child(
             div()
-                .size(px(17.0))
+                .size(px(16.0))
                 .rounded_full()
                 .bg(t.thumb)
                 .shadow_sm(),
@@ -1300,15 +1300,51 @@ pub enum BadgeKind {
     Accent,
 }
 
-pub fn badge(_theme: &Theme, text: impl Into<SharedString>, kind: BadgeKind) -> gpui::AnyElement {
-    let tag = match kind {
-        BadgeKind::Success => gpui_kit::component::tag::Tag::success(),
-        BadgeKind::Warning => gpui_kit::component::tag::Tag::warning(),
-        BadgeKind::Danger => gpui_kit::component::tag::Tag::danger(),
-        BadgeKind::Neutral => gpui_kit::component::tag::Tag::secondary(),
-        BadgeKind::Accent => gpui_kit::component::tag::Tag::primary(),
-    };
-    tag.child(text.into()).into_any_element()
+pub fn badge(theme: &Theme, text: impl Into<SharedString>, kind: BadgeKind) -> gpui::AnyElement {
+    let mut el = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .text_size(px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM);
+    match kind {
+        BadgeKind::Neutral => {
+            el = el
+                .bg(theme.row_hover)
+                .border_color(theme.card_border)
+                .text_color(theme.text_secondary);
+        }
+        BadgeKind::Success => {
+            el = el
+                .bg(theme.row_hover)
+                .border_color(theme.card_border)
+                .text_color(theme.text_secondary)
+                .child(div().size(px(6.0)).flex_none().rounded_full().bg(theme.success));
+        }
+        BadgeKind::Accent => {
+            el = el
+                .bg(theme.accent_subtle)
+                .border_color(theme.accent.opacity(0.22))
+                .text_color(theme.accent);
+        }
+        BadgeKind::Warning => {
+            el = el
+                .bg(theme.warning_subtle)
+                .border_color(theme.warning.opacity(0.28))
+                .text_color(theme.warning);
+        }
+        BadgeKind::Danger => {
+            el = el
+                .bg(theme.danger_subtle)
+                .border_color(theme.danger.opacity(0.28))
+                .text_color(theme.danger);
+        }
+    }
+    el.child(text.into()).into_any_element()
 }
 
 // ---------------------------------------------------------------------------

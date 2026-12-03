@@ -510,9 +510,9 @@ pub(super) fn general_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
                 .px(px(10.0))
                 .py(px(4.0))
                 .rounded(px(6.0))
-                .bg(t.success_subtle)
+                .bg(t.row_hover)
                 .border_1()
-                .border_color(t.success.opacity(0.3))
+                .border_color(t.card_border)
                 .child(
                     gpui::svg()
                         .data(crate::icons::CHECK_SVG)
@@ -523,7 +523,7 @@ pub(super) fn general_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
                     div()
                         .text_size(px(11.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(t.success)
+                        .text_color(t.text_primary)
                         .child(format!("连接正常 (延时 {} ms)", ms)),
                 )
                 .into_any_element(),

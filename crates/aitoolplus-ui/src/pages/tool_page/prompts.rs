@@ -128,13 +128,12 @@ pub(super) fn prompts_section(
         ));
     }
 
-    // Top hint block aligned with ai-toolbox
     let hint_block = div()
         .p(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .bg(t.card_bg)
-        .border_l_4()
-        .border_color(t.accent)
+        .border_1()
+        .border_color(t.card_border)
         .text_size(px(12.5))
         .text_color(t.text_secondary)
         .child(i.t("tool_prompts.global_prompts_will_be"));
@@ -268,7 +267,7 @@ pub(super) fn prompts_section(
                     gpui::SharedString::from(format!("prompt-apply-{pid_apply}")),
                     crate::icons::CHECK_SVG,
                     i.t("tool_prompts.apply"),
-                    ButtonVariant::Primary,
+                    ButtonVariant::Secondary,
                     &t,
                     cx,
                     move |ws, _, _, cx| apply_prompt(tool, &pid_apply, ws, cx),
@@ -464,7 +463,7 @@ pub(super) fn prompts_section(
                 .bg(t.card_bg)
                 .border_1()
                 .border_color(if p.is_applied {
-                    t.accent
+                    t.card_border_hover
                 } else {
                     t.card_border
                 })

@@ -160,7 +160,7 @@ pub(super) fn extensions_section(
                     if item.update_available {
                         BadgeKind::Warning
                     } else {
-                        BadgeKind::Accent
+                        BadgeKind::Neutral
                     },
                 );
                 let status_badge = if is_enabled {
@@ -264,7 +264,7 @@ pub(super) fn extensions_section(
                             .text_color(t.text_primary)
                             .child(i.raw(item.title_zh, item.title_en)),
                     )
-                    .child(badge(&t, i.raw("内置扩展", "Built-in"), BadgeKind::Accent))
+                    .child(badge(&t, i.raw("内置扩展", "Built-in"), BadgeKind::Neutral))
                     .child(ver_badge)
                     .child(status_badge);
 
@@ -377,7 +377,7 @@ pub(super) fn extensions_section(
                 let mut list_el = div().flex().flex_col().gap(px(6.0));
                 for ext in external_extensions {
                     let kind_badge = match ext.kind {
-                        PiExtensionKind::Package => badge(&t, "pkg", BadgeKind::Accent),
+                        PiExtensionKind::Package => badge(&t, "pkg", BadgeKind::Neutral),
                         PiExtensionKind::LocalFile => badge(&t, ".ts", BadgeKind::Neutral),
                         PiExtensionKind::LocalDirectory => badge(&t, "dir", BadgeKind::Neutral),
                     };

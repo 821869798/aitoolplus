@@ -2415,16 +2415,14 @@ fn render_account_card(
         .py(px(2.5))
         .rounded(px(5.0))
         .bg(if is_this_being_dragged {
-            t.accent.opacity(0.2)
-        } else if is_active {
-            t.accent.opacity(0.12)
+            t.accent_subtle
         } else {
-            t.card_border.opacity(0.35)
+            t.row_hover
         })
         .border_1()
-        .border_color(if is_this_being_dragged || is_active { t.accent.opacity(0.3) } else { t.card_border })
+        .border_color(if is_this_being_dragged { t.accent.opacity(0.4) } else { t.card_border })
         .cursor_grab()
-        .hover(|s| s.bg(t.card_hover).border_color(t.accent))
+        .hover(|s| s.bg(t.row_selected).border_color(t.card_border_hover))
         .active(|s| s.cursor_grabbing())
         .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |ws, _, _, cx| {
             ws.ui.drag_reorder = Some(crate::pages::DragReorderState::AntigravityAccount {
@@ -2440,14 +2438,13 @@ fn render_account_card(
             gpui::svg()
                 .data(crate::icons::GRIP_VERTICAL_SVG)
                 .size(px(12.0))
-                .text_color(if is_active || is_this_being_dragged { t.accent } else { t.text_muted })
-                .hover(|s| s.text_color(t.accent)),
+                .text_color(if is_this_being_dragged { t.accent } else { t.text_muted }),
         )
         .child(
             div()
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if is_active || is_this_being_dragged { t.accent } else { t.text_secondary })
+                .text_color(if is_this_being_dragged { t.accent } else { t.text_secondary })
                 .child(format!("#{}", rank_num)),
         );
 
@@ -2468,9 +2465,7 @@ fn render_account_card(
                     div()
                         .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(if is_active {
-                            t.accent
-                        } else if is_disabled {
+                        .text_color(if is_disabled {
                             t.text_muted
                         } else {
                             t.text_primary
@@ -3739,11 +3734,11 @@ pub fn render_add_account_dialog(
             div()
                 .p(px(10.0))
                 .rounded(px(8.0))
-                .bg(t.accent_subtle)
+                .bg(t.row_hover)
                 .border_1()
-                .border_color(t.accent)
+                .border_color(t.card_border)
                 .text_size(px(12.0))
-                .text_color(t.accent)
+                .text_color(t.text_secondary)
                 .child(status.clone())
         )
     } else {

@@ -429,7 +429,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
         .rounded(px(6.0))
         .bg(if auto_scan_sessions { t.tab_active_bg } else { t.input_bg })
         .border_1()
-        .border_color(if auto_scan_sessions { t.accent } else { t.card_border })
+        .border_color(t.card_border)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -453,12 +453,12 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
         .child(crate::icons::svg_icon(
             crate::icons::DATABASE_SVG,
             px(12.5),
-            if auto_scan_sessions { t.accent } else { t.text_muted },
+            t.text_muted,
         ))
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(if auto_scan_sessions { t.accent } else { t.text_secondary })
+                .text_color(if auto_scan_sessions { t.text_primary } else { t.text_secondary })
                 .child(i.t("usage.auto_scan")),
         )
         .child(
@@ -466,7 +466,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 .w(px(7.0))
                 .h(px(7.0))
                 .rounded_full()
-                .bg(if auto_scan_sessions { crate::rgba_const(0x10b981ff) } else { t.text_muted }),
+                .bg(if auto_scan_sessions { t.success } else { t.text_muted }),
         );
 
     // Floating Provider Menu (Popup-backed via MenuDrop)

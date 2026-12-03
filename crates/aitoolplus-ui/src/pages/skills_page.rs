@@ -1447,7 +1447,7 @@ pub(crate) fn render_skill_detail_drawer(
         };
 
         let dot_color = if is_on {
-            crate::rgba_const(0x10b981ff)
+            t.success
         } else {
             t.card_border
         };
@@ -1461,9 +1461,9 @@ pub(crate) fn render_skill_detail_drawer(
                 .gap(px(6.0))
                 .p(px(8.0))
                 .rounded(px(6.0))
-                .bg(if is_on { t.accent.opacity(0.08) } else { t.input_bg })
+                .bg(if is_on { t.row_selected } else { t.input_bg })
                 .border_1()
-                .border_color(if is_on { t.accent.opacity(0.5) } else { t.input_border })
+                .border_color(if is_on { t.card_border_hover } else { t.input_border })
                 .cursor_pointer()
                 .hover(|h| h.bg(t.card_hover))
                 .tooltip(move |_window, cx| {
@@ -1513,11 +1513,13 @@ pub(crate) fn render_skill_detail_drawer(
             div()
                 .px(px(8.0))
                 .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(t.accent)
+                .rounded(px(6.0))
+                .bg(t.row_selected)
+                .border_1()
+                .border_color(t.card_border_hover)
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(crate::rgba_const(0xffffffff))
+                .text_color(t.text_primary)
                 .child("SKILL.md"),
         );
     } else {
@@ -1531,14 +1533,14 @@ pub(crate) fn render_skill_detail_drawer(
                     .id(gpui::SharedString::from(tab_id))
                     .px(px(8.0))
                     .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(if is_active { t.accent } else { t.input_bg })
+                    .rounded(px(6.0))
+                    .bg(if is_active { t.row_selected } else { t.input_bg })
                     .border_1()
-                    .border_color(if is_active { t.accent } else { t.input_border })
+                    .border_color(if is_active { t.card_border_hover } else { t.input_border })
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .font_weight(if is_active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
-                    .text_color(if is_active { crate::rgba_const(0xffffffff) } else { t.text_secondary })
+                    .text_color(if is_active { t.text_primary } else { t.text_secondary })
                     .child(fname)
                     .on_click(cx.listener(move |ws, _, _, cx| {
                         ws.ui.skill_detail_active_doc = Some(fname_clone.clone());
@@ -3097,14 +3099,14 @@ fn render_virtual_store_skill_card(
                 .gap(px(4.0))
                 .px(px(8.0))
                 .py(px(4.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .text_size(px(11.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(crate::rgba_const(0x10b981ff))
-                .bg(crate::rgba_const(0x10b98118))
+                .text_color(t.text_secondary)
+                .bg(t.row_hover)
                 .border_1()
-                .border_color(crate::rgba_const(0x10b98140))
-                .child(crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), crate::rgba_const(0x10b981ff)))
+                .border_color(t.card_border)
+                .child(crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), t.success))
                 .child(i.t("skills.installed")),
         );
     } else if is_installing {
@@ -3133,13 +3135,15 @@ fn render_virtual_store_skill_card(
                 .gap(px(4.0))
                 .px(px(9.0))
                 .py(px(4.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .text_size(px(11.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(gpui::rgb(0xffffff))
-                .bg(t.accent)
-                .hover(|h| h.opacity(0.9))
-                .child(crate::icons::svg_icon(crate::icons::PLUS_SVG, px(12.0), gpui::rgb(0xffffff)))
+                .text_color(t.text_primary)
+                .bg(t.row_hover)
+                .border_1()
+                .border_color(t.card_border)
+                .hover(|h| h.bg(t.row_selected))
+                .child(crate::icons::svg_icon(crate::icons::PLUS_SVG, px(12.0), t.text_secondary))
                 .child(i.t("skills.install"))
                 .on_click(move |_, _, cx| {
                     let item_to_install = item_for_install.clone();
@@ -3160,8 +3164,8 @@ fn render_virtual_store_skill_card(
         .rounded(px(8.0))
         .bg(t.card_bg)
         .border_1()
-        .border_color(if is_installed { crate::rgba_const(0x10b98140) } else { t.card_border })
-        .hover(|h| h.bg(t.card_hover).border_color(t.accent.opacity(0.4)))
+        .border_color(t.card_border)
+        .hover(|h| h.bg(t.card_hover).border_color(t.card_border_hover))
         .child(
             div()
                 .flex()

@@ -287,7 +287,7 @@ pub(super) fn grok_installed_plugins_section(ws: &mut Workspace, cx: &mut Contex
                 .rounded(px(8.0))
                 .bg(t.card_bg)
                 .border_1()
-                .border_color(if enabled { gpui::rgba(0x22c55e44) } else { t.card_border })
+                .border_color(t.card_border)
                 .shadow_xs();
 
             let mut header_row = div().flex().items_center().gap(px(8.0)).w_full();
@@ -390,7 +390,7 @@ pub(super) fn grok_installed_plugins_section(ws: &mut Workspace, cx: &mut Contex
             if !plugin.capabilities.is_empty() {
                 let mut caps_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
                 for cap in &plugin.capabilities {
-                    caps_row = caps_row.child(plugin_tag(cap.clone(), t.accent_subtle, t.accent));
+                    caps_row = caps_row.child(plugin_tag(cap.clone(), t.row_hover, t.text_secondary));
                 }
                 card = card.child(caps_row);
             }
@@ -707,7 +707,7 @@ pub(super) fn render_virtual_grok_marketplace_card(
     if !plugin.capabilities.is_empty() {
         let mut caps_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
         for cap in &plugin.capabilities {
-            caps_row = caps_row.child(plugin_tag(cap.clone(), t.accent_subtle, t.accent));
+            caps_row = caps_row.child(plugin_tag(cap.clone(), t.row_hover, t.text_secondary));
         }
         card = card.child(caps_row);
     }
@@ -960,7 +960,7 @@ pub(super) fn codex_installed_plugins_section(ws: &mut Workspace, cx: &mut Conte
                 .rounded(px(8.0))
                 .bg(t.card_bg)
                 .border_1()
-                .border_color(if enabled { gpui::rgba(0x22c55e44) } else { t.card_border })
+                .border_color(t.card_border)
                 .shadow_xs();
 
             let mut header_row = div().flex().items_center().gap(px(8.0)).w_full();
@@ -1314,7 +1314,7 @@ pub(super) fn render_virtual_codex_marketplace_card(
             .child(plugin.marketplace_name.clone()),
     );
     if let Some(cat) = &plugin.category {
-        header_row = header_row.child(plugin_tag(cat.clone(), t.accent_subtle, t.accent));
+        header_row = header_row.child(plugin_tag(cat.clone(), t.row_hover, t.text_secondary));
     }
     if is_installed {
         header_row = header_row.child(badge(t, i.t("tool_plugins.installed"), BadgeKind::Success));
@@ -1392,7 +1392,7 @@ pub(super) fn render_virtual_codex_marketplace_card(
 
     let mut caps_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
     for cap in &plugin.capabilities {
-        caps_row = caps_row.child(plugin_tag(cap.clone(), gpui::rgba(0x3b82f620), gpui::rgb(0x2563eb)));
+        caps_row = caps_row.child(plugin_tag(cap.clone(), t.row_hover, t.text_secondary));
     }
     card = card.child(caps_row);
 
@@ -1662,11 +1662,7 @@ pub(super) fn claude_installed_plugins_section(ws: &mut Workspace, cx: &mut Cont
                         .rounded(px(8.0))
                         .bg(t.card_bg)
                         .border_1()
-                        .border_color(if enabled {
-                            gpui::rgba(0x22c55e44)
-                        } else {
-                            t.card_border
-                        })
+                        .border_color(t.card_border)
                         .shadow_xs();
 
                     // Row 1: Title, Status Badge, Marketplace Tag, Version Tag, Spacer, Actions
@@ -1827,19 +1823,19 @@ pub(super) fn claude_installed_plugins_section(ws: &mut Workspace, cx: &mut Cont
                     // Row 5: Capabilities & Homepage
                     let mut caps_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
                     if plugin.has_skills {
-                        caps_row = caps_row.child(plugin_tag("skills", t.accent_subtle, t.accent));
+                        caps_row = caps_row.child(plugin_tag("skills", t.row_hover, t.text_secondary));
                     }
                     if plugin.has_agents {
-                        caps_row = caps_row.child(plugin_tag("agents", gpui::rgba(0x06b6d420), gpui::rgb(0x0891b2)));
+                        caps_row = caps_row.child(plugin_tag("agents", t.row_hover, t.text_secondary));
                     }
                     if plugin.has_hooks {
-                        caps_row = caps_row.child(plugin_tag("hooks", gpui::rgba(0xf59e0b20), gpui::rgb(0xd97706)));
+                        caps_row = caps_row.child(plugin_tag("hooks", t.row_hover, t.text_secondary));
                     }
                     if plugin.has_mcp_servers {
-                        caps_row = caps_row.child(plugin_tag("MCP", gpui::rgba(0xa855f720), gpui::rgb(0x9333ea)));
+                        caps_row = caps_row.child(plugin_tag("MCP", t.row_hover, t.text_secondary));
                     }
                     if plugin.has_lsp_servers {
-                        caps_row = caps_row.child(plugin_tag("LSP", gpui::rgba(0x3b82f620), gpui::rgb(0x2563eb)));
+                        caps_row = caps_row.child(plugin_tag("LSP", t.row_hover, t.text_secondary));
                     }
 
                     card = card.child(caps_row);
@@ -2335,7 +2331,7 @@ pub(super) fn render_virtual_marketplace_card(
     }
 
     if let Some(cat) = &plugin.category {
-        header_row = header_row.child(plugin_tag(cat.clone(), t.accent_subtle, t.accent));
+        header_row = header_row.child(plugin_tag(cat.clone(), t.row_hover, t.text_secondary));
     }
 
     if is_installed {

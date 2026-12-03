@@ -64,7 +64,7 @@ pub(super) fn common_section(
                 .border_1()
                 .border_color(t.input_border)
                 .track_focus(&editor.read(cx).focus_handle)
-                .focus(|s| s.border_color(crate::rgba_const(0x3b82f6cc)))
+                .focus(|s| s.border_color(t.accent.opacity(0.6)))
                 .hover(move |h| h.border_color(t.card_border_hover))
                 .child(editor.clone()),
         )
@@ -506,11 +506,7 @@ pub(super) fn runtime_section(
                                     } else {
                                         i.t("tool_runtime.create")
                                     },
-                                    if exists {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    },
+                                    ButtonVariant::Secondary,
                                     &t,
                                     cx,
                                     move |ws, _, window, cx| {
