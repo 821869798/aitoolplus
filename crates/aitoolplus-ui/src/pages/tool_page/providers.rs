@@ -535,12 +535,32 @@ pub(super) fn provider_row(
                 .child(format!("#{}", rank_num)),
         );
 
+    let is_pi_inactive = tool == ToolId::Pi && !p.is_applied;
+
+    let active_bar_color = if p.is_applied {
+        if tool == ToolId::Pi {
+            t.success.opacity(0.85)
+        } else {
+            t.accent
+        }
+    } else {
+        crate::rgba_const(0x00000000)
+    };
+
     let left = div()
         .flex()
         .items_center()
         .gap(px(10.0))
         .min_w(px(0.0))
         .flex_1()
+        .child(
+            div()
+                .w(px(3.0))
+                .h(px(22.0))
+                .flex_none()
+                .rounded_full()
+                .bg(active_bar_color),
+        )
         .child(drag_handle)
         .child(match avatar_spec {
             crate::icons::ProviderAvatarSpec::Svg { svg_data, bg, fg } => {
@@ -554,6 +574,7 @@ pub(super) fn provider_row(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .when(is_pi_inactive, |el| el.opacity(0.55))
                     .child(
                         gpui::svg()
                             .data(svg_data)
@@ -574,6 +595,7 @@ pub(super) fn provider_row(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .when(is_pi_inactive, |el| el.opacity(0.55))
                     .child(
                         div()
                             .text_size(font_size)
@@ -598,8 +620,16 @@ pub(super) fn provider_row(
                         .child(
                             div()
                                 .text_size(px(15.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
+                                .font_weight(if p.is_applied {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::MEDIUM
+                                })
+                                .text_color(if is_pi_inactive {
+                                    t.text_secondary
+                                } else {
+                                    t.text_primary
+                                })
                                 .child(p.name.clone()),
                         )
                         .when(tool == ToolId::Codex && is_gateway_taken_over && is_gateway_aggregate, |el| {
@@ -723,14 +753,23 @@ pub(super) fn provider_row(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(if is_enabled { t.text_secondary } else { t.text_muted })
-                        .child(if is_enabled {
-                            i.t("tool_providers.enabled")
-                        } else {
-                            i.t("tool_providers.disabled")
-                        }),
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(is_enabled, |el| {
+                            el.child(div().size(px(5.5)).flex_none().rounded_full().bg(t.success))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if is_enabled { t.text_primary } else { t.text_muted })
+                                .child(if is_enabled {
+                                    i.t("tool_providers.enabled")
+                                } else {
+                                    i.t("tool_providers.disabled")
+                                }),
+                        ),
                 )
                 .child(components::toggle(
                     gpui::SharedString::from(format!("pi-prov-toggle-{}", p.id)),
@@ -753,16 +792,22 @@ pub(super) fn provider_row(
                 .px(px(12.0))
                 .py(px(5.0))
                 .rounded(px(16.0))
-                .bg(t.row_selected)
+                .bg(t.accent_subtle)
                 .border_1()
-                .border_color(t.card_border_hover)
+                .border_color(t.accent.opacity(0.28))
                 .text_size(px(12.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(t.text_primary)
+                .text_color(t.accent)
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
+                .gap(px(5.0))
+                .child(
+                    gpui::svg()
+                        .data(crate::icons::CHECK_SVG)
+                        .size(px(11.5))
+                        .text_color(t.accent)
+                        .flex_none(),
+                )
                 .child(in_use_text),
         );
     } else {
@@ -912,13 +957,27 @@ pub(super) fn provider_row(
     }
 
     let border_color = if p.is_applied && tool != ToolId::Pi {
+        t.accent.opacity(if t.is_dark { 0.45 } else { 0.38 })
+    } else if p.is_applied && tool == ToolId::Pi {
         t.card_border_hover
     } else {
         t.card_border
     };
-    let bg_color = t.card_bg;
+    let bg_color = if is_pi_inactive {
+        if t.is_dark {
+            t.card_bg.opacity(0.55)
+        } else {
+            t.bg
+        }
+    } else {
+        t.card_bg
+    };
     let hover_bg = t.card_hover;
-    let hover_border = t.card_border_hover;
+    let hover_border = if p.is_applied && tool != ToolId::Pi {
+        t.accent.opacity(if t.is_dark { 0.6 } else { 0.5 })
+    } else {
+        t.card_border_hover
+    };
 
     div()
         .id(gpui::SharedString::from(format!("provider-card-{}", p.id)))
@@ -942,7 +1001,8 @@ pub(super) fn provider_row(
         } else {
             border_color
         })
-        .shadow_xs()
+        .when(p.is_applied && tool != ToolId::Pi, |el| el.shadow_sm())
+        .when(!is_pi_inactive && !(p.is_applied && tool != ToolId::Pi), |el| el.shadow_xs())
         .when(is_this_being_dragged, |el| el.opacity(0.65))
         .on_mouse_move(cx.listener(move |ws, _, _, cx| {
             if let Some(crate::pages::DragReorderState::Provider { tool: dt, from_index, hover_index }) = ws.ui.drag_reorder {
