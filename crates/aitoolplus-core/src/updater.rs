@@ -385,7 +385,31 @@ pub fn check_latest_at(api: &str, current_version: &str) -> Result<UpdateInfo, S
     }
 }
 
-/// Check if the currently running executable was installed via installer (NSIS)
+#[cfg(any(target_os = "windows", test))]
+fn is_installer_path(exe_path: &Path) -> bool {
+    if let Some(parent) = exe_path.parent() {
+        if parent.join("uninstall.exe").exists()
+            || parent.join("unins000.exe").exists()
+            || parent.join("unins001.exe").exists()
+        {
+            return true;
+        }
+        let path_str = parent
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
+        if path_str.contains(r"programs\aitoolplus")
+            || path_str.contains(r"program files\aitoolplus")
+            || path_str.contains(r"programs\ai toolplus")
+            || path_str.contains(r"program files\ai toolplus")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Check if the currently running executable was installed via installer (Inno Setup or legacy NSIS)
 /// or is running as a standalone / portable executable.
 pub fn is_installer_installed() -> bool {
     if let Ok(val) = std::env::var("AITOOLPLUS_FORCE_INSTALLER") {
@@ -399,17 +423,7 @@ pub fn is_installer_installed() -> bool {
     #[cfg(target_os = "windows")]
     {
         if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(parent) = exe_path.parent() {
-                if parent.join("uninstall.exe").exists() {
-                    return true;
-                }
-                let path_str = parent.to_string_lossy().to_ascii_lowercase();
-                if path_str.contains(r"programs\aitoolplus")
-                    || path_str.contains(r"program files\aitoolplus")
-                {
-                    return true;
-                }
-            }
+            return is_installer_path(&exe_path);
         }
         false
     }
@@ -1717,6 +1731,37 @@ mod tests {
             best_asset_for_target(&x64_setup_info, true, "windows", "x86_64").unwrap().name,
             "aitoolplus-windows-x64-setup.exe"
         );
+    }
+
+    #[test]
+    fn test_is_installer_path_detects_inno_and_nsis() {
+        let dir = tempfile::tempdir().unwrap();
+        let inno_dir = dir.path().join("inno");
+        let nsis_dir = dir.path().join("nsis");
+        let portable_dir = dir.path().join("portable");
+        std::fs::create_dir_all(&inno_dir).unwrap();
+        std::fs::create_dir_all(&nsis_dir).unwrap();
+        std::fs::create_dir_all(&portable_dir).unwrap();
+
+        std::fs::write(inno_dir.join("unins000.exe"), b"").unwrap();
+        std::fs::write(nsis_dir.join("uninstall.exe"), b"").unwrap();
+
+        assert!(is_installer_path(&inno_dir.join("aitoolplus.exe")));
+        assert!(is_installer_path(&nsis_dir.join("aitoolplus.exe")));
+        assert!(!is_installer_path(&portable_dir.join("aitoolplus.exe")));
+
+        assert!(is_installer_path(Path::new(
+            r"C:\Users\u\AppData\Local\Programs\AI ToolPlus\aitoolplus.exe"
+        )));
+        assert!(is_installer_path(Path::new(
+            r"C:\Program Files\AI ToolPlus\aitoolplus.exe"
+        )));
+        assert!(is_installer_path(Path::new(
+            r"C:\Users\u\AppData\Local\Programs\AIToolPlus\aitoolplus.exe"
+        )));
+        assert!(!is_installer_path(Path::new(
+            r"D:\portable\aitoolplus\aitoolplus.exe"
+        )));
     }
 }
 

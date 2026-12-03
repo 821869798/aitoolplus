@@ -1,9 +1,10 @@
 # AI ToolPlus Build & Package Script
-# Builds release binary and creates NSIS Setup installer.
+# Builds release binary and creates Inno Setup installer (use -Nsis for legacy NSIS).
 
 param (
     [switch]$SkipBuild = $false,
-    [switch]$Inno = $false
+    [switch]$Inno = $false,
+    [switch]$Nsis = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,7 +40,7 @@ if (-not (Test-Path $DistDir)) {
 }
 
 # 2. Build Installer
-if ($Inno) {
+if (-not $Nsis -or $Inno) {
     Write-Host "`n[2/2] Creating Inno Setup Installer..." -ForegroundColor Yellow
     $isccCandidates = @(
         (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
@@ -73,6 +74,7 @@ if ($Inno) {
         Write-Host "Inno Setup Installer created: $SetupExe ($ExeSizeMB MB)" -ForegroundColor Green
     } else {
         Write-Error "ISCC failed with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
     }
 } else {
     Write-Host "`n[2/2] Creating NSIS Setup Installer..." -ForegroundColor Yellow
@@ -103,6 +105,7 @@ if ($Inno) {
         Write-Host "NSIS Setup Installer created: $SetupExe ($ExeSizeMB MB)" -ForegroundColor Green
     } else {
         Write-Error "makensis failed with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
     }
 }
 

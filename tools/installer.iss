@@ -48,6 +48,8 @@ UninstallDisplayIcon={app}\{#MyAppIcoName}
 ; 允许用户在安装时选择“仅为当前用户”或“为所有用户”
 PrivilegesRequiredOverridesAllowed=dialog
 PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\dist
 OutputBaseFilename={#MyOutputFilename}
 SetupIconFile=..\crates\aitoolplus\assets\{#MyAppIcoName}
@@ -55,6 +57,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"
@@ -97,47 +100,64 @@ Root: HKA; Subkey: "Software\Classes\aitoolbox\shell\open\command"; ValueType: s
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppFullName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// 检测并清理旧版 NSIS
-function InitializeSetup(): Boolean;
+// 在进入安装文件阶段时静默卸载旧版 NSIS 并确保退出运行中的进程
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   UninstPath: String;
   UninstDir: String;
   ResultCode: Integer;
 begin
-  Result := True;
+  Result := '';
 
-  // 检测旧版 NSIS 注册表卸载项
+  // 先结束运行中的旧版进程（例如最小化在系统托盘）
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(300);
+
+  // 检测并静默卸载旧版 NSIS（不传 /DELETEDATA，完整保留 ~/.aitoolplus 配置）
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus', 'UninstallString', UninstPath) or
      RegQueryStringValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus', 'UninstallString', UninstPath) then
   begin
     UninstPath := RemoveQuotes(UninstPath);
     if FileExists(UninstPath) then
     begin
-      if MsgBox(
-        '检测到系统中已安装旧版 AI ToolPlus。' + #13#10 + #13#10 +
-        '为保证正常升级，需要先卸载旧版本。' + #13#10 +
-        '（注意：在卸载向导中询问“是否删除配置文件与数据”时，请选择“否”，即可保留您的配置）' + #13#10 + #13#10 +
-        '是否现在启动旧版卸载程序？',
-        mbConfirmation, MB_YESNO) = IDYES then
-      begin
-        UninstDir := ExtractFilePath(UninstPath);
-        // 调用旧版 NSIS 静默卸载（/S 且 _?= 原地阻塞等待），不弹窗打扰用户并保留配置
-        Exec(UninstPath, '/S _?=' + UninstDir, UninstDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      UninstDir := ExtractFileDir(UninstPath);
+      Exec(UninstPath, '/S _?=' + UninstDir, UninstDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      DeleteFile(UninstPath);
+      RemoveDir(UninstDir);
 
-        // 检查旧版是否真正卸载
-        if RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus') or
-           RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus') then
-        begin
-          MsgBox('旧版本尚未卸载完成，无法继续安装。安装程序即将退出。', mbError, MB_OK);
-          Result := False;
-          Exit;
-        end;
-      end
-      else
+      if RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus') or
+         RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AIToolPlus') then
       begin
-        Result := False;
+        Result := '旧版本卸载未完成，请先手动卸载旧版 AI ToolPlus 后重试。';
         Exit;
       end;
     end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  // 若已启用开机自启，升级到 Inno 新目录后同步更新 Run 启动项路径
+  if CurStep = ssPostInstall then
+  begin
+    if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AIToolPlus') then
+    begin
+      RegWriteStringValue(
+        HKCU,
+        'Software\Microsoft\Windows\CurrentVersion\Run',
+        'AIToolPlus',
+        '"' + ExpandConstant('{app}\{#MyAppExeName}') + '"'
+      );
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // 卸载时清理当前用户的开机自启项
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AIToolPlus') then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AIToolPlus');
   end;
 end;

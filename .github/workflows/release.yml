@@ -34,21 +34,32 @@ jobs:
         with:
           key: windows-x86_64
 
-      - name: Install NSIS
+      - name: Install Inno Setup
         shell: pwsh
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y --no-progress
-            $env:PATH += ";C:\Program Files (x86)\NSIS"
-            echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $isccPath = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
+          if (-not $isccPath) {
+            foreach ($cand in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $cand) { $isccPath = $cand; break }
+            }
           }
-          makensis /VERSION
+          if (-not $isccPath) {
+            choco install innosetup -y --no-progress
+            foreach ($cand in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $cand) { $isccPath = $cand; break }
+            }
+          }
+          if (-not $isccPath) { throw "Inno Setup compiler (ISCC.exe) not found after install" }
+          $isccDir = Split-Path -Parent $isccPath
+          $env:PATH += ";$isccDir"
+          $isccDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Using Inno Setup: $isccPath"
 
       - name: Compile Release Binary
         shell: pwsh
         run: cargo build --release -p aitoolplus
 
-      - name: Package NSIS Installer and Portable Archive
+      - name: Package Inno Setup Installer and Portable Archive
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File tools/build-installer.ps1 -SkipBuild
