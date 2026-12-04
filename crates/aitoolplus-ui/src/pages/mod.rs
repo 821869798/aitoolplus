@@ -2456,7 +2456,11 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                 if skill_dir.exists() {
                     let _ = std::fs::remove_dir_all(&skill_dir);
                 }
-                store.skills.remove(pos);
+                aitoolplus_core::skills::remove_skill_from_agents_lockfile(
+                    &ws.paths,
+                    &skill.central_path,
+                );
+                aitoolplus_core::skills::delete(&mut store, &id);
                 let _ = ws.store.update(|db| db.skills = store);
                 ws.persist_store();
                 let msg = i.t("pages.skill_deleted").to_string();

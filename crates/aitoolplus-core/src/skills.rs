@@ -37,6 +37,8 @@ pub struct Skill {
     pub source_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_subpath: Option<String>,
     /// Central-repo relative path for this skill.
     pub central_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +99,7 @@ impl Skill {
             name: name.into(),
             source_type: "central".into(),
             source_ref: None,
+            source_subpath: None,
             central_path: central_path.into(),
             content_hash: None,
             created_at: now,
@@ -278,6 +281,19 @@ impl Default for SkillSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedSkillTombstone {
+    pub name: String,
+    pub deleted_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoreSkillSyncReport {
+    pub deleted_from_disk: Vec<String>,
+    pub preserved_local: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SkillsStore {
     #[serde(default)]
@@ -286,6 +302,8 @@ pub struct SkillsStore {
     pub groups: Vec<SkillGroupRecord>,
     #[serde(default)]
     pub settings: SkillSettings,
+    #[serde(default, rename = "deletedSkills", skip_serializing_if = "Vec::is_empty")]
+    pub deleted_skills: Vec<DeletedSkillTombstone>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -483,6 +501,7 @@ pub fn central_repo_path(settings: &SkillSettings, paths: &Paths) -> PathBuf {
 
 /// Enumerate central-repo skills as records (idempotent by name).
 pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
+    prune_expired_tombstones(store, now_ms());
     deduplicate_skills(store);
     let repo = central_repo_path(&store.settings, paths);
     let mut added = 0;
@@ -513,6 +532,9 @@ pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
     names.sort();
 
     for (name, dir) in names {
+        if should_skip_tombstoned_dir(store, &name, &dir) {
+            continue;
+        }
         let desc = read_skill_description(&dir);
         if let Some(existing) = store
             .skills
@@ -544,6 +566,7 @@ pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
         store.skills.push(skill);
         added += 1;
     }
+    sync_skill_sources_from_lockfiles(store, paths);
     added
 }
 
@@ -819,8 +842,16 @@ fn merge_skill_into(target: &mut Skill, incoming: Skill, prefer_incoming_source:
         if incoming.source_ref.is_some() {
             target.source_ref = incoming.source_ref;
         }
-    } else if target.source_ref.is_none() {
-        target.source_ref = incoming.source_ref;
+        if incoming.source_subpath.is_some() {
+            target.source_subpath = incoming.source_subpath;
+        }
+    } else {
+        if target.source_ref.is_none() {
+            target.source_ref = incoming.source_ref;
+        }
+        if target.source_subpath.is_none() {
+            target.source_subpath = incoming.source_subpath;
+        }
     }
     if target.content_hash.is_none() || (prefer_incoming_source && incoming.content_hash.is_some()) {
         target.content_hash = incoming.content_hash;
@@ -891,8 +922,334 @@ pub fn deduplicate_skills(store: &mut SkillsStore) -> usize {
     before.saturating_sub(store.skills.len())
 }
 
+fn normalize_tombstone_key(name: &str) -> String {
+    name.trim()
+        .trim_end_matches(DISABLED_SUFFIX)
+        .to_ascii_lowercase()
+}
+
+fn is_safe_skill_segment(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+}
+
+fn skill_dir_mtime_ms(dir: &Path) -> i64 {
+    let probe = if dir.join("SKILL.md").is_file() {
+        dir.join("SKILL.md")
+    } else if dir.join("skill.md").is_file() {
+        dir.join("skill.md")
+    } else {
+        dir.to_path_buf()
+    };
+    std::fs::metadata(&probe)
+        .and_then(|m| m.modified())
+        .or_else(|_| std::fs::metadata(dir).and_then(|m| m.modified()))
+        .ok()
+        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Retention window (90 days) for deleted-skill tombstones used in cross-device sync.
+pub const TOMBSTONE_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+/// Prune tombstones older than `TOMBSTONE_TTL_MS` relative to `now`.
+pub fn prune_expired_tombstones(store: &mut SkillsStore, now: i64) -> usize {
+    let before = store.deleted_skills.len();
+    store
+        .deleted_skills
+        .retain(|t| now.saturating_sub(t.deleted_at) <= TOMBSTONE_TTL_MS);
+    before.saturating_sub(store.deleted_skills.len())
+}
+
+pub fn record_deleted_tombstone(store: &mut SkillsStore, name: &str, deleted_at: i64) {
+    prune_expired_tombstones(store, now_ms());
+    let key = normalize_tombstone_key(name);
+    if key.is_empty() {
+        return;
+    }
+    if let Some(existing) = store
+        .deleted_skills
+        .iter_mut()
+        .find(|t| normalize_tombstone_key(&t.name) == key)
+    {
+        existing.deleted_at = existing.deleted_at.max(deleted_at);
+        existing.name = name.trim().to_string();
+    } else {
+        store.deleted_skills.push(DeletedSkillTombstone {
+            name: name.trim().to_string(),
+            deleted_at,
+        });
+    }
+}
+
+pub fn clear_deleted_tombstone(store: &mut SkillsStore, name: &str) {
+    let key = normalize_tombstone_key(name);
+    if key.is_empty() {
+        return;
+    }
+    store
+        .deleted_skills
+        .retain(|t| normalize_tombstone_key(&t.name) != key);
+}
+
+fn should_skip_tombstoned_dir(store: &mut SkillsStore, name: &str, dir: &Path) -> bool {
+    let key = normalize_tombstone_key(name);
+    if key.is_empty() {
+        return false;
+    }
+    let Some(deleted_at) = store
+        .deleted_skills
+        .iter()
+        .filter(|t| normalize_tombstone_key(&t.name) == key)
+        .map(|t| t.deleted_at)
+        .max()
+    else {
+        return false;
+    };
+    let mtime_ms = skill_dir_mtime_ms(dir);
+    if mtime_ms <= deleted_at {
+        true
+    } else {
+        clear_deleted_tombstone(store, name);
+        false
+    }
+}
+
+pub fn remove_skill_from_agents_lockfile(paths: &Paths, name: &str) {
+    let target_key = normalize_tombstone_key(name);
+    if target_key.is_empty() {
+        return;
+    }
+    let lock_path = paths.home.join(".agents").join(".skill-lock.json");
+    let Ok(raw) = std::fs::read_to_string(&lock_path) else {
+        return;
+    };
+    let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(skills_obj) = doc.get_mut("skills").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let keys_to_remove: Vec<String> = skills_obj
+        .keys()
+        .filter(|k| normalize_tombstone_key(k) == target_key)
+        .cloned()
+        .collect();
+    if keys_to_remove.is_empty() {
+        return;
+    }
+    for k in keys_to_remove {
+        skills_obj.remove(&k);
+    }
+    if let Ok(updated) = serde_json::to_string_pretty(&doc) {
+        let _ = std::fs::write(&lock_path, format!("{updated}\n"));
+    }
+}
+
+pub fn remove_skill_everywhere(settings: &SkillSettings, paths: &Paths, name: &str) {
+    if !is_safe_skill_segment(name) {
+        return;
+    }
+    let trimmed = name.trim();
+    let central = central_repo_path(settings, paths).join(trimmed);
+    if central.exists() || central.symlink_metadata().is_ok() {
+        let _ = remove_path(&central);
+    }
+    for tool in skills_tools().iter().copied() {
+        if let Some(dir) = tool_skills_dir(paths, tool) {
+            let target = dir.join(trimmed);
+            if target.exists() || target.symlink_metadata().is_ok() {
+                let _ = remove_path(&target);
+            }
+            let disabled = dir.join(format!("{trimmed}{DISABLED_SUFFIX}"));
+            if disabled.exists() || disabled.symlink_metadata().is_ok() {
+                let _ = remove_path(&disabled);
+            }
+        }
+    }
+    remove_skill_from_agents_lockfile(paths, trimmed);
+}
+
+fn skill_matches_tombstone_key(skill: &Skill, key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    normalize_tombstone_key(&skill.name) == key
+        || normalize_tombstone_key(&skill.central_path) == key
+        || (!skill_identity_key(skill).is_empty()
+            && normalize_tombstone_key(&skill_identity_key(skill)) == key)
+}
+
+fn skill_exists_on_disk(settings: &SkillSettings, paths: &Paths, skill: &Skill) -> bool {
+    if !skill.central_path.trim().is_empty() {
+        let central = central_repo_path(settings, paths).join(&skill.central_path);
+        if central.exists() || central.symlink_metadata().is_ok() {
+            return true;
+        }
+        for tool in skills_tools().iter().copied() {
+            if let Some(dir) = tool_skills_dir(paths, tool) {
+                let target = dir.join(&skill.central_path);
+                if target.exists() || target.symlink_metadata().is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Reconcile local and restored skills after overwriting `store.json` from a backup:
+/// - Propagates cloud deletion tombstones cleanly to disk and tool directories
+/// - Preserves extra skills installed only on this machine (unless deleted after install)
+pub fn reconcile_skills_after_restore(
+    paths: &Paths,
+    pre_restore: Option<&SkillsStore>,
+    restored: &mut SkillsStore,
+) -> RestoreSkillSyncReport {
+    let mut report = RestoreSkillSyncReport::default();
+    let now = now_ms();
+    prune_expired_tombstones(restored, now);
+
+    // Live skills in the restored snapshot supersede older tombstones with the same key.
+    restored.deleted_skills.retain(|t| {
+        let key = normalize_tombstone_key(&t.name);
+        !restored
+            .skills
+            .iter()
+            .any(|s| skill_matches_tombstone_key(s, &key))
+    });
+
+    let mut kept_tombstones = Vec::with_capacity(restored.deleted_skills.len());
+    for t in restored.deleted_skills.clone() {
+        let key = normalize_tombstone_key(&t.name);
+        let local_skill = pre_restore
+            .and_then(|prev| prev.skills.iter().find(|s| skill_matches_tombstone_key(s, &key)));
+        if local_skill.is_some_and(|s| s.created_at > t.deleted_at) {
+            // Local machine installed a newer copy after the cloud deletion: keep local, drop tombstone.
+            continue;
+        }
+        remove_skill_everywhere(&restored.settings, paths, &t.name);
+        if let Some(ls) = local_skill {
+            if !ls.central_path.is_empty()
+                && normalize_tombstone_key(&ls.central_path) != key
+            {
+                remove_skill_everywhere(&restored.settings, paths, &ls.central_path);
+            }
+        }
+        report.deleted_from_disk.push(t.name.clone());
+        kept_tombstones.push(t);
+    }
+    restored.deleted_skills = kept_tombstones;
+
+    if let Some(prev) = pre_restore {
+        for local_t in &prev.deleted_skills {
+            let key = normalize_tombstone_key(&local_t.name);
+            let live_in_restored = restored
+                .skills
+                .iter()
+                .any(|s| skill_matches_tombstone_key(s, &key));
+            if !live_in_restored {
+                record_deleted_tombstone(restored, &local_t.name, local_t.deleted_at);
+            }
+        }
+
+        let mut next_sort = restored
+            .skills
+            .iter()
+            .map(|s| s.sort_index)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+        for local_skill in &prev.skills {
+            let raw_key = if !local_skill.central_path.trim().is_empty() {
+                local_skill.central_path.as_str()
+            } else {
+                local_skill.name.as_str()
+            };
+            let local_key = normalize_tombstone_key(raw_key);
+            if local_key.is_empty() {
+                continue;
+            }
+            let in_restored = restored
+                .skills
+                .iter()
+                .any(|s| skill_matches_tombstone_key(s, &local_key)
+                    || (!skill_identity_key(local_skill).is_empty()
+                        && skill_identity_key(s) == skill_identity_key(local_skill)));
+            if in_restored {
+                continue;
+            }
+            let blocked_by_tombstone = restored.deleted_skills.iter().any(|t| {
+                normalize_tombstone_key(&t.name) == local_key && t.deleted_at >= local_skill.created_at
+            });
+            if blocked_by_tombstone {
+                continue;
+            }
+            if skill_exists_on_disk(&restored.settings, paths, local_skill) {
+                let mut preserved = local_skill.clone();
+                preserved.sort_index = next_sort;
+                next_sort += 1;
+                report.preserved_local.push(preserved.name.clone());
+                restored.skills.push(preserved);
+            }
+        }
+    }
+
+    prune_expired_tombstones(restored, now);
+    deduplicate_skills(restored);
+    report
+}
+
+/// Normalize a skill's `source_ref` into a browsable HTTPS repository URL when possible.
+pub fn skill_repo_url(source_type: &str, source_ref: Option<&str>) -> Option<String> {
+    let raw = source_ref?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("https://") || raw.starts_with("http://") {
+        let mut clean = raw.trim_end_matches('/').to_string();
+        if clean.ends_with(".git") {
+            clean.truncate(clean.len() - 4);
+            clean = clean.trim_end_matches('/').to_string();
+        }
+        return (!clean.is_empty()).then_some(clean);
+    }
+    if let Some(rest) = raw.strip_prefix("git@github.com:") {
+        let rest = rest.trim_end_matches('/').trim_end_matches(".git").trim_end_matches('/');
+        if !rest.is_empty() {
+            return Some(format!("https://github.com/{rest}"));
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("git@gitlab.com:") {
+        let rest = rest.trim_end_matches('/').trim_end_matches(".git").trim_end_matches('/');
+        if !rest.is_empty() {
+            return Some(format!("https://gitlab.com/{rest}"));
+        }
+    }
+    if matches!(source_type, "store" | "git")
+        && !raw.contains(char::is_whitespace)
+        && !raw.contains('\\')
+        && !raw.contains(':')
+    {
+        let mut parts = raw.split('/').filter(|p| !p.is_empty());
+        if let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) {
+            let clean_repo = repo.trim_end_matches(".git");
+            if !clean_repo.is_empty() {
+                return Some(format!("https://github.com/{owner}/{clean_repo}"));
+            }
+        }
+    }
+    None
+}
+
 pub fn upsert(store: &mut SkillsStore, mut skill: Skill) {
     skill.touch();
+    clear_deleted_tombstone(store, &skill.name);
+    clear_deleted_tombstone(store, &skill.central_path);
     if let Some(existing) = store.skills.iter_mut().find(|s| s.id == skill.id) {
         *existing = skill;
         return;
@@ -920,9 +1277,17 @@ pub fn upsert(store: &mut SkillsStore, mut skill: Skill) {
 }
 
 pub fn delete(store: &mut SkillsStore, id: &str) -> bool {
-    let before = store.skills.len();
-    store.skills.retain(|s| s.id != id);
-    before != store.skills.len()
+    let Some(pos) = store.skills.iter().position(|s| s.id == id) else {
+        return false;
+    };
+    let removed = store.skills.remove(pos);
+    let tombstone_name = if !removed.central_path.trim().is_empty() {
+        removed.central_path
+    } else {
+        removed.name
+    };
+    record_deleted_tombstone(store, &tombstone_name, now_ms());
+    true
 }
 
 pub fn toggle_tool(store: &mut SkillsStore, id: &str, tool: ToolId) -> Option<bool> {
@@ -992,6 +1357,7 @@ pub fn scan_and_import_existing(
     paths: &Paths,
     store: &mut SkillsStore,
 ) -> Result<Vec<String>, String> {
+    prune_expired_tombstones(store, now_ms());
     let mut imported = Vec::new();
     let repo = central_repo_path(&store.settings, paths);
     std::fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
@@ -1023,6 +1389,9 @@ pub fn scan_and_import_existing(
                 && (central_dest.join("SKILL.md").is_file()
                     || central_dest.join("skill.md").is_file());
             let in_store = store.skills.iter().any(|s| s.name == name);
+            if !in_store && should_skip_tombstoned_dir(store, &name, &path) {
+                continue;
+            }
 
             if !in_central {
                 if let Ok(installed_name) = install_into_central(&store.settings, paths, &path) {
@@ -1160,31 +1529,636 @@ pub fn scan_and_import_existing(
 
     imported.sort();
     imported.dedup();
+    sync_skill_sources_from_lockfiles(store, paths);
     Ok(imported)
 }
 
-/// Check and update all Git-backed skills and refresh catalog metadata.
-/// Returns (updated_count, failed_count).
-pub fn update_all_skills(store: &mut SkillsStore, paths: &Paths) -> (usize, usize) {
-    let mut updated = 0;
-    let mut failed = 0;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillUpdateOutcome {
+    Updated,
+    SkippedLocal,
+}
 
-    let git_ids: Vec<String> = store
+#[derive(Debug, Clone, Default)]
+pub struct SkillUpdateAllReport {
+    pub updated: usize,
+    pub linked: usize,
+    pub skipped_local: usize,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Parse GitHub `owner/repo` from HTTPS/SSH GitHub URLs or bare `owner/repo` slugs.
+pub fn parse_github_owner_repo(source: &str) -> Option<(String, String)> {
+    let trimmed = source.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let path_part = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+    {
+        rest
+    } else if !trimmed.contains("://") && !trimmed.contains(':') && !trimmed.contains('\\') {
+        trimmed
+    } else {
+        return None;
+    };
+
+    let clean = path_part
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('/');
+    let mut parts = clean.split('/').filter(|s| !s.is_empty());
+    let owner = parts.next()?.trim();
+    let repo_raw = parts.next()?.trim();
+    let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+fn normalize_lock_skill_subpath(raw: &str) -> Option<String> {
+    let mut normalized = raw.trim().replace('\\', "/");
+    while normalized.starts_with('/') {
+        normalized.remove(0);
+    }
+    for suffix in ["/SKILL.md", "/skill.md"] {
+        if normalized.ends_with(suffix) {
+            normalized.truncate(normalized.len() - suffix.len());
+            break;
+        }
+    }
+    let trimmed = normalized.trim_matches('/');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("SKILL.md")
+    {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Link locally imported skills against `.skill-lock.json` manifests (e.g. `~/.agents/.skill-lock.json`
+/// written by `skills.sh` / `npx skills`) so their upstream GitHub repository and subpath are known.
+pub fn sync_skill_sources_from_lockfiles(store: &mut SkillsStore, paths: &Paths) -> usize {
+    let mut lock_paths: Vec<PathBuf> = vec![paths.home.join(".agents").join(".skill-lock.json")];
+    for tool in skills_tools() {
+        let candidate = paths.tool_root(*tool).join(".skill-lock.json");
+        if !lock_paths.contains(&candidate) {
+            lock_paths.push(candidate);
+        }
+    }
+
+    let mut entries_exact: std::collections::HashMap<String, (String, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut entries_lower: std::collections::HashMap<String, (String, Option<String>)> =
+        std::collections::HashMap::new();
+
+    for lock_path in lock_paths {
+        let Ok(raw) = std::fs::read_to_string(&lock_path) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(skills_obj) = doc.get("skills").and_then(Value::as_object) else {
+            continue;
+        };
+        for (skill_name, info) in skills_obj {
+            let repo_raw = info
+                .get("sourceUrl")
+                .and_then(Value::as_str)
+                .or_else(|| info.get("source").and_then(Value::as_str));
+            let Some((owner, repo)) = repo_raw.and_then(parse_github_owner_repo) else {
+                continue;
+            };
+            let canonical_url = format!("https://github.com/{owner}/{repo}");
+            let subpath = info
+                .get("skillPath")
+                .and_then(Value::as_str)
+                .and_then(normalize_lock_skill_subpath);
+            entries_exact
+                .entry(skill_name.clone())
+                .or_insert_with(|| (canonical_url.clone(), subpath.clone()));
+            entries_lower
+                .entry(skill_name.to_ascii_lowercase())
+                .or_insert((canonical_url, subpath));
+        }
+    }
+
+    if entries_exact.is_empty() {
+        return 0;
+    }
+
+    let mut linked = 0usize;
+    for skill in &mut store.skills {
+        let matched = entries_exact
+            .get(&skill.central_path)
+            .or_else(|| entries_exact.get(&skill.name))
+            .or_else(|| entries_lower.get(&skill.central_path.to_ascii_lowercase()))
+            .or_else(|| entries_lower.get(&skill.name.to_ascii_lowercase()));
+        let Some((repo_url, subpath)) = matched else {
+            continue;
+        };
+
+        let mut changed = false;
+        if skill.source_ref.is_none() {
+            if matches!(
+                skill.source_type.as_str(),
+                "central" | "local" | "import" | ""
+            ) {
+                skill.source_type = "store".into();
+            }
+            skill.source_ref = Some(repo_url.clone());
+            changed = true;
+        }
+        if skill.source_subpath.is_none() && subpath.is_some() {
+            skill.source_subpath = subpath.clone();
+            changed = true;
+        }
+        if changed {
+            skill.touch();
+            linked += 1;
+        }
+    }
+
+    linked
+}
+
+fn find_skill_dir_by_name(dir: &Path, target: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 4 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let matches_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(target));
+            if matches_name && (p.join("SKILL.md").is_file() || p.join("skill.md").is_file()) {
+                return Some(p);
+            }
+            if let Some(found) = find_skill_dir_by_name(&p, target, depth + 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn find_any_skill_dir(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if depth > 4 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.join("SKILL.md").is_file() || p.join("skill.md").is_file() {
+                return Some(p);
+            }
+            if let Some(found) = find_any_skill_dir(&p, depth + 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn download_and_extract_github_repo(owner: &str, repo: &str) -> Result<PathBuf, String> {
+    use std::io::Read;
+
+    let agent = skills_http_agent(30);
+    let mut downloaded_zip: Option<Vec<u8>> = None;
+    let mut last_err = String::new();
+
+    for branch in ["main", "master"] {
+        let zip_url =
+            format!("https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip");
+        match agent.get(&zip_url).call() {
+            Ok(res) => {
+                let mut bytes = Vec::new();
+                if res.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
+                    downloaded_zip = Some(bytes);
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = map_skills_request_error(&e, &format!("下载 {owner}/{repo}"));
+            }
+        }
+    }
+
+    let zip_bytes = downloaded_zip.ok_or_else(|| {
+        if last_err.is_empty() {
+            format!("从 GitHub 下载 {owner}/{repo} 失败")
+        } else {
+            last_err
+        }
+    })?;
+
+    let reader = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(reader)
+        .map_err(|e| format!("解析 {owner}/{repo} ZIP 失败: {e}"))?;
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("aitoolplus-skill-repo-{}", uuid::Uuid::new_v4()));
+    if let Err(e) = std::fs::create_dir_all(&temp_dir) {
+        return Err(format!("创建临时目录失败: {e}"));
+    }
+
+    for i in 0..archive.len() {
+        if let Ok(mut file) = archive.by_index(i) {
+            let Some(enclosed_name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let outpath = temp_dir.join(enclosed_name);
+            if file.is_dir() {
+                let _ = std::fs::create_dir_all(&outpath);
+            } else {
+                if let Some(p) = outpath.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                if let Ok(mut outfile) = std::fs::File::create(&outpath) {
+                    let _ = std::io::copy(&mut file, &mut outfile);
+                }
+            }
+        }
+    }
+
+    Ok(temp_dir)
+}
+
+fn is_symlink_stub_file(file: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(file).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+        || !trimmed.contains("..")
+    {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.ends_with("/SKILL.md")
+        || normalized.ends_with("/skill.md")
+        || normalized == "../SKILL.md"
+        || normalized == "../skill.md"
+    {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+fn normalize_path_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// On Windows ZIP extraction, Unix symlinks like `skills/foo/SKILL.md -> ../../SKILL.md`
+/// materialize as single-line stub files. Follow them lexically to the real skill root.
+fn resolve_skill_dir_if_symlink_stub(dir: &Path, extracted_root: &Path) -> PathBuf {
+    let probe = if dir.join("SKILL.md").is_file() {
+        dir.join("SKILL.md")
+    } else if dir.join("skill.md").is_file() {
+        dir.join("skill.md")
+    } else {
+        return dir.to_path_buf();
+    };
+    let Some(rel_stub) = is_symlink_stub_file(&probe) else {
+        return dir.to_path_buf();
+    };
+    let candidate_file = normalize_path_components(&dir.join(rel_stub));
+    let Some(target_dir) = candidate_file.parent() else {
+        return dir.to_path_buf();
+    };
+    let norm_root = normalize_path_components(extracted_root);
+    if target_dir.starts_with(&norm_root)
+        && target_dir.is_dir()
+        && candidate_file.is_file()
+        && is_symlink_stub_file(&candidate_file).is_none()
+    {
+        target_dir.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+fn locate_skill_dir_in_extracted(
+    extracted_root: &Path,
+    preferred_subpath: Option<&str>,
+    target_name: &str,
+) -> Option<PathBuf> {
+    if let Some(sub) = preferred_subpath.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut rel = PathBuf::new();
+        for seg in sub.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
+            if seg != "." && seg != ".." {
+                rel.push(seg);
+            }
+        }
+        if !rel.as_os_str().is_empty() {
+            if let Ok(entries) = std::fs::read_dir(extracted_root) {
+                for entry in entries.flatten() {
+                    let top = entry.path();
+                    if top.is_dir() {
+                        let cand = top.join(&rel);
+                        if cand.is_dir()
+                            && (cand.join("SKILL.md").is_file() || cand.join("skill.md").is_file())
+                        {
+                            return Some(resolve_skill_dir_if_symlink_stub(&cand, extracted_root));
+                        }
+                    }
+                }
+            }
+            let direct = extracted_root.join(&rel);
+            if direct.is_dir()
+                && (direct.join("SKILL.md").is_file() || direct.join("skill.md").is_file())
+            {
+                return Some(resolve_skill_dir_if_symlink_stub(&direct, extracted_root));
+            }
+        }
+    }
+
+    if let Some(by_name) = find_skill_dir_by_name(extracted_root, target_name, 0) {
+        return Some(resolve_skill_dir_if_symlink_stub(&by_name, extracted_root));
+    }
+
+    if preferred_subpath.is_none_or(|s| s.trim().is_empty()) {
+        return find_any_skill_dir(extracted_root, 0)
+            .map(|found| resolve_skill_dir_if_symlink_stub(&found, extracted_root));
+    }
+
+    None
+}
+
+fn derive_subpath_in_extracted(extracted_root: &Path, skill_dir: &Path) -> Option<String> {
+    let rel = skill_dir.strip_prefix(extracted_root).ok()?;
+    let mut comps = rel.components();
+    let _archive_root = comps.next()?;
+    let rest: PathBuf = comps.collect();
+    let raw = rest.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_matches('/');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn resync_copy_mode_tools(settings: &SkillSettings, paths: &Paths, skill: &mut Skill) {
+    let enabled_snapshot = skill.enabled_tools.clone();
+    let details_snapshot = skill.sync_details.clone();
+    for tool_key in enabled_snapshot {
+        let Some(tool) = skills_tools().iter().copied().find(|t| t.key() == tool_key) else {
+            continue;
+        };
+        let is_copy_mode = tool == ToolId::Agents
+            || details_snapshot
+                .as_ref()
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get(&tool_key))
+                .and_then(|entry| entry.get("mode"))
+                .and_then(Value::as_str)
+                == Some("copy");
+        if is_copy_mode {
+            let _ = sync_skill_to_tool(settings, paths, skill, tool);
+        }
+    }
+}
+
+fn replace_central_skill_from_dir(
+    settings: &SkillSettings,
+    paths: &Paths,
+    skill: &mut Skill,
+    src: &Path,
+) -> Result<(), String> {
+    let repo = central_repo_path(settings, paths);
+    std::fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
+    let dest = repo.join(&skill.central_path);
+
+    let staging = repo.join(format!(".tmp-skill-update-{}", uuid::Uuid::new_v4()));
+    if let Err(e) = copy_dir(src, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    if dest.exists() {
+        if let Err(e) = remove_path(&dest) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    }
+
+    if std::fs::rename(&staging, &dest).is_err() {
+        let copy_res = copy_dir(&staging, &dest);
+        let _ = std::fs::remove_dir_all(&staging);
+        copy_res?;
+    }
+
+    skill.description = read_skill_description(&dest);
+    skill.status = if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
+        "ok".into()
+    } else {
+        "error".into()
+    };
+    skill.touch();
+    resync_copy_mode_tools(settings, paths, skill);
+    Ok(())
+}
+
+fn update_github_skill_from_extracted(
+    settings: &SkillSettings,
+    paths: &Paths,
+    skill: &mut Skill,
+    extracted: &Path,
+) -> Result<(), String> {
+    let src = locate_skill_dir_in_extracted(
+        extracted,
+        skill.source_subpath.as_deref(),
+        &skill.central_path,
+    )
+    .ok_or_else(|| format!("仓库中未找到技能目录 {}", skill.central_path))?;
+
+    skill.source_subpath = derive_subpath_in_extracted(extracted, &src);
+    replace_central_skill_from_dir(settings, paths, skill, &src)
+}
+
+/// Update a single skill by ID (Git pull for real `.git` repos, ZIP refresh for GitHub/Store
+/// skills, or metadata refresh / clean skip for local skills).
+pub fn update_single_skill(
+    store: &mut SkillsStore,
+    paths: &Paths,
+    id: &str,
+) -> Result<SkillUpdateOutcome, String> {
+    sync_skill_sources_from_lockfiles(store, paths);
+
+    let (central_path, source_type, source_ref) = {
+        let skill = store
+            .skills
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "Skill not found".to_string())?;
+        (
+            skill.central_path.clone(),
+            skill.source_type.clone(),
+            skill.source_ref.clone(),
+        )
+    };
+
+    let settings = store.settings.clone();
+    let central_dir = central_repo_path(&settings, paths).join(&central_path);
+
+    if source_type == "git" && crate::skill_git::is_git_repository(&central_dir) {
+        crate::skill_git::update(store, paths, id)?;
+        if let Some(skill) = store.skills.iter_mut().find(|s| s.id == id) {
+            skill.description = read_skill_description(&central_dir);
+            resync_copy_mode_tools(&settings, paths, skill);
+        }
+        return Ok(SkillUpdateOutcome::Updated);
+    }
+
+    if let Some((owner, repo)) = source_ref.as_deref().and_then(parse_github_owner_repo) {
+        let extracted = download_and_extract_github_repo(&owner, &repo)?;
+        let res = match store.skills.iter_mut().find(|s| s.id == id) {
+            Some(skill) => update_github_skill_from_extracted(&settings, paths, skill, &extracted),
+            None => Err("Skill not found".to_string()),
+        };
+        let _ = std::fs::remove_dir_all(&extracted);
+        res?;
+        return Ok(SkillUpdateOutcome::Updated);
+    }
+
+    if let Some(skill) = store.skills.iter_mut().find(|s| s.id == id) {
+        let desc = read_skill_description(&central_dir);
+        if desc.is_some() {
+            skill.description = desc;
+        }
+        skill.touch();
+    }
+    Ok(SkillUpdateOutcome::SkippedLocal)
+}
+
+/// Check and update all remote-backed skills (Git + Store/lockfile GitHub repos), skipping
+/// pure local skills without treating them as failures. Reuses one downloaded ZIP per repo.
+pub fn update_all_skills_detailed(store: &mut SkillsStore, paths: &Paths) -> SkillUpdateAllReport {
+    let mut report = SkillUpdateAllReport {
+        linked: sync_skill_sources_from_lockfiles(store, paths),
+        ..Default::default()
+    };
+
+    let settings = store.settings.clone();
+    let repo_dir = central_repo_path(&settings, paths);
+
+    #[derive(Clone)]
+    struct Job {
+        id: String,
+        name: String,
+        central_path: String,
+        source_type: String,
+        source_ref: Option<String>,
+    }
+
+    let jobs: Vec<Job> = store
         .skills
         .iter()
-        .filter(|s| s.source_type == "git" || s.source_ref.as_deref().is_some_and(|r| r.ends_with(".git") || r.starts_with("http")))
-        .map(|s| s.id.clone())
+        .map(|s| Job {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            central_path: s.central_path.clone(),
+            source_type: s.source_type.clone(),
+            source_ref: s.source_ref.clone(),
+        })
         .collect();
 
-    for id in git_ids {
-        match crate::skill_git::update(store, paths, &id) {
-            Ok(()) => updated += 1,
-            Err(_) => failed += 1,
+    let mut extracted_cache: std::collections::HashMap<(String, String), Result<PathBuf, String>> =
+        std::collections::HashMap::new();
+
+    for job in jobs {
+        let central_dir = repo_dir.join(&job.central_path);
+        if job.source_type == "git" && crate::skill_git::is_git_repository(&central_dir) {
+            match crate::skill_git::update(store, paths, &job.id) {
+                Ok(()) => {
+                    if let Some(skill) = store.skills.iter_mut().find(|s| s.id == job.id) {
+                        skill.description = read_skill_description(&central_dir);
+                        resync_copy_mode_tools(&settings, paths, skill);
+                    }
+                    report.updated += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(skill = %job.name, error = %e, "Git skill update failed");
+                    report.failed.push((job.name, e));
+                }
+            }
+            continue;
+        }
+
+        if let Some((owner, repo)) = job.source_ref.as_deref().and_then(parse_github_owner_repo) {
+            let key = (owner.clone(), repo.clone());
+            let cached = extracted_cache
+                .entry(key)
+                .or_insert_with(|| download_and_extract_github_repo(&owner, &repo));
+            match cached {
+                Ok(extracted) => {
+                    let res = match store.skills.iter_mut().find(|s| s.id == job.id) {
+                        Some(skill) => {
+                            update_github_skill_from_extracted(&settings, paths, skill, extracted)
+                        }
+                        None => Err("Skill not found".to_string()),
+                    };
+                    match res {
+                        Ok(()) => report.updated += 1,
+                        Err(e) => {
+                            tracing::warn!(skill = %job.name, error = %e, "Store skill update failed");
+                            report.failed.push((job.name, e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let err_msg = e.clone();
+                    tracing::warn!(skill = %job.name, error = %err_msg, "Failed to download GitHub repo for skill update");
+                    report.failed.push((job.name, err_msg));
+                }
+            }
+            continue;
+        }
+
+        report.skipped_local += 1;
+    }
+
+    for (_, res) in extracted_cache {
+        if let Ok(path) = res {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 
     scan_central(store, paths);
-    (updated, failed)
+    report
+}
+
+/// Check and update all Git/Store-backed skills and refresh catalog metadata.
+/// Returns (updated_count, failed_count).
+pub fn update_all_skills(store: &mut SkillsStore, paths: &Paths) -> (usize, usize) {
+    let report = update_all_skills_detailed(store, paths);
+    (report.updated, report.failed.len())
 }
 
 /// Restore all skills across all enabled tools from Junction/Symlink back to standalone plain directories,
@@ -1834,8 +2808,6 @@ pub fn install_from_store(
     store: &mut SkillsStore,
     item: &StoreSkillItem,
 ) -> Result<String, String> {
-    use std::io::Read;
-
     let repo_dir = central_repo_path(&store.settings, paths);
     std::fs::create_dir_all(&repo_dir).map_err(|e| e.to_string())?;
 
@@ -1845,119 +2817,37 @@ pub fn install_from_store(
         &item.skill_id
     };
 
-    // 1. Try downloading zip from GitHub:
-    let branches = ["main", "master"];
-    let mut downloaded_zip: Option<Vec<u8>> = None;
-    let agent = skills_http_agent(30);
-    for branch in branches {
-        let zip_url = format!(
-            "https://github.com/{}/{}/archive/refs/heads/{}.zip",
-            item.repo_owner, item.repo_name, branch
-        );
-        let resp = agent.get(&zip_url).call();
-        if let Ok(res) = resp {
-            let mut bytes = Vec::new();
-            if res.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                downloaded_zip = Some(bytes);
-                break;
+    if let Ok(temp_dir) = download_and_extract_github_repo(&item.repo_owner, &item.repo_name) {
+        let target_source = locate_skill_dir_in_extracted(&temp_dir, None, install_name);
+        if let Some(src) = target_source {
+            let subpath = derive_subpath_in_extracted(&temp_dir, &src);
+            let dest = repo_dir.join(install_name);
+            if dest.exists() {
+                let _ = remove_path(&dest);
             }
-        }
-    }
+            let copy_res = copy_dir(&src, &dest);
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            copy_res?;
 
-    if let Some(zip_bytes) = downloaded_zip {
-        let reader = std::io::Cursor::new(zip_bytes);
-        if let Ok(mut archive) = zip::ZipArchive::new(reader) {
-            let temp_dir = std::env::temp_dir().join(format!("aitoolplus-skill-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-
-            for i in 0..archive.len() {
-                if let Ok(mut file) = archive.by_index(i) {
-                    let Some(enclosed_name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-                        continue;
-                    };
-                    let outpath = temp_dir.join(enclosed_name);
-                    if file.is_dir() {
-                        let _ = std::fs::create_dir_all(&outpath);
-                    } else {
-                        if let Some(p) = outpath.parent() {
-                            let _ = std::fs::create_dir_all(p);
-                        }
-                        if let Ok(mut outfile) = std::fs::File::create(&outpath) {
-                            let _ = std::io::copy(&mut file, &mut outfile);
-                        }
-                    }
-                }
-            }
-
-            fn find_skill(dir: &Path, target: &str, depth: usize) -> Option<PathBuf> {
-                if depth > 4 {
-                    return None;
-                }
-                let entries = std::fs::read_dir(dir).ok()?;
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        if p.file_name().and_then(|n| n.to_str()) == Some(target)
-                            && (p.join("SKILL.md").is_file() || p.join("skill.md").is_file())
-                        {
-                            return Some(p);
-                        }
-                        if let Some(found) = find_skill(&p, target, depth + 1) {
-                            return Some(found);
-                        }
-                    }
-                }
-                None
-            }
-
-            let mut target_source = find_skill(&temp_dir, install_name, 0);
-
-            if target_source.is_none() {
-                fn find_any_skill(dir: &Path, depth: usize) -> Option<PathBuf> {
-                    if depth > 4 {
-                        return None;
-                    }
-                    let entries = std::fs::read_dir(dir).ok()?;
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.is_dir() {
-                            if p.join("SKILL.md").is_file() || p.join("skill.md").is_file() {
-                                return Some(p);
-                            }
-                            if let Some(found) = find_any_skill(&p, depth + 1) {
-                                return Some(found);
-                            }
-                        }
-                    }
-                    None
-                }
-                target_source = find_any_skill(&temp_dir, 0);
-            }
-
-            if let Some(src) = target_source {
-                let dest = repo_dir.join(install_name);
-                if dest.exists() {
-                    let _ = remove_path(&dest);
-                }
-                let copy_res = copy_dir(&src, &dest);
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                copy_res?;
-
-                let mut skill = Skill::new(install_name, install_name);
-                skill.source_type = "store".into();
-                skill.source_ref = Some(format!("https://github.com/{}/{}", item.repo_owner, item.repo_name));
-                skill.user_note = Some(item.description.clone());
-                skill.description = read_skill_description(&dest);
-                skill.status = if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
+            let mut skill = Skill::new(install_name, install_name);
+            skill.source_type = "store".into();
+            skill.source_ref = Some(format!(
+                "https://github.com/{}/{}",
+                item.repo_owner, item.repo_name
+            ));
+            skill.source_subpath = subpath;
+            skill.user_note = Some(item.description.clone());
+            skill.description = read_skill_description(&dest);
+            skill.status =
+                if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
                     "ok".into()
                 } else {
                     "error".into()
                 };
-                upsert(store, skill);
-                return Ok(install_name.to_string());
-            }
-            let _ = std::fs::remove_dir_all(&temp_dir);
+            upsert(store, skill);
+            return Ok(install_name.to_string());
         }
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     // Fallback: use git clone if available
@@ -2596,6 +3486,238 @@ mod tests {
             store.skills.iter().filter(|s| s.name == "alpha-skill").count(),
             1
         );
+    }
+
+    #[test]
+    fn test_parse_github_owner_repo() {
+        assert_eq!(
+            parse_github_owner_repo("https://github.com/larksuite/cli.git"),
+            Some(("larksuite".into(), "cli".into()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("https://github.com/dickwu/apple-design-skill/"),
+            Some(("dickwu".into(), "apple-design-skill".into()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("git@github.com:acme/my-skills.git"),
+            Some(("acme".into(), "my-skills".into()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("larksuite/cli"),
+            Some(("larksuite".into(), "cli".into()))
+        );
+        assert!(parse_github_owner_repo("https://example.com/foo/bar").is_none());
+        assert!(parse_github_owner_repo("C:\\local\\path").is_none());
+    }
+
+    #[test]
+    fn test_sync_skill_sources_from_lockfile() {
+        let (_dir, paths, mut store) = setup();
+        let agents_dir = paths.home.join(".agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join(".skill-lock.json"),
+            r#"{
+              "version": 3,
+              "skills": {
+                "alpha-skill": {
+                  "source": "larksuite/cli",
+                  "sourceUrl": "https://github.com/larksuite/cli.git",
+                  "skillPath": "skills/alpha-skill/SKILL.md"
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        store.skills.push(Skill::new("alpha-skill", "alpha-skill"));
+        store.skills.push(Skill::new("local-only", "local-only"));
+
+        let linked = sync_skill_sources_from_lockfiles(&mut store, &paths);
+        assert_eq!(linked, 1);
+
+        let alpha = store.skills.iter().find(|s| s.name == "alpha-skill").unwrap();
+        assert_eq!(alpha.source_type, "store");
+        assert_eq!(
+            alpha.source_ref.as_deref(),
+            Some("https://github.com/larksuite/cli")
+        );
+        assert_eq!(alpha.source_subpath.as_deref(), Some("skills/alpha-skill"));
+
+        let local = store.skills.iter().find(|s| s.name == "local-only").unwrap();
+        assert_eq!(local.source_type, "central");
+        assert!(local.source_ref.is_none());
+    }
+
+    #[test]
+    fn test_update_all_skips_local_skills_without_failure() {
+        let (_dir, paths, mut store) = setup();
+        let s = Skill::new("alpha-skill", "alpha-skill");
+        store.skills.push(s);
+
+        let report = update_all_skills_detailed(&mut store, &paths);
+        assert_eq!(report.updated, 0);
+        assert_eq!(report.skipped_local, 1);
+        assert!(report.failed.is_empty());
+
+        let (updated, failed) = update_all_skills(&mut store, &paths);
+        assert_eq!(updated, 0);
+        assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn test_locate_skill_dir_prefers_subpath() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path().join("cli-main");
+        let target = top.join("skills").join("lark-doc");
+        let other = top.join("examples").join("other");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(target.join("SKILL.md"), "# lark-doc").unwrap();
+        std::fs::write(other.join("SKILL.md"), "# other").unwrap();
+
+        let located =
+            locate_skill_dir_in_extracted(temp.path(), Some("skills/lark-doc"), "lark-doc")
+                .unwrap();
+        assert_eq!(located, target);
+        assert_eq!(
+            derive_subpath_in_extracted(temp.path(), &located).as_deref(),
+            Some("skills/lark-doc")
+        );
+    }
+
+    #[test]
+    fn test_skill_repo_url_parsing() {
+        assert_eq!(
+            skill_repo_url("store", Some("https://github.com/OiAnthony/lark-suite.git")),
+            Some("https://github.com/OiAnthony/lark-suite".into())
+        );
+        assert_eq!(
+            skill_repo_url("git", Some("git@github.com:dickwu/apple-design-skill.git")),
+            Some("https://github.com/dickwu/apple-design-skill".into())
+        );
+        assert_eq!(
+            skill_repo_url("store", Some("larksuite/cli")),
+            Some("https://github.com/larksuite/cli".into())
+        );
+        assert_eq!(
+            skill_repo_url("git", Some("https://gitlab.com/acme/skill-pack/")),
+            Some("https://gitlab.com/acme/skill-pack".into())
+        );
+        assert!(skill_repo_url("local", Some("C:\\Users\\zhuzi\\skills\\foo")).is_none());
+        assert!(skill_repo_url("central", Some("/tmp/my-skill")).is_none());
+    }
+
+    #[test]
+    fn test_delete_records_tombstone_and_upsert_clears_it() {
+        let mut store = SkillsStore::default();
+        let s = Skill::new("lark-doc", "lark-doc");
+        let sid = s.id.clone();
+        upsert(&mut store, s);
+        assert!(store.deleted_skills.is_empty());
+
+        assert!(delete(&mut store, &sid));
+        assert!(store.skills.is_empty());
+        assert_eq!(store.deleted_skills.len(), 1);
+        assert_eq!(store.deleted_skills[0].name, "lark-doc");
+
+        upsert(&mut store, Skill::new("lark-doc", "lark-doc"));
+        assert_eq!(store.skills.len(), 1);
+        assert!(store.deleted_skills.is_empty());
+    }
+
+    #[test]
+    fn test_reconcile_restore_deletes_tombstoned_and_preserves_extra_local() {
+        let (_dir, paths, _) = setup();
+        let now = now_ms();
+
+        // Prepare local machine disk state:
+        // - old-lark: was deleted in cloud (tombstone in cloud)
+        // - extra-local: installed only on this machine (no tombstone)
+        // - reinstalled-later: tombstoned in cloud earlier, but reinstalled locally AFTER tombstone
+        for name in ["old-lark", "extra-local", "reinstalled-later"] {
+            let cdir = paths.central_skills_dir().join(name);
+            std::fs::create_dir_all(&cdir).unwrap();
+            std::fs::write(cdir.join("SKILL.md"), format!("# {name}")).unwrap();
+
+            let agents_dir = tool_skills_dir(&paths, ToolId::Agents).unwrap().join(name);
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            std::fs::write(agents_dir.join("SKILL.md"), format!("# {name}")).unwrap();
+        }
+
+        let mut pre_restore = SkillsStore::default();
+        let mut s_old = Skill::new("old-lark", "old-lark");
+        s_old.created_at = now - 20_000;
+        let mut s_extra = Skill::new("extra-local", "extra-local");
+        s_extra.created_at = now - 10_000;
+        let mut s_reinstalled = Skill::new("reinstalled-later", "reinstalled-later");
+        s_reinstalled.created_at = now + 50_000;
+        pre_restore.skills = vec![s_old, s_extra, s_reinstalled];
+
+        let mut restored = SkillsStore::default();
+        restored.skills.push(Skill::new("lark-suite", "lark-suite"));
+        record_deleted_tombstone(&mut restored, "old-lark", now + 10_000);
+        record_deleted_tombstone(&mut restored, "reinstalled-later", now + 10_000);
+
+        let report = reconcile_skills_after_restore(&paths, Some(&pre_restore), &mut restored);
+        assert_eq!(report.deleted_from_disk, vec!["old-lark".to_string()]);
+        assert!(report.preserved_local.contains(&"extra-local".to_string()));
+        assert!(report.preserved_local.contains(&"reinstalled-later".to_string()));
+
+        // old-lark is wiped from central + agents dirs and does not resurrect on scan
+        assert!(!paths.central_skills_dir().join("old-lark").exists());
+        assert!(!tool_skills_dir(&paths, ToolId::Agents)
+            .unwrap()
+            .join("old-lark")
+            .exists());
+        let imported = scan_and_import_existing(&paths, &mut restored).unwrap();
+        assert!(!imported.contains(&"old-lark".to_string()));
+        assert!(!restored.skills.iter().any(|s| s.name == "old-lark"));
+
+        // extra-local & reinstalled-later remain intact on disk and in store
+        assert!(paths.central_skills_dir().join("extra-local").exists());
+        assert!(restored.skills.iter().any(|s| s.name == "extra-local"));
+        assert!(restored.skills.iter().any(|s| s.name == "reinstalled-later"));
+    }
+
+    #[test]
+    fn test_prune_expired_tombstones_90_days() {
+        let mut store = SkillsStore::default();
+        let now = 1_800_000_000_000i64;
+        let day_ms = 24 * 60 * 60 * 1000i64;
+        store.deleted_skills.push(DeletedSkillTombstone {
+            name: "expired-91d".into(),
+            deleted_at: now - 91 * day_ms,
+        });
+        store.deleted_skills.push(DeletedSkillTombstone {
+            name: "fresh-89d".into(),
+            deleted_at: now - 89 * day_ms,
+        });
+
+        let pruned = prune_expired_tombstones(&mut store, now);
+        assert_eq!(pruned, 1);
+        assert_eq!(store.deleted_skills.len(), 1);
+        assert_eq!(store.deleted_skills[0].name, "fresh-89d");
+    }
+
+    #[test]
+    fn test_locate_skill_dir_resolves_windows_symlink_stub() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_root = temp.path().join("apple-design-skill-main");
+        let stub_dir = repo_root.join("skills").join("apple-design");
+        std::fs::create_dir_all(&stub_dir).unwrap();
+        std::fs::write(
+            repo_root.join("SKILL.md"),
+            "---\nname: apple-design\ndescription: Real HIG\n---\n# Apple Design",
+        )
+        .unwrap();
+        std::fs::write(stub_dir.join("SKILL.md"), "../../SKILL.md").unwrap();
+
+        let located =
+            locate_skill_dir_in_extracted(temp.path(), Some("skills/apple-design"), "apple-design")
+                .unwrap();
+        assert_eq!(located, repo_root);
+        assert_eq!(derive_subpath_in_extracted(temp.path(), &located), None);
     }
 }
 

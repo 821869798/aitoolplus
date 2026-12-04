@@ -37,8 +37,14 @@ fn name_from_url(url: &str) -> String {
 }
 
 fn run_git(args: &[&str]) -> Result<(), String> {
-    let output = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = cmd
         .output()
         .map_err(|error| format!("git unavailable: {error}"))?;
     if output.status.success() {

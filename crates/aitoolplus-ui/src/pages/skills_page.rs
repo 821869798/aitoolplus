@@ -85,22 +85,22 @@ fn tag_color(tag: &str, theme: &crate::theme::Theme) -> (gpui::Rgba, gpui::Rgba)
 }
 
 fn extract_source_label(source_type: &str, source_ref: Option<&str>, central_path: &str) -> String {
-    if source_type == "git" {
-        if let Some(ref_str) = source_ref {
-            let s = ref_str.trim().trim_end_matches(".git");
-            if let Some(pos) = s.find("github.com/") {
-                return s[pos + 11..].to_string();
+    if let Some(url) = skills::skill_repo_url(source_type, source_ref) {
+        let stripped = url
+            .strip_prefix("https://github.com/")
+            .or_else(|| url.strip_prefix("http://github.com/"))
+            .or_else(|| url.strip_prefix("https://gitlab.com/"))
+            .or_else(|| url.strip_prefix("http://gitlab.com/"));
+        if let Some(repo_path) = stripped {
+            if !repo_path.is_empty() {
+                return repo_path.to_string();
             }
-            if let Some(pos) = s.find("github.com:") {
-                return s[pos + 11..].to_string();
-            }
-            let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty()).collect();
-            if parts.len() >= 2 {
-                return format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-            }
-            return s.to_string();
         }
-        return "Git".to_string();
+        let parts: Vec<&str> = url.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2 {
+            return format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        }
+        return url;
     }
     if source_type == "local" {
         if let Some(ref_str) = source_ref {
@@ -112,6 +112,20 @@ fn extract_source_label(source_type: &str, source_ref: Option<&str>, central_pat
         return "Local".to_string();
     }
     central_path.to_string()
+}
+
+fn source_icon_for_skill(source_type: &str, repo_url: Option<&str>) -> &'static [u8] {
+    if let Some(url) = repo_url {
+        if url.contains("github.com") {
+            crate::icons::GITHUB_SVG
+        } else {
+            crate::icons::GLOBE_SVG
+        }
+    } else if source_type == "local" {
+        crate::icons::FOLDER_SVG
+    } else {
+        crate::icons::FILE_TEXT_SVG
+    }
 }
 
 pub fn render_skills_page(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::AnyElement {
@@ -195,17 +209,12 @@ fn render_virtual_skill_card(
 
     let is_enabled = skill.management_enabled;
     let description = skill.get_description(repo_path).unwrap_or_default();
+    let repo_url = skills::skill_repo_url(&skill.source_type, skill.source_ref.as_deref());
     let source_label = extract_source_label(&skill.source_type, skill.source_ref.as_deref(), &skill.central_path);
     let updated_str = format_relative_time(skill.updated_at, i);
 
     // Source icon
-    let source_icon = if skill.source_type == "git" {
-        crate::icons::GITHUB_SVG
-    } else if skill.source_type == "local" {
-        crate::icons::FOLDER_SVG
-    } else {
-        crate::icons::FILE_TEXT_SVG
-    };
+    let source_icon = source_icon_for_skill(&skill.source_type, repo_url.as_deref());
 
     // Card click opens detail drawer
     let sid_for_drawer = sid.clone();
@@ -273,6 +282,28 @@ fn render_virtual_skill_card(
             });
         });
 
+    // 0b. Open repository URL (if linked to a remote repo)
+    let open_repo_btn = repo_url.clone().map(|url| {
+        div()
+            .id(gpui::SharedString::from(format!("vcard-open-repo-{}", sid)))
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover({
+                let bg = t.card_hover;
+                move |h| h.bg(bg)
+            })
+            .child(crate::icons::svg_icon(crate::icons::EXTERNAL_LINK_SVG, px(12.0), t.text_secondary))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            })
+    });
+
     // 1. Reveal folder
     let folder_reveal = skill_folder_for_reveal.clone();
     let reveal_btn = div()
@@ -325,7 +356,6 @@ fn render_virtual_skill_card(
 
     // 3. Update
     let sid_for_update = sid.clone();
-    let is_git = skill.source_type == "git";
     let ws_entity_update = ws_entity.clone();
     let update_btn = div()
         .id(gpui::SharedString::from(format!("vcard-update-{}", sid)))
@@ -345,26 +375,7 @@ fn render_virtual_skill_card(
             cx.stop_propagation();
             let sid = sid_for_update.clone();
             let _ = ws_entity_update.update(cx, |ws, cx| {
-                if is_git {
-                    match aitoolplus_core::skill_git::update(
-                        &mut ws.store.store_mut().skills,
-                        &ws.paths,
-                        &sid,
-                    ) {
-                        Ok(()) => {
-                            ws.persist_store();
-                            ws.ui.toast("Git Skill updated", false);
-                        }
-                        Err(error) => ws.ui.toast(error, true),
-                    }
-                } else {
-                    let mut store = ws.store.store().skills.clone();
-                    skills::scan_central(&mut store, &ws.paths);
-                    let _ = ws.store.update(|db| db.skills = store);
-                    ws.persist_store();
-                    ws.ui.toast("Skill refreshed", false);
-                }
-                cx.notify();
+                update_single_skill_action(ws, sid, cx);
             });
         });
 
@@ -448,6 +459,7 @@ fn render_virtual_skill_card(
                 .items_center()
                 .gap(px(2.0))
                 .child(toggle_btn)
+                .children(open_repo_btn)
                 .child(reveal_btn)
                 .child(copy_btn)
                 .child(update_btn)
@@ -622,6 +634,51 @@ fn render_virtual_skill_card(
         });
     footer_tools = footer_tools.child(plus_btn);
 
+    let footer_source = if let Some(url) = repo_url {
+        let accent = t.accent;
+        div()
+            .id(gpui::SharedString::from(format!("vcard-source-link-{}", sid)))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .min_w(px(0.0))
+            .cursor_pointer()
+            .rounded(px(4.0))
+            .text_color(t.text_secondary)
+            .hover(move |h| h.text_color(accent))
+            .child(crate::icons::svg_icon(source_icon, px(11.0), t.text_secondary))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(source_label),
+            )
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            })
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .min_w(px(0.0))
+            .child(crate::icons::svg_icon(source_icon, px(11.0), t.text_secondary))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(t.text_secondary)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(source_label),
+            )
+            .into_any_element()
+    };
+
     let footer_row = div()
         .pt(px(4.0))
         .border_t_1()
@@ -637,16 +694,7 @@ fn render_virtual_skill_card(
                 .items_center()
                 .gap(px(4.0))
                 .min_w(px(0.0))
-                .child(crate::icons::svg_icon(source_icon, px(11.0), t.text_secondary))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_secondary)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(source_label),
-                )
+                .child(footer_source)
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -1117,17 +1165,12 @@ pub(crate) fn render_skill_detail_drawer(
 
     let is_enabled = skill.management_enabled;
     let description = skill.get_description(&repo_path).unwrap_or_default();
+    let repo_url = skills::skill_repo_url(&skill.source_type, skill.source_ref.as_deref());
     let source_label = extract_source_label(&skill.source_type, skill.source_ref.as_deref(), &skill.central_path);
     let updated_str = format_relative_time(skill.updated_at, &i);
 
     // Source icon
-    let source_icon = if skill.source_type == "git" {
-        crate::icons::GITHUB_SVG
-    } else if skill.source_type == "local" {
-        crate::icons::FOLDER_SVG
-    } else {
-        crate::icons::FILE_TEXT_SVG
-    };
+    let source_icon = source_icon_for_skill(&skill.source_type, repo_url.as_deref());
 
     // Active doc for tabs
     let active_doc_name = ws.ui.skill_detail_active_doc.clone().unwrap_or_else(|| {
@@ -1209,16 +1252,43 @@ pub(crate) fn render_skill_detail_drawer(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    crate::icons::svg_icon(source_icon, px(13.0), t.text_secondary),
-                )
-                .child(
+                .child(if let Some(url) = repo_url.clone() {
+                    let accent = t.accent;
                     div()
-                        .text_size(px(12.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .id("drawer-open-repo-header")
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
                         .text_color(t.text_secondary)
-                        .child(source_label),
-                )
+                        .hover(move |h| h.text_color(accent))
+                        .child(crate::icons::svg_icon(source_icon, px(13.0), t.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(source_label),
+                        )
+                        .child(crate::icons::svg_icon(crate::icons::EXTERNAL_LINK_SVG, px(11.0), t.text_muted))
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&url);
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(crate::icons::svg_icon(source_icon, px(13.0), t.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.text_secondary)
+                                .child(source_label),
+                        )
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -1284,6 +1354,77 @@ pub(crate) fn render_skill_detail_drawer(
                     },
                 )),
         );
+
+    let repo_url_row = repo_url.map(|url| {
+        let url_for_text = url.clone();
+        let url_for_copy = url.clone();
+        let url_for_btn = url.clone();
+        let accent = t.accent;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .bg(t.input_bg)
+            .border_1()
+            .border_color(t.input_border)
+            .child(
+                div()
+                    .id("drawer-repo-url-link")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .cursor_pointer()
+                    .text_color(t.text_secondary)
+                    .hover(move |h| h.text_color(accent))
+                    .child(crate::icons::svg_icon(source_icon, px(13.0), t.text_muted))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(url),
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.open_url(&url_for_text);
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(button_with_icon_l(
+                        "drawer-copy-repo-url",
+                        crate::icons::COPY_SVG,
+                        i.t("skills.copy"),
+                        ButtonVariant::Secondary,
+                        &t,
+                        cx,
+                        move |ws, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url_for_copy.clone()));
+                            ws.ui.toast(ws.i18n.t("skills.copied_to_clipboard").to_string(), false);
+                            cx.notify();
+                        },
+                    ))
+                    .child(button_with_icon_l(
+                        "drawer-open-repo-url",
+                        crate::icons::EXTERNAL_LINK_SVG,
+                        i.raw("打开仓库", "Open Repo"),
+                        ButtonVariant::Secondary,
+                        &t,
+                        cx,
+                        move |_, _, _, cx| {
+                            cx.open_url(&url_for_btn);
+                        },
+                    )),
+            )
+    });
 
     // Metadata card (分组 & 备注)
     let sid_for_meta = skill.id.clone();
@@ -1618,7 +1759,6 @@ pub(crate) fn render_skill_detail_drawer(
     );
 
     let sid_for_update = skill.id.clone();
-    let is_git = skill.source_type == "git";
     let update_btn = button_with_icon_l(
         "drawer-update-skill",
         crate::icons::REFRESH_SVG,
@@ -1627,26 +1767,7 @@ pub(crate) fn render_skill_detail_drawer(
         &t,
         cx,
         move |ws, _, _, cx| {
-            if is_git {
-                match aitoolplus_core::skill_git::update(
-                    &mut ws.store.store_mut().skills,
-                    &ws.paths,
-                    &sid_for_update,
-                ) {
-                    Ok(()) => {
-                        ws.persist_store();
-                        ws.ui.toast("Git Skill updated", false);
-                    }
-                    Err(error) => ws.ui.toast(error, true),
-                }
-            } else {
-                let mut store = ws.store.store().skills.clone();
-                skills::scan_central(&mut store, &ws.paths);
-                let _ = ws.store.update(|db| db.skills = store);
-                ws.persist_store();
-                ws.ui.toast("Skill refreshed", false);
-            }
-            cx.notify();
+            update_single_skill_action(ws, sid_for_update.clone(), cx);
         },
     );
 
@@ -1687,6 +1808,7 @@ pub(crate) fn render_skill_detail_drawer(
                         .child(description)
                 }))
                 .child(central_path_row)
+                .children(repo_url_row)
                 .child(meta_card)
                 .child(
                     div()
@@ -3814,6 +3936,7 @@ fn merge_skill_record(current: &mut skills::Skill, before: &skills::Skill, after
     take_if_untouched(&mut current.name, &before.name, &after.name);
     take_if_untouched(&mut current.source_type, &before.source_type, &after.source_type);
     take_if_untouched(&mut current.source_ref, &before.source_ref, &after.source_ref);
+    take_if_untouched(&mut current.source_subpath, &before.source_subpath, &after.source_subpath);
     take_if_untouched(&mut current.central_path, &before.central_path, &after.central_path);
     take_if_untouched(&mut current.content_hash, &before.content_hash, &after.content_hash);
     take_if_untouched(&mut current.updated_at, &before.updated_at, &after.updated_at);
@@ -3896,6 +4019,62 @@ fn sync_all_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     .detach();
 }
 
+fn update_single_skill_action(ws: &mut Workspace, skill_id: String, cx: &mut Context<Workspace>) {
+    if ws.ui.skills_busy {
+        return;
+    }
+    ws.ui.skills_busy = true;
+    cx.notify();
+    let paths = ws.paths.clone();
+    let mut store = ws.store.store().skills.clone();
+    let original = store.clone();
+    let weak = cx.entity().downgrade();
+    cx.spawn(async move |_this, cx| {
+        let result = cx
+            .background_spawn(async move {
+                let outcome = skills::update_single_skill(&mut store, &paths, &skill_id);
+                (outcome, store)
+            })
+            .await;
+        let _ = weak.update(cx, |ws, cx| {
+            ws.ui.skills_busy = false;
+            let (outcome, store) = result;
+            let _ = ws.store.update(|db| {
+                merge_skill_snapshot(&mut db.skills, store, &original);
+            });
+            ws.persist_store();
+            match outcome {
+                Ok(skills::SkillUpdateOutcome::Updated) => {
+                    let msg = ws
+                        .i18n
+                        .raw("技能已更新到最新版本", "Skill updated to latest")
+                        .to_string();
+                    ws.ui.toast(msg, false);
+                }
+                Ok(skills::SkillUpdateOutcome::SkippedLocal) => {
+                    let msg = ws
+                        .i18n
+                        .raw("本地技能已刷新（无远程仓库关联）", "Local skill refreshed (no remote source)")
+                        .to_string();
+                    ws.ui.toast(msg, false);
+                }
+                Err(error) => {
+                    let msg = ws
+                        .i18n
+                        .raw(
+                            &format!("技能更新失败: {error}"),
+                            &format!("Skill update failed: {error}"),
+                        )
+                        .to_string();
+                    ws.ui.toast(msg, true);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 fn check_and_update_all_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     if ws.ui.skills_busy {
         return;
@@ -3909,29 +4088,67 @@ fn check_and_update_all_action(ws: &mut Workspace, cx: &mut Context<Workspace>) 
     cx.spawn(async move |_this, cx| {
         let result = cx
             .background_spawn(async move {
-                let res = skills::update_all_skills(&mut store, &paths);
-                (res, store)
+                let report = skills::update_all_skills_detailed(&mut store, &paths);
+                (report, store)
             })
             .await;
         let _ = weak.update(cx, |ws, cx| {
             ws.ui.skills_busy = false;
-            let ((updated, failed), store) = result;
+            let (report, store) = result;
             let _ = ws.store.update(|db| {
                 merge_skill_snapshot(&mut db.skills, store, &original);
             });
             ws.persist_store();
-            let msg = if updated > 0 {
+            let failed_count = report.failed.len();
+            let is_err = failed_count > 0;
+            let msg = if is_err {
+                let (first_name, first_err) = &report.failed[0];
+                let preview: String = first_err.chars().take(120).collect();
                 ws.i18n
                     .raw(
-                        &format!("检查完成：已更新 {updated} 个技能"),
-                        &format!("Check complete: updated {updated} skills"),
+                        &format!(
+                            "更新完成：成功 {} 个，失败 {} 个（{}: {}）",
+                            report.updated, failed_count, first_name, preview
+                        ),
+                        &format!(
+                            "Update finished: {} updated, {} failed ({}: {})",
+                            report.updated, failed_count, first_name, preview
+                        ),
                     )
                     .to_string()
-            } else if failed > 0 {
+            } else if report.updated > 0 {
+                if report.skipped_local > 0 {
+                    ws.i18n
+                        .raw(
+                            &format!(
+                                "更新完成：已更新 {} 个远程技能（跳过 {} 个本地技能）",
+                                report.updated, report.skipped_local
+                            ),
+                            &format!(
+                                "Update complete: updated {} remote skills (skipped {} local)",
+                                report.updated, report.skipped_local
+                            ),
+                        )
+                        .to_string()
+                } else {
+                    ws.i18n
+                        .raw(
+                            &format!("更新完成：已更新 {} 个技能", report.updated),
+                            &format!("Update complete: updated {} skills", report.updated),
+                        )
+                        .to_string()
+                }
+            } else if report.skipped_local > 0 {
                 ws.i18n
                     .raw(
-                        &format!("检查完成：{failed} 个技能更新失败，请检查网络"),
-                        &format!("Check complete: {failed} skills failed to update"),
+                        &format!(
+                            "检查完成：暂无可更新的远程技能（已跳过 {} 个本地技能）",
+                            report.skipped_local
+                        ),
+                        &format!(
+                            "Check complete: no remote skills to update (skipped {} local)",
+                            report.skipped_local
+                        ),
                     )
                     .to_string()
             } else {
@@ -3939,7 +4156,7 @@ fn check_and_update_all_action(ws: &mut Workspace, cx: &mut Context<Workspace>) 
                     .t("skills.check_complete_all_skills")
                     .to_string()
             };
-            ws.ui.toast(msg, failed > 0);
+            ws.ui.toast(msg, is_err);
             cx.notify();
         });
     })

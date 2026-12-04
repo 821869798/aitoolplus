@@ -389,6 +389,20 @@ pub fn restore_backup_with_options(
         return Err(format!("unsupported backup schema: {}", manifest.schema));
     }
 
+    let will_overwrite_store = options.conflict_strategy == ConflictStrategy::Overwrite
+        && manifest
+            .entries
+            .iter()
+            .any(|e| e.restore_target == "appdata/store.json");
+    let pre_restore_skills = if will_overwrite_store && paths.store_file().is_file() {
+        std::fs::read_to_string(paths.store_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<crate::store::Store>(&raw).ok())
+            .map(|store| store.skills)
+    } else {
+        None
+    };
+
     let mut report = RestoreReport::default();
     for item in manifest.entries {
         let Some(target) =
@@ -450,6 +464,38 @@ pub fn restore_backup_with_options(
         fs::rename(&temp, &final_target).map_err(|e| e.to_string())?;
         report.restored += 1;
     }
+
+    if will_overwrite_store && paths.store_file().is_file() {
+        if let Ok(raw) = std::fs::read_to_string(paths.store_file()) {
+            if let Ok(mut store) = serde_json::from_str::<crate::store::Store>(&raw) {
+                let before_skills_len = store.skills.skills.len();
+                let before_tombstones = store.skills.deleted_skills.clone();
+                let sync_report = crate::skills::reconcile_skills_after_restore(
+                    paths,
+                    pre_restore_skills.as_ref(),
+                    &mut store.skills,
+                );
+                let store_changed = !sync_report.deleted_from_disk.is_empty()
+                    || !sync_report.preserved_local.is_empty()
+                    || store.skills.skills.len() != before_skills_len
+                    || store.skills.deleted_skills != before_tombstones;
+                if store_changed {
+                    tracing::info!(
+                        deleted = ?sync_report.deleted_from_disk,
+                        preserved = ?sync_report.preserved_local,
+                        "Reconciled skills after backup restore"
+                    );
+                    if let Ok(serialized) = serde_json::to_string_pretty(&store) {
+                        let temp = paths.store_file().with_extension("reconcile.tmp");
+                        if std::fs::write(&temp, serialized).is_ok() {
+                            let _ = std::fs::rename(&temp, paths.store_file());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(report)
 }
 
@@ -1099,5 +1145,86 @@ mod tests {
         assert!(!deleted.contains(&"aitoolplus-sync.zip".to_string()));
 
         let _ = server.join();
+    }
+
+    #[test]
+    fn test_restore_backup_syncs_skill_tombstones_and_preserves_extra_local_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings::default();
+
+        // Machine A: has `lark-suite`, deleted `lark-doc`
+        let paths_a = Paths::new(dir.path().join("a_home"), dir.path().join("a_app"));
+        fs::create_dir_all(paths_a.central_skills_dir().join("lark-suite")).unwrap();
+        fs::write(
+            paths_a.central_skills_dir().join("lark-suite").join("SKILL.md"),
+            "# lark-suite",
+        )
+        .unwrap();
+
+        let mut store_a_handle = crate::store::StoreHandle::open(&paths_a).unwrap();
+        let now = crate::skills::now_ms();
+        store_a_handle
+            .update(|db| {
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("lark-suite", "lark-suite"));
+                crate::skills::record_deleted_tombstone(
+                    &mut db.skills,
+                    "lark-doc",
+                    now + 60_000,
+                );
+            })
+            .unwrap();
+
+        let archive = dir.path().join("sync.zip");
+        create_backup(&paths_a, &settings, &archive).unwrap();
+
+        // Machine B: has `lark-doc` (should be deleted) and `extra-pc-skill` (should stay)
+        let paths_b = Paths::new(dir.path().join("b_home"), dir.path().join("b_app"));
+        for name in ["lark-doc", "extra-pc-skill"] {
+            let central = paths_b.central_skills_dir().join(name);
+            fs::create_dir_all(&central).unwrap();
+            fs::write(central.join("SKILL.md"), format!("# {name}")).unwrap();
+
+            let agents = crate::skills::tool_skills_dir(&paths_b, crate::tools::ToolId::Agents)
+                .unwrap()
+                .join(name);
+            fs::create_dir_all(&agents).unwrap();
+            fs::write(agents.join("SKILL.md"), format!("# {name}")).unwrap();
+        }
+        let mut store_b_handle = crate::store::StoreHandle::open(&paths_b).unwrap();
+        store_b_handle
+            .update(|db| {
+                let mut s_doc = crate::skills::Skill::new("lark-doc", "lark-doc");
+                s_doc.created_at = now - 10_000;
+                let mut s_extra = crate::skills::Skill::new("extra-pc-skill", "extra-pc-skill");
+                s_extra.created_at = now - 5_000;
+                db.skills.skills.push(s_doc);
+                db.skills.skills.push(s_extra);
+            })
+            .unwrap();
+
+        restore_backup(&paths_b, &archive, false).unwrap();
+
+        let restored_b = crate::store::StoreHandle::open(&paths_b).unwrap();
+        let mut b_skills = restored_b.store().skills.clone();
+        crate::skills::scan_and_import_existing(&paths_b, &mut b_skills).unwrap();
+
+        assert!(!paths_b.central_skills_dir().join("lark-doc").exists());
+        assert!(!crate::skills::tool_skills_dir(&paths_b, crate::tools::ToolId::Agents)
+            .unwrap()
+            .join("lark-doc")
+            .exists());
+        assert!(!b_skills.skills.iter().any(|s| s.name == "lark-doc"));
+
+        assert!(paths_b.central_skills_dir().join("lark-suite").is_dir());
+        assert!(b_skills.skills.iter().any(|s| s.name == "lark-suite"));
+
+        assert!(paths_b.central_skills_dir().join("extra-pc-skill").is_dir());
+        assert!(crate::skills::tool_skills_dir(&paths_b, crate::tools::ToolId::Agents)
+            .unwrap()
+            .join("extra-pc-skill")
+            .is_dir());
+        assert!(b_skills.skills.iter().any(|s| s.name == "extra-pc-skill"));
     }
 }
