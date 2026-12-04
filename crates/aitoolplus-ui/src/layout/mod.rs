@@ -20,7 +20,7 @@ impl Workspace {
 
         let brand = div()
             .id("sidebar-brand")
-            .h(px(54.0))
+            .h(px(48.0))
             .flex()
             .items_center()
             .when(macos_traffic_lights, |s| s.pl(px(80.0)).pr(px(12.0)))
@@ -450,10 +450,10 @@ impl Workspace {
 
         div()
             .id("top-header")
-            .h(px(54.0))
+            .h(px(48.0))
             .flex()
             .flex_shrink_0()
-            .items_start()
+            .items_center()
             .justify_between()
             .px(px(0.0))
             .bg(t.bg)
@@ -473,11 +473,11 @@ impl Workspace {
         Some(
             div()
                 .id("compact-window-bar")
-                .h(px(36.0))
+                .h(px(38.0))
                 .w_full()
                 .flex()
                 .flex_shrink_0()
-                .items_start()
+                .items_center()
                 .justify_between()
                 .bg(self.theme.bg)
                 .child(
@@ -521,8 +521,9 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
 
     let min_btn = div()
         .id("win-ctrl-min")
+        .group("win-ctrl-min")
         .w(px(46.0))
-        .h(px(36.0))
+        .h_full()
         .flex()
         .flex_none()
         .items_center()
@@ -539,12 +540,19 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
                 window.minimize_window();
             })
         })
-        .child(gpui::svg().data(crate::icons::WINDOW_MINIMIZE_SVG).size(px(11.0)));
+        .child(
+            gpui::svg()
+                .data(crate::icons::WINDOW_MINIMIZE_SVG)
+                .size(px(12.0))
+                .text_color(fg)
+                .group_hover("win-ctrl-min", move |s| s.text_color(hover_fg)),
+        );
 
     let max_btn = div()
         .id("win-ctrl-max")
+        .group("win-ctrl-max")
         .w(px(46.0))
-        .h(px(36.0))
+        .h_full()
         .flex()
         .flex_none()
         .items_center()
@@ -561,12 +569,19 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
                 window.zoom_window();
             })
         })
-        .child(gpui::svg().data(max_icon).size(px(11.0)));
+        .child(
+            gpui::svg()
+                .data(max_icon)
+                .size(px(12.0))
+                .text_color(fg)
+                .group_hover("win-ctrl-max", move |s| s.text_color(hover_fg)),
+        );
 
     let close_btn = div()
         .id("win-ctrl-close")
+        .group("win-ctrl-close")
         .w(px(46.0))
-        .h(px(36.0))
+        .h_full()
         .flex()
         .flex_none()
         .items_center()
@@ -589,15 +604,23 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
                 window.remove_window();
             })
         })
-        .child(gpui::svg().data(crate::icons::WINDOW_CLOSE_SVG).size(px(11.0)));
+        .child(
+            gpui::svg()
+                .data(crate::icons::WINDOW_CLOSE_SVG)
+                .size(px(12.0))
+                .text_color(fg)
+                .group_hover("win-ctrl-close", |s| {
+                    s.text_color(crate::rgba_const(0xffffffff))
+                }),
+        );
 
     Some(
         div()
             .id("window-controls")
+            .h_full()
             .flex()
             .flex_none()
-            .items_start()
-            .self_start()
+            .items_stretch()
             .child(min_btn)
             .child(max_btn)
             .child(close_btn)
