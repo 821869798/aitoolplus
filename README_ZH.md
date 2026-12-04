@@ -24,7 +24,7 @@
     <a href="https://github.com/821869798/aitoolplus/releases/latest">最新发布</a>
   </p>
 
-  <p><img src="docs/screenshots/verify-sidebar-and-providers-v2.png" alt="AIToolPlus 主界面概览" width="860" /></p>
+  <p><img src="docs/screenshots/banner-zh.png" alt="AIToolPlus 主界面概览" width="860" /></p>
 </div>
 
 `AIToolPlus` 是一款面向开发者的**原生高性能 AI 编程工具工作台**。深度解决多 AI 命令行工具（Claude Code、Codex、Gemini CLI、Pi、Grok、OpenCode 等）配置分散、切换繁琐、API 成本与 Token 无法直观监控、Antigravity 配额容易超限等痛点。
@@ -96,11 +96,11 @@
 
 | 提供商管理与会话工作台 | Antigravity 多账号三列配额与耗尽预警 |
 | :---: | :---: |
-| ![Providers & Workspace](docs/screenshots/verify-sidebar-and-providers-v2.png) | ![Antigravity Quota](docs/screenshots/verify-antigravity-3col-fixed.png) |
+| ![Providers & Workspace](docs/screenshots/readme-providers.png) | ![Antigravity Quota](docs/screenshots/readme-antigravity.png) |
 | **Token 用量统计与平滑成本走势图** | **Skills 技能商店与 Git 多仓库源管理** |
-| ![Usage Analytics & Trend](docs/screenshots/verify-usage-cc-switch-final.png) | ![Skills Repo Manager](docs/screenshots/verify-skills-repo-manager.png) |
+| ![Usage Analytics & Trend](docs/screenshots/readme-usage.png) | ![Skills Repo Manager](docs/screenshots/readme-skills.png) |
 | **MCP 服务器管理与实时语法校验** | **应用更新与国内高速 CDN 镜像加速** |
-| ![MCP Server Management](docs/screenshots/verify-mcp-scroll-top.png) | ![App Updater & CDN Mirrors](docs/screenshots/verify-settings-about-updater.png) |
+| ![MCP Server Management](docs/screenshots/readme-mcp.png) | ![App Updater & CDN Mirrors](docs/screenshots/readme-settings.png) |
 
 ---
 

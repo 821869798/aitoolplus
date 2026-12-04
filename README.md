@@ -24,7 +24,7 @@
     <a href="https://github.com/821869798/aitoolplus/releases/latest">Latest Release</a>
   </p>
 
-  <p><img src="docs/screenshots/verify-sidebar-and-providers-v2.png" alt="AIToolPlus Overview Banner" width="860" /></p>
+  <p><img src="docs/screenshots/banner-en.png" alt="AIToolPlus Overview Banner" width="860" /></p>
 </div>
 
 `AIToolPlus` is a **native, ultra-fast desktop workbench designed for developers using AI coding assistants**. It addresses fragmented configurations across multiple AI CLI tools (Claude Code, Codex, Gemini CLI, Pi, Grok, OpenCode, etc.), tedious endpoint switching, lack of real-time Token and cost monitoring, and quota exhaustion issues in multi-account environments.
@@ -96,11 +96,11 @@ Download the package matching your architecture from the [GitHub Releases Page](
 
 | Provider Management & Workspace | Antigravity Multi-Account 3-Column Quota |
 | :---: | :---: |
-| ![Providers & Workspace](docs/screenshots/verify-sidebar-and-providers-v2.png) | ![Antigravity Quota](docs/screenshots/verify-antigravity-3col-fixed.png) |
+| ![Providers & Workspace](docs/screenshots/readme-providers.png) | ![Antigravity Quota](docs/screenshots/readme-antigravity.png) |
 | **Token Usage Analytics & Smooth Trend Chart** | **Skills Store & Multi-Repo Git Manager** |
-| ![Usage Analytics & Trend](docs/screenshots/verify-usage-cc-switch-final.png) | ![Skills Repo Manager](docs/screenshots/verify-skills-repo-manager.png) |
+| ![Usage Analytics & Trend](docs/screenshots/readme-usage.png) | ![Skills Repo Manager](docs/screenshots/readme-skills.png) |
 | **MCP Server Management & Live Validation** | **App Updater & Domestic CDN Acceleration** |
-| ![MCP Server Management](docs/screenshots/verify-mcp-scroll-top.png) | ![App Updater & CDN Mirrors](docs/screenshots/verify-settings-about-updater.png) |
+| ![MCP Server Management](docs/screenshots/readme-mcp.png) | ![App Updater & CDN Mirrors](docs/screenshots/readme-settings.png) |
 
 ---
 
