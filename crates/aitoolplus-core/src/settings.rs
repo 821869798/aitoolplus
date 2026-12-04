@@ -403,7 +403,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub antigravity_mask_email: bool,
     /// Lock the active Antigravity CLI (`agy`) account in OS Keyring against background write-backs from older `agy` sessions.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub antigravity_lock_cli: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_locked_cli_account_id: Option<String>,
@@ -486,7 +486,7 @@ impl Default for AppSettings {
             antigravity_refresh_interval_minutes: default_antigravity_refresh_interval(),
             antigravity_auto_sync: true,
             antigravity_mask_email: false,
-            antigravity_lock_cli: false,
+            antigravity_lock_cli: true,
             antigravity_locked_cli_account_id: None,
             last_antigravity_refresh_time: None,
             window_bounds: None,

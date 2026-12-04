@@ -2469,7 +2469,6 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                     let _ = aitoolplus_core::antigravity::save_store(&ws.paths.app_data, &store);
                     ws.ui.antigravity_store = Some(store);
                     if ws.settings.antigravity_locked_cli_account_id.as_deref() == Some(id.as_str()) {
-                        ws.settings.antigravity_lock_cli = false;
                         ws.settings.antigravity_locked_cli_account_id = None;
                         (ws.callbacks.save_settings)(&ws.settings);
                     }

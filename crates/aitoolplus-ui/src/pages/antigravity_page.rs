@@ -380,8 +380,7 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                 }))
                         })
                         .child({
-                            let lock_on = ws.settings.antigravity_lock_cli
-                                && ws.settings.antigravity_locked_cli_account_id.is_some();
+                            let lock_on = ws.settings.antigravity_lock_cli;
                             let locked_email_display = ws
                                 .settings
                                 .antigravity_locked_cli_account_id
@@ -389,18 +388,25 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                 .and_then(|id| accounts.iter().find(|a| a.id == id))
                                 .map(|a| display_email(&a.email, ws.settings.antigravity_mask_email));
                             let lock_tip: SharedString = if lock_on {
-                                let target_label = locked_email_display.as_deref().unwrap_or("已选账号");
-                                i.raw(
-                                    &format!(
-                                        "CLI 锁定已开启（锁定账号：{}）。每 10 秒及回到前台时巡检系统凭据，发现旧 agy 会话回写其他账号时自动无感恢复（不杀进程、不发网络请求）。点击某张卡片的 [CLI] 按钮可切换锁定目标。",
-                                        target_label
-                                    ),
-                                    &format!(
-                                        "CLI lock enabled ({}). Guards OS Keyring against overwrite by older agy sessions every 10s & on focus without killing processes or making network calls.",
-                                        target_label
-                                    ),
-                                )
-                                .into()
+                                if let Some(target_label) = locked_email_display.as_deref() {
+                                    i.raw(
+                                        &format!(
+                                            "CLI 锁定已开启（锁定账号：{}）。每 10 秒及回到前台时巡检系统凭据，发现旧 agy 会话回写其他账号时自动无感恢复（不杀进程、不发网络请求）。点击某张卡片的 [CLI] 按钮可切换锁定目标。",
+                                            target_label
+                                        ),
+                                        &format!(
+                                            "CLI lock enabled ({}). Guards OS Keyring against overwrite by older agy sessions every 10s & on focus without killing processes or making network calls.",
+                                            target_label
+                                        ),
+                                    )
+                                    .into()
+                                } else {
+                                    i.raw(
+                                        "CLI 锁定已开启（待选定账号）。点击任意账号卡片的 [CLI] 按钮后将自动锁定该账号，防止后台旧 agy 会话刷新 Token 时覆盖串号（不杀进程、零网络请求）。",
+                                        "CLI lock enabled (standby). Click [CLI] on any account card to lock that account against background overwrite by older agy sessions.",
+                                    )
+                                    .into()
+                                }
                             } else {
                                 i.raw(
                                     "CLI 锁定已关闭。开启后将保护当前 CLI 账号不被后台旧 agy 会话刷新 Token 时覆盖串号（不杀旧进程、零网络请求）。",
@@ -486,14 +492,16 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                         });
 
                                     let Some(target_id) = candidate_id else {
+                                        ws.settings.antigravity_lock_cli = true;
+                                        (ws.callbacks.save_settings)(&ws.settings);
                                         ws.ui.toast(
                                             ws.i18n
                                                 .raw(
-                                                    "请先点击某个账号卡片上的【CLI】按钮以确定要锁定的账号",
-                                                    "Please click [CLI] on an account card first to select the account to lock",
+                                                    "已开启 CLI 锁定，点击任意账号卡片的【CLI】按钮后立即生效",
+                                                    "CLI lock enabled. Click [CLI] on any account card to apply immediately",
                                                 )
                                                 .to_string(),
-                                            true,
+                                            false,
                                         );
                                         cx.notify();
                                         return;
@@ -5052,7 +5060,6 @@ fn toggle_disabled_action(account_id: &str, ws: &mut Workspace, cx: &mut Context
             if disabled
                 && ws.settings.antigravity_locked_cli_account_id.as_deref() == Some(account_id)
             {
-                ws.settings.antigravity_lock_cli = false;
                 ws.settings.antigravity_locked_cli_account_id = None;
                 (ws.callbacks.save_settings)(&ws.settings);
             }
