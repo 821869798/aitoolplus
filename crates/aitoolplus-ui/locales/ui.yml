@@ -337,42 +337,24 @@ layout:
   proxy_active:
     zh-CN: 代理开启
     en: Proxy Active
-  preferences_paths_backups:
-    zh-CN: 个性化偏好、CLI 根目录与自动备份管理
-    en: Preferences, paths & backups
   apps:
     zh-CN: 应用
     en: Apps
   settings:
     zh-CN: 系统设置
     en: Settings
-  account_quota_inspection_and:
-    zh-CN: Google / Antigravity 账号配额监控与一键凭据无缝切换
-    en: Account quota inspection and seamless credential switching
   antigravity_accounts:
     zh-CN: Antigravity 账号管理
     en: Antigravity Accounts
-  browse_resume_and_manage:
-    zh-CN: Google / Antigravity CLI 与桌面 App 历史会话查看、恢复与管理
-    en: Browse, resume, and manage Antigravity CLI & App chat sessions
   antigravity_sessions:
     zh-CN: Antigravity 会话管理
     en: Antigravity Sessions
-  system_prompts_agent_tool:
-    zh-CN: 扩展各 AI 工具的系统 Prompt 与函数技能库
-    en: System prompts & agent tool skills
   skills:
     zh-CN: Skills 技能
     en: Skills
-  manage_model_context_protocol:
-    zh-CN: 统一管理各工具的 Model Context Protocol 协议服务
-    en: Manage Model Context Protocol servers
   mcp_servers:
     zh-CN: MCP 服务器
     en: MCP Servers
-  providers_runtime_configuratio:
-    zh-CN: 模型供应商与运行时配置
-    en: Providers & Runtime Configuration
   antigravity:
     zh-CN: Antigravity
     en: Antigravity
@@ -3309,9 +3291,6 @@ usage:
   all_tools:
     zh-CN: 全部工具
     en: All Tools
-  complete_parity_with_cc:
-    zh-CN: 实时统计各 AI 工具的 Token 消耗、缓存命中与调用成本
-    en: Real-time analytics of token consumption, cache hits, and costs
   usage_statistics:
     zh-CN: 用量统计
     en: Usage

@@ -327,54 +327,27 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Top bar: active page title + subtitle + proxy status + native window controls.
+    /// Top bar: active page title + proxy status + native window controls.
     pub(crate) fn topbar(&self, window: &gpui::Window, _cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme.clone();
         let i = self.i18n;
         let page = self.page;
 
-        let (page_title, page_subtitle) = match page {
-            Page::Tool(tool) => (
-                i.raw(tool.name_zh(), tool.name_en()),
-                i.t("layout.providers_runtime_configuratio"),
-            ),
-            Page::Mcp => (
-                i.t("layout.mcp_servers"),
-                i.t("layout.manage_model_context_protocol"),
-            ),
-            Page::Skills => (
-                i.t("layout.skills"),
-                i.t("layout.system_prompts_agent_tool"),
-            ),
-            Page::Usage => (
-                i.t("layout.usage"),
-                i.t("usage.complete_parity_with_cc"),
-            ),
+        let page_title = match page {
+            Page::Tool(tool) => i.raw(tool.name_zh(), tool.name_en()),
+            Page::Mcp => i.t("layout.mcp_servers"),
+            Page::Skills => i.t("layout.skills"),
+            Page::Usage => i.t("layout.usage"),
             Page::Antigravity => {
                 if self.ui.antigravity_tab == crate::pages::AntigravityPageTab::Sessions {
-                    (
-                        i.t("layout.antigravity_sessions"),
-                        i.t("layout.browse_resume_and_manage"),
-                    )
+                    i.t("layout.antigravity_sessions")
                 } else {
-                    (
-                        i.t("layout.antigravity_accounts"),
-                        i.t("layout.account_quota_inspection_and"),
-                    )
+                    i.t("layout.antigravity_accounts")
                 }
             }
-            Page::Gateway => (
-                i.raw("本地代理网关", "Local Gateway"),
-                i.raw("协议转换与自动故障转移", "Protocol translation & automatic failover"),
-            ),
-            Page::Apps => (
-                i.t("local_env.local_environment"),
-                i.t("local_env.app_subtitle"),
-            ),
-            Page::Settings => (
-                i.t("layout.settings"),
-                i.t("layout.preferences_paths_backups"),
-            ),
+            Page::Gateway => i.raw("本地代理网关", "Local Gateway"),
+            Page::Apps => i.t("local_env.local_environment"),
+            Page::Settings => i.t("layout.settings"),
         };
 
         let has_proxy = !self.settings.proxy_url.trim().is_empty();
@@ -396,19 +369,6 @@ impl Workspace {
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.text_primary)
                     .child(page_title),
-            )
-            .child(
-                div()
-                    .h(px(12.0))
-                    .border_l_1()
-                    .border_color(t.card_border),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(t.text_muted)
-                    .truncate()
-                    .child(page_subtitle),
             )
             .when(has_proxy, |p| {
                 p.child(
