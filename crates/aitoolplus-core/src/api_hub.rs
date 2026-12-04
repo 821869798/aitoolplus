@@ -55,24 +55,43 @@ pub struct ConnectivityResult {
     pub models_count: usize,
 }
 
-/// Known Anthropic protocol compatibility suffixes (sorted by length descending).
+/// Known protocol compatibility suffixes (sorted by length descending).
 pub const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
     "/api/claudecode",
-    "/api/anthropic",
     "/apps/anthropic",
+    "/v1alpha/openai",
+    "/api/anthropic",
+    "/v1beta/openai",
     "/api/coding",
     "/claudecode",
     "/anthropic",
     "/step_plan",
+    "/v1alpha",
+    "/v1beta",
     "/coding",
     "/claude",
+    "/gemini",
 ];
 
-/// Returns true if url ends with `/v{N}` (where N is one or more digits).
+/// Returns true if url ends with `/v{N}` or `/v{N}(beta|alpha){M}` (case-insensitive).
 pub fn ends_with_version_segment(url: &str) -> bool {
     let last = url.rsplit('/').next().unwrap_or("");
-    last.strip_prefix('v')
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = last.strip_prefix('v').or_else(|| last.strip_prefix('V')) else {
+        return false;
+    };
+    let digit_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_len == 0 {
+        return false;
+    }
+    let suffix = &rest[digit_len..];
+    if suffix.is_empty() {
+        return true;
+    }
+    let lower = suffix.to_ascii_lowercase();
+    let tail = lower
+        .strip_prefix("beta")
+        .or_else(|| lower.strip_prefix("alpha"));
+    tail.is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Strips known compatibility subpaths from the end of the base URL.
@@ -132,7 +151,7 @@ pub fn build_models_url_candidates(
 
     if ends_with_version_segment(clean) {
         candidates.push(format!("{clean}/models"));
-        if !clean.ends_with("/v1") {
+        if !clean.ends_with("/v1") && strip_compat_suffix(clean).is_none() {
             candidates.push(format!("{clean}/v1/models"));
         }
     } else {
@@ -713,6 +732,44 @@ mod tests {
     }
 
     #[test]
+    fn test_build_models_url_candidates_gemini_v1beta() {
+        let candidates =
+            build_models_url_candidates("https://agentrouter.org/v1beta", false, None).unwrap();
+        assert_eq!(
+            candidates,
+            vec![
+                "https://agentrouter.org/v1beta/models",
+                "https://agentrouter.org/v1/models",
+                "https://agentrouter.org/models",
+            ]
+        );
+
+        let openai_shim = build_models_url_candidates(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(openai_shim.contains(
+            &"https://generativelanguage.googleapis.com/v1beta/openai/models".to_string()
+        ));
+        assert!(openai_shim.contains(
+            &"https://generativelanguage.googleapis.com/v1/models".to_string()
+        ));
+
+        let alpha =
+            build_models_url_candidates("https://api.example.com/v1alpha", false, None).unwrap();
+        assert_eq!(
+            alpha,
+            vec![
+                "https://api.example.com/v1alpha/models",
+                "https://api.example.com/v1/models",
+                "https://api.example.com/models",
+            ]
+        );
+    }
+
+    #[test]
     #[ignore]
     fn test_agentrouter_fetch() {
         let base_url = "https://agentrouter.org";
@@ -722,5 +779,34 @@ mod tests {
         let models = res.unwrap().models;
         assert!(!models.is_empty(), "Models should not be empty");
         assert!(models.iter().any(|m| m.id == "claude-opus-5"), "Should contain claude-opus-5");
+    }
+
+    #[test]
+    #[ignore]
+    fn test_agentrouter_gemini_v1beta_fetch() {
+        let api_key = std::env::var("AGENTROUTER_API_KEY")
+            .expect("AGENTROUTER_API_KEY must be set for live test");
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "User-Agent".to_string(),
+            "codex_exec/0.167.0 (Linux; x86_64) (codex_exec; 0.167.0)".to_string(),
+        );
+        headers.insert("originator".to_string(), "codex_exec".to_string());
+
+        let res = fetch_models_advanced(
+            "https://agentrouter.org/v1beta",
+            &api_key,
+            Some("gemini"),
+            Some(&headers),
+            None,
+        );
+        assert!(res.is_ok(), "AgentRouter Gemini v1beta fetch failed: {:?}", res.err());
+        let models = res.unwrap().models;
+        assert!(!models.is_empty(), "Models should not be empty");
+        assert!(
+            models.iter().any(|m| m.id == "gemini-4-neon"),
+            "Should contain gemini-4-neon, got: {:?}",
+            models.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
     }
 }

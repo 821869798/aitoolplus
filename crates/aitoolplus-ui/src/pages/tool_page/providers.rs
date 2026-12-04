@@ -1255,13 +1255,24 @@ pub(super) fn fetch_models_action(
             }
         });
     let custom_headers = provider.as_ref().and_then(|p| {
-        p.parsed_meta().custom_headers.map(|list| {
-            let mut map = std::collections::BTreeMap::new();
+        let meta = p.parsed_meta();
+        let mut map = std::collections::BTreeMap::new();
+        if let Some(list) = meta.custom_headers {
             for item in list {
-                map.insert(item.name, item.value);
+                let k = item.name.trim();
+                let v = item.value.trim();
+                if !k.is_empty() && !v.is_empty() {
+                    map.insert(k.to_string(), v.to_string());
+                }
             }
-            map
-        })
+        }
+        if let Some(ua) = meta.custom_user_agent {
+            let ua = ua.trim();
+            if !ua.is_empty() {
+                map.insert("User-Agent".to_string(), ua.to_string());
+            }
+        }
+        (!map.is_empty()).then_some(map)
     });
 
     let Some((base_url, api_key)) = aitoolplus_core::api_hub::provider_endpoint(&settings) else {
