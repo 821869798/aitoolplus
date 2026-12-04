@@ -73,6 +73,402 @@ pub struct PiExtensionListResult {
     pub cli_version: Option<String>,
 }
 
+fn find_pi_in_version_dir(ver_dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let names = ["pi.exe", "pi.cmd", "pi.bat"];
+    #[cfg(not(windows))]
+    let names = ["pi"];
+
+    for base in [
+        ver_dir.to_path_buf(),
+        ver_dir.join("bin"),
+        ver_dir.join("node_modules").join(".bin"),
+    ] {
+        for name in names {
+            let candidate = base.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn sorted_version_dirs(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_str()?.to_string();
+            if name.starts_with('.') {
+                return None;
+            }
+            Some((name, path))
+        })
+        .collect();
+
+    versions.sort_by(|a, b| {
+        if is_version_newer(&a.0, &b.0) {
+            std::cmp::Ordering::Less
+        } else if is_version_newer(&b.0, &a.0) {
+            std::cmp::Ordering::Greater
+        } else {
+            b.0.cmp(&a.0)
+        }
+    });
+
+    versions.into_iter().map(|(_, path)| path).collect()
+}
+
+fn resolve_pi_in_mise_tool_dir(tool_dir: &Path) -> Option<PathBuf> {
+    for preferred in ["global", "latest"] {
+        let dir = tool_dir.join(preferred);
+        if dir.is_dir()
+            && let Some(bin) = find_pi_in_version_dir(&dir)
+        {
+            return Some(bin);
+        }
+    }
+
+    sorted_version_dirs(tool_dir)
+        .into_iter()
+        .find_map(|path| find_pi_in_version_dir(&path))
+}
+
+fn resolve_mise_installed_pi_in(mise_root: &Path) -> Option<PathBuf> {
+    let installs_dir = mise_root.join("installs");
+
+    // 1. Direct `mise use pi`
+    if let Some(bin) = resolve_pi_in_mise_tool_dir(&installs_dir.join("pi")) {
+        return Some(bin);
+    }
+
+    // 2. `mise use npm:@mariozechner/pi-coding-agent` or `npm:@earendil-works/pi-coding-agent`
+    if let Ok(entries) = std::fs::read_dir(&installs_dir) {
+        let mut npm_dirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !path.is_dir() {
+                    return None;
+                }
+                let lower = entry.file_name().to_str()?.to_ascii_lowercase();
+                if lower.starts_with("npm-") && lower.contains("pi-coding-agent") {
+                    Some(path)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        npm_dirs.sort();
+        if let Some(bin) = npm_dirs
+            .into_iter()
+            .find_map(|dir| resolve_pi_in_mise_tool_dir(&dir))
+        {
+            return Some(bin);
+        }
+    }
+
+    // 3. `npm i -g` inside a `mise`-managed Node installation
+    resolve_pi_in_mise_tool_dir(&installs_dir.join("node"))
+}
+
+fn unwrap_mise_shim(path: &Path) -> Option<PathBuf> {
+    let shims_dir = path.parent()?;
+    if !shims_dir
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("shims")
+    {
+        return None;
+    }
+    let mise_dir = shims_dir.parent()?;
+    if !mise_dir
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("mise")
+    {
+        return None;
+    }
+    resolve_mise_installed_pi_in(mise_dir)
+}
+
+#[allow(dead_code)]
+fn unwrap_scoop_shim(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    let shim_file = path.with_extension("shim");
+    if !shim_file.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&shim_file).ok()?;
+    let mut target_path: Option<String> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if key == "args" && !val.is_empty() {
+            return None;
+        }
+        if key == "path" {
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(val)
+                .trim();
+            if !unquoted.is_empty() {
+                target_path = Some(unquoted.to_string());
+            }
+        }
+    }
+    let raw = target_path?;
+    let candidate = PathBuf::from(&raw);
+    let resolved = if candidate.is_relative() {
+        path.parent().map(|p| p.join(&candidate)).unwrap_or(candidate)
+    } else {
+        candidate
+    };
+    resolved.is_file().then_some(resolved)
+}
+
+fn unwrap_known_shim(path: &Path) -> PathBuf {
+    if let Some(target) = unwrap_mise_shim(path) {
+        return target;
+    }
+    #[cfg(windows)]
+    if let Some(target) = unwrap_scoop_shim(path) {
+        return target;
+    }
+    path.to_path_buf()
+}
+
+fn resolve_mise_installed_pi() -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(data_dir) = std::env::var_os("MISE_DATA_DIR").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(data_dir));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(local).join("mise"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            roots.push(PathBuf::from(home).join("AppData").join("Local").join("mise"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(xdg).join("mise"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join(".local").join("share").join("mise"));
+        }
+    }
+    roots
+        .into_iter()
+        .find_map(|root| resolve_mise_installed_pi_in(&root))
+}
+
+fn resolve_pi_in_node_versions_dir(versions_dir: &Path, nested_rel: Option<&str>) -> Option<PathBuf> {
+    sorted_version_dirs(versions_dir)
+        .into_iter()
+        .find_map(|ver_dir| {
+            let base = match nested_rel {
+                Some(rel) => ver_dir.join(rel),
+                None => ver_dir,
+            };
+            find_pi_in_version_dir(&base)
+        })
+}
+
+#[cfg(windows)]
+fn is_windows_apps_alias(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("\\windowsapps\\")
+}
+
+fn resolve_pi_in_dir(dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let names = ["pi.exe", "pi.cmd", "pi.bat"];
+    #[cfg(not(windows))]
+    let names = ["pi"];
+
+    for name in names {
+        let candidate = dir.join(name);
+        #[cfg(windows)]
+        if is_windows_apps_alias(&candidate) {
+            continue;
+        }
+        if candidate.is_file() {
+            return Some(unwrap_known_shim(&candidate));
+        }
+    }
+    None
+}
+
+fn resolve_pi_from_fallback_roots() -> Option<PathBuf> {
+    if let Some(mise_pi) = resolve_mise_installed_pi() {
+        return Some(mise_pi);
+    }
+
+    let env_dir = |key: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = env_dir("USERPROFILE").or_else(|| env_dir("HOME"));
+
+    #[cfg(windows)]
+    {
+        let mut direct_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(appdata) = env_dir("APPDATA") {
+            direct_dirs.push(appdata.join("npm"));
+        }
+        if let Some(h) = &home {
+            direct_dirs.push(h.join("AppData").join("Roaming").join("npm"));
+        }
+        if let Some(pnpm) = env_dir("PNPM_HOME") {
+            direct_dirs.push(pnpm);
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            direct_dirs.push(local.join("pnpm"));
+        }
+        if let Some(volta) = env_dir("VOLTA_HOME") {
+            direct_dirs.push(volta.join("bin"));
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            direct_dirs.push(local.join("Volta").join("bin"));
+        }
+        if let Some(bun) = env_dir("BUN_INSTALL") {
+            direct_dirs.push(bun.join("bin"));
+        }
+        if let Some(h) = &home {
+            direct_dirs.push(h.join(".bun").join("bin"));
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            direct_dirs.push(local.join("Yarn").join("bin"));
+        }
+        if let Some(nvm_symlink) = env_dir("NVM_SYMLINK") {
+            direct_dirs.push(nvm_symlink);
+        }
+        if let Some(fnm_multi) = env_dir("FNM_MULTISHELL_PATH") {
+            direct_dirs.push(fnm_multi);
+        }
+
+        if let Some(found) = direct_dirs.iter().find_map(|dir| resolve_pi_in_dir(dir)) {
+            return Some(found);
+        }
+
+        if let Some(nvm_home) = env_dir("NVM_HOME")
+            && let Some(found) = resolve_pi_in_node_versions_dir(&nvm_home, None)
+        {
+            return Some(found);
+        }
+        if let Some(appdata) = env_dir("APPDATA")
+            && let Some(found) =
+                resolve_pi_in_node_versions_dir(&appdata.join("fnm").join("node-versions"), Some("installation"))
+        {
+            return Some(found);
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA")
+            && let Some(found) =
+                resolve_pi_in_node_versions_dir(&local.join("fnm").join("node-versions"), Some("installation"))
+        {
+            return Some(found);
+        }
+
+        let mut scoop_and_local_dirs = Vec::new();
+        if let Some(scoop) = env_dir("SCOOP") {
+            scoop_and_local_dirs.push(scoop.join("shims"));
+        }
+        if let Some(h) = &home {
+            scoop_and_local_dirs.push(h.join("scoop").join("shims"));
+            scoop_and_local_dirs.push(h.join(".local").join("bin"));
+        }
+        if let Some(found) = scoop_and_local_dirs
+            .iter()
+            .find_map(|dir| resolve_pi_in_dir(dir))
+        {
+            return Some(found);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut direct_dirs: Vec<PathBuf> = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ];
+        if let Some(volta) = env_dir("VOLTA_HOME") {
+            direct_dirs.push(volta.join("bin"));
+        }
+        if let Some(h) = &home {
+            direct_dirs.push(h.join(".volta").join("bin"));
+        }
+        if let Some(bun) = env_dir("BUN_INSTALL") {
+            direct_dirs.push(bun.join("bin"));
+        }
+        if let Some(h) = &home {
+            direct_dirs.push(h.join(".bun").join("bin"));
+        }
+        if let Some(pnpm) = env_dir("PNPM_HOME") {
+            direct_dirs.push(pnpm);
+        }
+        if let Some(h) = &home {
+            direct_dirs.push(h.join("Library").join("pnpm"));
+            direct_dirs.push(h.join(".local").join("share").join("pnpm"));
+            direct_dirs.push(h.join(".npm-global").join("bin"));
+            direct_dirs.push(h.join(".yarn").join("bin"));
+            direct_dirs.push(h.join(".local").join("bin"));
+        }
+
+        if let Some(found) = direct_dirs.iter().find_map(|dir| resolve_pi_in_dir(dir)) {
+            return Some(found);
+        }
+
+        let nvm_versions = env_dir("NVM_DIR")
+            .map(|d| d.join("versions").join("node"))
+            .or_else(|| home.as_ref().map(|h| h.join(".nvm").join("versions").join("node")));
+        if let Some(dir) = nvm_versions
+            && let Some(found) = resolve_pi_in_node_versions_dir(&dir, None)
+        {
+            return Some(found);
+        }
+        if let Some(h) = &home {
+            for fnm_versions in [
+                h.join("Library")
+                    .join("Application Support")
+                    .join("fnm")
+                    .join("node-versions"),
+                h.join(".local").join("share").join("fnm").join("node-versions"),
+            ] {
+                if let Some(found) = resolve_pi_in_node_versions_dir(&fnm_versions, Some("installation")) {
+                    return Some(found);
+                }
+            }
+            if let Some(found) = resolve_pi_in_dir(&h.join(".local").join("share").join("mise").join("shims")) {
+                return Some(found);
+            }
+        }
+    }
+
+    None
+}
+
 /// Where the `pi` binary might live when GUI PATH misses it.
 pub fn resolve_pi_program() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("AITOOLPLUS_CLI_PI")
@@ -80,36 +476,63 @@ pub fn resolve_pi_program() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(path));
     }
-    // Direct filesystem check for common global install locations (much faster than `where.exe`)
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let home = PathBuf::from(home);
-        let bun = home.join(".bun").join("bin").join("pi.exe");
-        if bun.is_file() {
-            return Some(bun);
-        }
-        let npm_global = home
-            .join("AppData")
-            .join("Roaming")
-            .join("npm")
-            .join("pi.cmd");
-        if npm_global.is_file() {
-            return Some(npm_global);
-        }
-    }
-    if let Ok(found) = Command::new("where").arg("pi").output() {
-        let first = String::from_utf8_lossy(&found.stdout)
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(PathBuf::from);
-        if let Some(p) = first
-            && p.is_file()
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let where_exe = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("where.exe");
+        let mut cmd = Command::new(where_exe);
+        cmd.arg("$PATH:pi")
+            .env("PATH", crate::local_env::effective_path())
+            .creation_flags(0x0800_0000);
+        if let Ok(found) = cmd.output()
+            && found.status.success()
         {
-            return Some(p);
+            for line in crate::local_env::decode_command_output(&found.stdout).lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let candidate = PathBuf::from(trimmed);
+                if is_windows_apps_alias(&candidate) {
+                    continue;
+                }
+                let resolved = if candidate.extension().is_none() {
+                    ["cmd", "exe", "bat"]
+                        .into_iter()
+                        .map(|ext| candidate.with_extension(ext))
+                        .find(|p| p.is_file())
+                        .unwrap_or(candidate)
+                } else {
+                    candidate
+                };
+                if resolved.is_file() && !is_windows_apps_alias(&resolved) {
+                    return Some(unwrap_known_shim(&resolved));
+                }
+            }
         }
     }
-    None
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(found) = Command::new("which").arg("pi").output()
+            && found.status.success()
+            && let Some(candidate) = String::from_utf8_lossy(&found.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(PathBuf::from)
+            && candidate.is_file()
+        {
+            return Some(unwrap_known_shim(&candidate));
+        }
+    }
+
+    resolve_pi_from_fallback_roots()
 }
 
 fn pi_root(paths: &Paths) -> PathBuf {
@@ -120,6 +543,64 @@ pub fn extensions_path(paths: &Paths) -> PathBuf {
     pi_root(paths).join("extensions")
 }
 
+fn build_path_env_for_program(program: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_part = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        #[cfg(windows)]
+        let key = trimmed.to_ascii_lowercase();
+        #[cfg(not(windows))]
+        let key = trimmed.to_string();
+        if seen.insert(key) {
+            parts.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(parent) = program.parent() {
+        let parent_str = parent.to_string_lossy();
+        push_part(&parent_str);
+    }
+
+    #[cfg(windows)]
+    {
+        let effective = crate::local_env::effective_path();
+        for part in effective.split(';') {
+            push_part(part);
+        }
+        parts.join(";")
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(path) = std::env::var("PATH") {
+            for part in path.split(':') {
+                push_part(part);
+            }
+        }
+        for fixed in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            push_part(fixed);
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let h = PathBuf::from(home);
+            for rel in [
+                ".local/bin",
+                ".bun/bin",
+                ".volta/bin",
+                ".npm-global/bin",
+                ".local/share/mise/shims",
+            ] {
+                let p = h.join(rel);
+                push_part(&p.to_string_lossy());
+            }
+        }
+        parts.join(":")
+    }
+}
+
 /// Run a `pi` subcommand against the runtime root using a resolved program binary.
 fn run_pi_with_program(
     program: &Path,
@@ -128,25 +609,22 @@ fn run_pi_with_program(
 ) -> Result<(String, Vec<String>), String> {
     let cli_label = program.display().to_string();
     let root = pi_root(paths);
+    let path_env = build_path_env_for_program(program);
 
     let run = |args: &[&str]| -> Result<String, String> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .env("PI_CODING_AGENT_DIR", &root)
+        let mut cmd = crate::local_env::build_tool_command(program, args, &path_env);
+        cmd.env("PI_CODING_AGENT_DIR", &root)
             .env("NPM_CONFIG_LEGACY_PEER_DEPS", "true");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let output = cmd
             .output()
             .map_err(|e| format!("Failed to run Pi command: {e}\npi_cli={cli_label}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stdout = crate::local_env::decode_command_output(&output.stdout);
         if output.status.success() {
             Ok(stdout)
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stderr = crate::local_env::decode_command_output(&output.stderr)
+                .trim()
+                .to_string();
             let msg = if stderr.is_empty() {
                 stdout.trim().to_string()
             } else {
@@ -427,7 +905,10 @@ pub fn list_extensions(paths: &Paths) -> Result<PiExtensionListResult, String> {
 
     let mut extensions = match run_pi_with_program(&prog, paths, &["list", "--no-approve"]) {
         Ok((out, _)) => parse_list_output(&out),
-        Err(e) => return Err(e),
+        Err(e) => {
+            tracing::warn!(error = %e, "Failed to list Pi extensions");
+            return Err(e);
+        }
     };
     extensions.retain(|e| e.kind == PiExtensionKind::Package);
 
@@ -619,5 +1100,195 @@ mod tests {
         assert!(settings.get("packages").is_none());
         assert_eq!(settings["defaultProvider"], "anthropic");
         assert_eq!(settings["theme"], "dark");
+    }
+
+    #[test]
+    fn unwraps_mise_shim_to_direct_global_or_latest_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mise_root = dir.path().join("mise");
+        let shim_dir = mise_root.join("shims");
+        let global_dir = mise_root.join("installs").join("pi").join("global");
+        let latest_dir = mise_root.join("installs").join("pi").join("latest");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        std::fs::create_dir_all(&global_dir).unwrap();
+        std::fs::create_dir_all(&latest_dir).unwrap();
+
+        #[cfg(windows)]
+        let bin_name = "pi.exe";
+        #[cfg(not(windows))]
+        let bin_name = "pi";
+
+        let shim_bin = shim_dir.join(bin_name);
+        let global_bin = global_dir.join(bin_name);
+        let latest_bin = latest_dir.join(bin_name);
+        std::fs::write(&shim_bin, b"shim").unwrap();
+        std::fs::write(&global_bin, b"global").unwrap();
+        std::fs::write(&latest_bin, b"latest").unwrap();
+
+        assert_eq!(unwrap_mise_shim(&shim_bin), Some(global_bin.clone()));
+
+        std::fs::remove_file(&global_bin).unwrap();
+        assert_eq!(unwrap_mise_shim(&shim_bin), Some(latest_bin));
+        assert!(unwrap_mise_shim(&mise_root.join("other").join(bin_name)).is_none());
+    }
+
+    #[test]
+    fn resolves_highest_mise_version_dir_when_no_global_or_latest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mise_root = dir.path().join("mise");
+        let v_old = mise_root.join("installs").join("pi").join("1.6.0");
+        let v_new = mise_root.join("installs").join("pi").join("1.7.0");
+        std::fs::create_dir_all(&v_old).unwrap();
+        std::fs::create_dir_all(&v_new).unwrap();
+
+        #[cfg(windows)]
+        let bin_name = "pi.exe";
+        #[cfg(not(windows))]
+        let bin_name = "pi";
+
+        std::fs::write(v_old.join(bin_name), b"1.6").unwrap();
+        let newest = v_new.join(bin_name);
+        std::fs::write(&newest, b"1.7").unwrap();
+
+        assert_eq!(resolve_mise_installed_pi_in(&mise_root), Some(newest));
+    }
+
+    #[test]
+    fn unwraps_mise_shim_for_npm_backend_and_mise_node_installs() {
+        #[cfg(windows)]
+        let bin_name = "pi.cmd";
+        #[cfg(not(windows))]
+        let bin_name = "pi";
+
+        // Case 1: `mise use npm:@mariozechner/pi-coding-agent`
+        let dir1 = tempfile::tempdir().unwrap();
+        let mise1 = dir1.path().join("mise");
+        let shim1 = mise1.join("shims").join(bin_name);
+        let npm_bin = mise1
+            .join("installs")
+            .join("npm-mariozechner-pi-coding-agent")
+            .join("1.7.0")
+            .join("bin")
+            .join(bin_name);
+        std::fs::create_dir_all(shim1.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(npm_bin.parent().unwrap()).unwrap();
+        std::fs::write(&shim1, b"shim").unwrap();
+        std::fs::write(&npm_bin, b"pi").unwrap();
+        assert_eq!(unwrap_mise_shim(&shim1), Some(npm_bin));
+
+        // Case 2: `npm i -g` inside `mise`-managed Node (`installs/node/24.19.0`)
+        let dir2 = tempfile::tempdir().unwrap();
+        let mise2 = dir2.path().join("mise");
+        let shim2 = mise2.join("shims").join(bin_name);
+        #[cfg(windows)]
+        let node_pi = mise2
+            .join("installs")
+            .join("node")
+            .join("24.19.0")
+            .join(bin_name);
+        #[cfg(not(windows))]
+        let node_pi = mise2
+            .join("installs")
+            .join("node")
+            .join("24.19.0")
+            .join("bin")
+            .join(bin_name);
+        std::fs::create_dir_all(shim2.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(node_pi.parent().unwrap()).unwrap();
+        std::fs::write(&shim2, b"shim").unwrap();
+        std::fs::write(&node_pi, b"pi").unwrap();
+        assert_eq!(unwrap_mise_shim(&shim2), Some(node_pi));
+    }
+
+    #[test]
+    fn unwraps_scoop_shim_only_when_no_extra_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        let real_dir = dir.path().join("apps").join("pi").join("current");
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+
+        let shim_exe = shims.join("pi.exe");
+        let real_exe = real_dir.join("pi.exe");
+        std::fs::write(&shim_exe, b"shim").unwrap();
+        std::fs::write(&real_exe, b"real").unwrap();
+
+        std::fs::write(
+            shims.join("pi.shim"),
+            format!("path = \"{}\"\n", real_exe.display()),
+        )
+        .unwrap();
+        assert_eq!(unwrap_scoop_shim(&shim_exe), Some(real_exe.clone()));
+
+        std::fs::write(
+            shims.join("pi.shim"),
+            format!("path = \"{}\"\nargs = --flag\n", real_exe.display()),
+        )
+        .unwrap();
+        assert!(unwrap_scoop_shim(&shim_exe).is_none());
+    }
+
+    #[test]
+    fn resolves_pi_in_nvm_and_fnm_node_version_dirs() {
+        #[cfg(windows)]
+        let bin_name = "pi.cmd";
+        #[cfg(not(windows))]
+        let bin_name = "pi";
+
+        // nvm style: versions/v20.11.0/bin/pi & versions/v22.14.0/bin/pi
+        let nvm_dir = tempfile::tempdir().unwrap();
+        let old_bin = nvm_dir.path().join("v20.11.0").join("bin").join(bin_name);
+        let new_bin = nvm_dir.path().join("v22.14.0").join("bin").join(bin_name);
+        std::fs::create_dir_all(old_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(new_bin.parent().unwrap()).unwrap();
+        std::fs::write(&old_bin, b"old").unwrap();
+        std::fs::write(&new_bin, b"new").unwrap();
+        assert_eq!(
+            resolve_pi_in_node_versions_dir(nvm_dir.path(), None),
+            Some(new_bin)
+        );
+
+        // fnm style: node-versions/v22.14.0/installation/(bin/)pi
+        let fnm_dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let fnm_new = fnm_dir
+            .path()
+            .join("v22.14.0")
+            .join("installation")
+            .join(bin_name);
+        #[cfg(not(windows))]
+        let fnm_new = fnm_dir
+            .path()
+            .join("v22.14.0")
+            .join("installation")
+            .join("bin")
+            .join(bin_name);
+        let fnm_old = fnm_dir
+            .path()
+            .join("v18.0.0")
+            .join("installation")
+            .join("bin")
+            .join(bin_name);
+        std::fs::create_dir_all(fnm_old.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(fnm_new.parent().unwrap()).unwrap();
+        std::fs::write(&fnm_old, b"old").unwrap();
+        std::fs::write(&fnm_new, b"new").unwrap();
+        assert_eq!(
+            resolve_pi_in_node_versions_dir(fnm_dir.path(), Some("installation")),
+            Some(fnm_new)
+        );
+    }
+
+    #[test]
+    fn build_path_env_prepends_program_parent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("custom-node-bin");
+        let prog = bin_dir.join("pi.cmd");
+        let built = build_path_env_for_program(&prog);
+        #[cfg(windows)]
+        let first = built.split(';').next().unwrap();
+        #[cfg(not(windows))]
+        let first = built.split(':').next().unwrap();
+        assert_eq!(Path::new(first), bin_dir.as_path());
     }
 }

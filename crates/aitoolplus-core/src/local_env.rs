@@ -445,7 +445,7 @@ fn win_quote_path_for_batch(p: &str) -> String {
     }
 }
 
-fn build_tool_command(tool_path: &Path, args: &[&str], path_env: &str) -> Command {
+pub(crate) fn build_tool_command(tool_path: &Path, args: &[&str], path_env: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -962,7 +962,7 @@ fn last_lines(text: &str, count: usize) -> String {
     lines[start..].join("\n")
 }
 
-fn effective_path() -> String {
+pub(crate) fn effective_path() -> String {
     let process = std::env::var("PATH").unwrap_or_default();
     let user = registry_path(true);
     let machine = registry_path(false);

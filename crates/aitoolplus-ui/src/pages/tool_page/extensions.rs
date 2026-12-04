@@ -629,7 +629,11 @@ pub(super) fn extensions_section(
                     "",
                 ))
                 .child(crate::components::error_strip(
-                    "claude-plugins-read-err",
+                    if is_pi {
+                        "pi-extensions-read-err"
+                    } else {
+                        "omp-extensions-read-err"
+                    },
                     i.t("tool_extensions.extensions_read_failed"),
                     &e,
                     &t,
