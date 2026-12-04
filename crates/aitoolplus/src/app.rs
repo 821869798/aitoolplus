@@ -403,10 +403,19 @@ pub fn open_main_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("AI ToolPlus".into()),
+            title: if cfg!(target_os = "macos") {
+                None
+            } else {
+                Some("AI ToolPlus".into())
+            },
             appears_transparent: true,
             traffic_light_position: Some(gpui::point(gpui::px(14.0), gpui::px(16.0))),
         }),
+        window_decorations: if cfg!(target_os = "linux") {
+            Some(gpui::WindowDecorations::Client)
+        } else {
+            None
+        },
         focus: true,
         show: true,
         kind: WindowKind::Normal,

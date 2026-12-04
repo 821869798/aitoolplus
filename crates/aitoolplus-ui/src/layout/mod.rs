@@ -28,11 +28,19 @@ impl Workspace {
             .border_b_1()
             .border_color(t.sidebar_border)
             .window_control_area(gpui::WindowControlArea::Drag)
+            .when(cfg!(target_os = "macos"), |s| {
+                s.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
             .when(linux_csd, |s| {
-                s.on_double_click(|_, window, _| window.zoom_window())
-                    .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                        window.show_window_menu(ev.position);
-                    })
+                s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
+                    if ev.click_count == 1 {
+                        window.start_window_move();
+                    }
+                })
+                .on_double_click(|_, window, _| window.zoom_window())
+                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
             })
             .child(
                 div()
@@ -401,11 +409,19 @@ impl Workspace {
             .items_center()
             .gap(px(10.0))
             .window_control_area(gpui::WindowControlArea::Drag)
+            .when(cfg!(target_os = "macos"), |s| {
+                s.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
             .when(linux_csd, |s| {
-                s.on_double_click(|_, window, _| window.zoom_window())
-                    .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                        window.show_window_menu(ev.position);
-                    })
+                s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
+                    if ev.click_count == 1 {
+                        window.start_window_move();
+                    }
+                })
+                .on_double_click(|_, window, _| window.zoom_window())
+                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
             })
             .child(
                 div()
@@ -487,10 +503,15 @@ impl Workspace {
                         .h_full()
                         .window_control_area(gpui::WindowControlArea::Drag)
                         .when(linux_csd, |s| {
-                            s.on_double_click(|_, window, _| window.zoom_window())
-                                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                                    window.show_window_menu(ev.position);
-                                })
+                            s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
+                                if ev.click_count == 1 {
+                                    window.start_window_move();
+                                }
+                            })
+                            .on_double_click(|_, window, _| window.zoom_window())
+                            .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                                window.show_window_menu(ev.position);
+                            })
                         }),
                 )
                 .child(ctrls)
