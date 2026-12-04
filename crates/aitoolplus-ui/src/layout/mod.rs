@@ -2,7 +2,6 @@
 //! Architectural layout matching Sonora, Pure-Clash and NavOp.
 
 use gpui::{Context, IntoElement, SharedString, div, prelude::*, px};
-use gpui_kit::base::InteractiveElementExt as _;
 
 use crate::pages::Page;
 use crate::workspace::Workspace;
@@ -15,8 +14,6 @@ impl Workspace {
 
         // 1. Top Brand Header (draggable titlebar extension)
         let macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
-        let linux_csd = cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
 
         let brand = div()
             .id("sidebar-brand")
@@ -28,20 +25,6 @@ impl Workspace {
             .border_b_1()
             .border_color(t.sidebar_border)
             .window_control_area(gpui::WindowControlArea::Drag)
-            .when(cfg!(target_os = "macos"), |s| {
-                s.on_double_click(|_, window, _| window.titlebar_double_click())
-            })
-            .when(linux_csd, |s| {
-                s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
-                    if ev.click_count == 1 {
-                        window.start_window_move();
-                    }
-                })
-                .on_double_click(|_, window, _| window.zoom_window())
-                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                    window.show_window_menu(ev.position);
-                })
-            })
             .child(
                 div()
                     .text_size(px(16.0))
@@ -349,8 +332,6 @@ impl Workspace {
         let t = self.theme.clone();
         let i = self.i18n;
         let page = self.page;
-        let linux_csd = cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
 
         let (page_title, page_subtitle) = match page {
             Page::Tool(tool) => (
@@ -409,20 +390,6 @@ impl Workspace {
             .items_center()
             .gap(px(10.0))
             .window_control_area(gpui::WindowControlArea::Drag)
-            .when(cfg!(target_os = "macos"), |s| {
-                s.on_double_click(|_, window, _| window.titlebar_double_click())
-            })
-            .when(linux_csd, |s| {
-                s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
-                    if ev.click_count == 1 {
-                        window.start_window_move();
-                    }
-                })
-                .on_double_click(|_, window, _| window.zoom_window())
-                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                    window.show_window_menu(ev.position);
-                })
-            })
             .child(
                 div()
                     .text_size(px(15.5))
@@ -483,8 +450,6 @@ impl Workspace {
     /// Compact draggable strip with native window controls for views without `topbar` (e.g. session detail).
     pub(crate) fn compact_window_bar(&self, window: &gpui::Window) -> Option<gpui::AnyElement> {
         let ctrls = window_controls(window, &self.theme)?;
-        let linux_csd = cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
 
         Some(
             div()
@@ -501,18 +466,7 @@ impl Workspace {
                         .id("compact-window-drag")
                         .flex_1()
                         .h_full()
-                        .window_control_area(gpui::WindowControlArea::Drag)
-                        .when(linux_csd, |s| {
-                            s.on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
-                                if ev.click_count == 1 {
-                                    window.start_window_move();
-                                }
-                            })
-                            .on_double_click(|_, window, _| window.zoom_window())
-                            .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
-                                window.show_window_menu(ev.position);
-                            })
-                        }),
+                        .window_control_area(gpui::WindowControlArea::Drag),
                 )
                 .child(ctrls)
                 .into_any_element(),
@@ -521,12 +475,7 @@ impl Workspace {
 }
 
 fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpui::AnyElement> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    if cfg!(target_os = "linux")
-        && !matches!(window.window_decorations(), gpui::Decorations::Client { .. })
-    {
+    if !cfg!(target_os = "windows") {
         return None;
     }
 
@@ -552,15 +501,7 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
         .text_color(fg)
         .hover(move |h| h.bg(hover_bg).text_color(hover_fg))
         .active(move |a| a.bg(active_bg).text_color(hover_fg))
-        .when(cfg!(target_os = "windows"), |s| {
-            s.window_control_area(gpui::WindowControlArea::Min)
-        })
-        .when(cfg!(target_os = "linux"), |s| {
-            s.on_click(|_, window, cx| {
-                cx.stop_propagation();
-                window.minimize_window();
-            })
-        })
+        .window_control_area(gpui::WindowControlArea::Min)
         .child(
             gpui::svg()
                 .data(crate::icons::WINDOW_MINIMIZE_SVG)
@@ -581,15 +522,7 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
         .text_color(fg)
         .hover(move |h| h.bg(hover_bg).text_color(hover_fg))
         .active(move |a| a.bg(active_bg).text_color(hover_fg))
-        .when(cfg!(target_os = "windows"), |s| {
-            s.window_control_area(gpui::WindowControlArea::Max)
-        })
-        .when(cfg!(target_os = "linux"), |s| {
-            s.on_click(|_, window, cx| {
-                cx.stop_propagation();
-                window.zoom_window();
-            })
-        })
+        .window_control_area(gpui::WindowControlArea::Max)
         .child(
             gpui::svg()
                 .data(max_icon)
@@ -616,15 +549,7 @@ fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpu
             a.bg(crate::rgba_const(0xc50f1fff))
                 .text_color(crate::rgba_const(0xffffffff))
         })
-        .when(cfg!(target_os = "windows"), |s| {
-            s.window_control_area(gpui::WindowControlArea::Close)
-        })
-        .when(cfg!(target_os = "linux"), |s| {
-            s.on_click(|_, window, cx| {
-                cx.stop_propagation();
-                window.remove_window();
-            })
-        })
+        .window_control_area(gpui::WindowControlArea::Close)
         .child(
             gpui::svg()
                 .data(crate::icons::WINDOW_CLOSE_SVG)

@@ -411,11 +411,6 @@ pub fn open_main_window(
             appears_transparent: true,
             traffic_light_position: Some(gpui::point(gpui::px(14.0), gpui::px(16.0))),
         }),
-        window_decorations: if cfg!(target_os = "linux") {
-            Some(gpui::WindowDecorations::Client)
-        } else {
-            None
-        },
         focus: true,
         show: true,
         kind: WindowKind::Normal,
