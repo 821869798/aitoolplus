@@ -1595,13 +1595,13 @@ impl gpui::Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = self.sidebar(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar = self.sidebar(window, cx);
         let is_session_open = self.ui.open_session.is_some() || self.ui.antigravity_open_session.is_some();
         let topbar = if is_session_open {
-            None
+            self.compact_window_bar(window)
         } else {
-            Some(self.topbar(cx))
+            Some(self.topbar(window, cx))
         };
         let content = self.page_content(cx);
 

@@ -404,7 +404,8 @@ pub fn open_main_window(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("AI ToolPlus".into()),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(gpui::point(gpui::px(14.0), gpui::px(19.0))),
         }),
         focus: true,
         show: true,

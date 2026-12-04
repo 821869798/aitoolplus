@@ -2,25 +2,38 @@
 //! Architectural layout matching Sonora, Pure-Clash and NavOp.
 
 use gpui::{Context, IntoElement, SharedString, div, prelude::*, px};
+use gpui_kit::base::InteractiveElementExt as _;
 
 use crate::pages::Page;
 use crate::workspace::Workspace;
 
 impl Workspace {
     /// Left sidebar: brand header + coding tools + shared resources + docked settings.
-    pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn sidebar(&self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = &self.theme;
         let i = &self.i18n;
 
-        // 1. Top Brand Header
+        // 1. Top Brand Header (draggable titlebar extension)
+        let macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let linux_csd = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
+
         let brand = div()
             .id("sidebar-brand")
             .h(px(54.0))
             .flex()
             .items_center()
-            .px(px(20.0))
+            .when(macos_traffic_lights, |s| s.pl(px(80.0)).pr(px(12.0)))
+            .when(!macos_traffic_lights, |s| s.px(px(20.0)))
             .border_b_1()
             .border_color(t.sidebar_border)
+            .window_control_area(gpui::WindowControlArea::Drag)
+            .when(linux_csd, |s| {
+                s.on_double_click(|_, window, _| window.zoom_window())
+                    .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                        window.show_window_menu(ev.position);
+                    })
+            })
             .child(
                 div()
                     .text_size(px(16.0))
@@ -323,11 +336,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Top bar: active page title + subtitle + proxy status.
-    pub(crate) fn topbar(&self, _cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Top bar: active page title + subtitle + proxy status + native window controls.
+    pub(crate) fn topbar(&self, window: &gpui::Window, _cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme.clone();
         let i = self.i18n;
         let page = self.page;
+        let linux_csd = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
 
         let (page_title, page_subtitle) = match page {
             Page::Tool(tool) => (
@@ -375,64 +390,219 @@ impl Workspace {
 
         let has_proxy = !self.settings.proxy_url.trim().is_empty();
 
+        let drag_region = div()
+            .id("top-header-drag")
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .pl(px(24.0))
+            .pr(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .window_control_area(gpui::WindowControlArea::Drag)
+            .when(linux_csd, |s| {
+                s.on_double_click(|_, window, _| window.zoom_window())
+                    .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                        window.show_window_menu(ev.position);
+                    })
+            })
+            .child(
+                div()
+                    .text_size(px(15.5))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.text_primary)
+                    .child(page_title),
+            )
+            .child(
+                div()
+                    .h(px(12.0))
+                    .border_l_1()
+                    .border_color(t.card_border),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(t.text_muted)
+                    .truncate()
+                    .child(page_subtitle),
+            )
+            .when(has_proxy, |p| {
+                p.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.0))
+                        .px(px(8.0))
+                        .py(px(2.5))
+                        .rounded(px(6.0))
+                        .bg(t.row_hover)
+                        .border_1()
+                        .border_color(t.card_border)
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.text_secondary)
+                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
+                        .child(i.t("layout.proxy_active")),
+                )
+            });
+
         div()
             .id("top-header")
             .h(px(54.0))
             .flex()
             .flex_shrink_0()
-            .items_center()
+            .items_start()
             .justify_between()
-            .px(px(24.0))
-            .bg(t.header_bg)
+            .px(px(0.0))
+            .bg(t.bg)
             .border_b_1()
             .border_color(t.sidebar_border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(15.5))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.text_primary)
-                            .child(page_title),
-                    )
-                    .child(
-                        div()
-                            .h(px(12.0))
-                            .border_l_1()
-                            .border_color(t.card_border),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(t.text_muted)
-                            .child(page_subtitle),
-                    )
-                    .when(has_proxy, |p| {
-                        p.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .px(px(8.0))
-                                .py(px(2.5))
-                                .rounded(px(6.0))
-                                .bg(t.row_hover)
-                                .border_1()
-                                .border_color(t.card_border)
-                                .text_size(px(11.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(t.text_secondary)
-                                .child(div().size(px(6.0)).flex_none().rounded_full().bg(t.success))
-                                .child(i.t("layout.proxy_active")),
-                        )
-                    }),
-            )
-            .child(div())
+            .child(drag_region)
+            .when_some(window_controls(window, &t), |this, ctrls| this.child(ctrls))
             .into_any_element()
     }
+
+    /// Compact draggable strip with native window controls for views without `topbar` (e.g. session detail).
+    pub(crate) fn compact_window_bar(&self, window: &gpui::Window) -> Option<gpui::AnyElement> {
+        let ctrls = window_controls(window, &self.theme)?;
+        let linux_csd = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Client { .. });
+
+        Some(
+            div()
+                .id("compact-window-bar")
+                .h(px(36.0))
+                .w_full()
+                .flex()
+                .flex_shrink_0()
+                .items_start()
+                .justify_between()
+                .bg(self.theme.bg)
+                .child(
+                    div()
+                        .id("compact-window-drag")
+                        .flex_1()
+                        .h_full()
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .when(linux_csd, |s| {
+                            s.on_double_click(|_, window, _| window.zoom_window())
+                                .on_mouse_down(gpui::MouseButton::Right, move |ev, window, _| {
+                                    window.show_window_menu(ev.position);
+                                })
+                        }),
+                )
+                .child(ctrls)
+                .into_any_element(),
+        )
+    }
+}
+
+fn window_controls(window: &gpui::Window, t: &crate::theme::Theme) -> Option<gpui::AnyElement> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    if cfg!(target_os = "linux")
+        && !matches!(window.window_decorations(), gpui::Decorations::Client { .. })
+    {
+        return None;
+    }
+
+    let hover_bg = t.hover_overlay;
+    let active_bg = t.active_overlay;
+    let fg = t.text_secondary;
+    let hover_fg = t.text_primary;
+    let max_icon = if window.is_maximized() {
+        crate::icons::WINDOW_RESTORE_SVG
+    } else {
+        crate::icons::WINDOW_MAXIMIZE_SVG
+    };
+
+    let min_btn = div()
+        .id("win-ctrl-min")
+        .w(px(46.0))
+        .h(px(36.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(fg)
+        .hover(move |h| h.bg(hover_bg).text_color(hover_fg))
+        .active(move |a| a.bg(active_bg).text_color(hover_fg))
+        .when(cfg!(target_os = "windows"), |s| {
+            s.window_control_area(gpui::WindowControlArea::Min)
+        })
+        .when(cfg!(target_os = "linux"), |s| {
+            s.on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.minimize_window();
+            })
+        })
+        .child(gpui::svg().data(crate::icons::WINDOW_MINIMIZE_SVG).size(px(11.0)));
+
+    let max_btn = div()
+        .id("win-ctrl-max")
+        .w(px(46.0))
+        .h(px(36.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(fg)
+        .hover(move |h| h.bg(hover_bg).text_color(hover_fg))
+        .active(move |a| a.bg(active_bg).text_color(hover_fg))
+        .when(cfg!(target_os = "windows"), |s| {
+            s.window_control_area(gpui::WindowControlArea::Max)
+        })
+        .when(cfg!(target_os = "linux"), |s| {
+            s.on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.zoom_window();
+            })
+        })
+        .child(gpui::svg().data(max_icon).size(px(11.0)));
+
+    let close_btn = div()
+        .id("win-ctrl-close")
+        .w(px(46.0))
+        .h(px(36.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(fg)
+        .hover(|h| {
+            h.bg(crate::rgba_const(0xe81123ff))
+                .text_color(crate::rgba_const(0xffffffff))
+        })
+        .active(|a| {
+            a.bg(crate::rgba_const(0xc50f1fff))
+                .text_color(crate::rgba_const(0xffffffff))
+        })
+        .when(cfg!(target_os = "windows"), |s| {
+            s.window_control_area(gpui::WindowControlArea::Close)
+        })
+        .when(cfg!(target_os = "linux"), |s| {
+            s.on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.remove_window();
+            })
+        })
+        .child(gpui::svg().data(crate::icons::WINDOW_CLOSE_SVG).size(px(11.0)));
+
+    Some(
+        div()
+            .id("window-controls")
+            .flex()
+            .flex_none()
+            .items_start()
+            .self_start()
+            .child(min_btn)
+            .child(max_btn)
+            .child(close_btn)
+            .into_any_element(),
+    )
 }
 
 #[derive(IntoElement)]
