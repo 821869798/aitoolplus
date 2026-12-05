@@ -140,8 +140,12 @@ pub(super) fn reload_after_restore(
 )> {
     let mut store = aitoolplus_core::store::StoreHandle::open(paths).ok()?;
     let mut skills_store = store.store().skills.clone();
-    let _ = aitoolplus_core::skills::scan_and_import_existing(paths, &mut skills_store);
     let _ = aitoolplus_core::skills::sync_all(&mut skills_store, paths);
+    let imported = aitoolplus_core::skills::scan_and_import_existing(paths, &mut skills_store)
+        .unwrap_or_default();
+    if !imported.is_empty() {
+        let _ = aitoolplus_core::skills::sync_all(&mut skills_store, paths);
+    }
     let _ = store.update(|db| db.skills = skills_store);
     let settings = aitoolplus_core::settings::AppSettings::load(&paths.settings_file());
     Some((store, settings))

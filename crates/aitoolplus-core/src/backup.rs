@@ -1227,4 +1227,80 @@ mod tests {
             .is_dir());
         assert!(b_skills.skills.iter().any(|s| s.name == "extra-pc-skill"));
     }
+
+    #[test]
+    fn test_restore_syncs_universal_agent_on_and_off_toggles() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings::default();
+
+        // Machine A: `skill-on` has Universal Agent (`agents`) enabled; `skill-off` has it explicitly disabled (`pending`).
+        let paths_a = Paths::new(dir.path().join("a_home"), dir.path().join("a_app"));
+        for name in ["skill-on", "skill-off"] {
+            let central = paths_a.central_skills_dir().join(name);
+            fs::create_dir_all(&central).unwrap();
+            fs::write(central.join("SKILL.md"), format!("# {name}")).unwrap();
+        }
+        let mut store_a_handle = crate::store::StoreHandle::open(&paths_a).unwrap();
+        store_a_handle
+            .update(|db| {
+                let mut skill_on = crate::skills::Skill::new("skill-on", "skill-on");
+                skill_on.enabled_tools = vec!["agents".into()];
+
+                let mut skill_off = crate::skills::Skill::new("skill-off", "skill-off");
+                skill_off.enabled_tools = vec![];
+                skill_off.sync_details = Some(serde_json::json!({
+                    "agents": {
+                        "tool": "agents",
+                        "targetPath": "C:\\Users\\demo\\.agents\\skills\\skill-off",
+                        "mode": "copy",
+                        "status": "pending"
+                    }
+                }));
+
+                db.skills.skills.push(skill_on);
+                db.skills.skills.push(skill_off);
+            })
+            .unwrap();
+
+        let archive = dir.path().join("sync-toggles.zip");
+        create_backup(&paths_a, &settings, &archive).unwrap();
+
+        // Machine B: has no `skill-on` in `.agents/skills`, and still has a stale copy of `skill-off` in `.agents/skills`.
+        let paths_b = Paths::new(dir.path().join("b_home"), dir.path().join("b_app"));
+        let b_agents_dir =
+            crate::skills::tool_skills_dir(&paths_b, crate::tools::ToolId::Agents).unwrap();
+        fs::create_dir_all(b_agents_dir.join("skill-off")).unwrap();
+        fs::write(b_agents_dir.join("skill-off").join("SKILL.md"), "# stale").unwrap();
+
+        restore_backup(&paths_b, &archive, false).unwrap();
+
+        let restored_b = crate::store::StoreHandle::open(&paths_b).unwrap();
+        let mut b_skills = restored_b.store().skills.clone();
+
+        // Execute the exact `reload_after_restore` sequence: sync_all -> scan_and_import_existing -> conditional sync_all
+        let _ = crate::skills::sync_all(&mut b_skills, &paths_b);
+        let imported =
+            crate::skills::scan_and_import_existing(&paths_b, &mut b_skills).unwrap_or_default();
+        if !imported.is_empty() {
+            let _ = crate::skills::sync_all(&mut b_skills, &paths_b);
+        }
+
+        // `skill-on` must exist in `.agents/skills` and keep `agents` enabled
+        assert!(b_agents_dir.join("skill-on").join("SKILL.md").is_file());
+        let skill_on = b_skills
+            .skills
+            .iter()
+            .find(|s| s.name == "skill-on")
+            .expect("skill-on present");
+        assert!(skill_on.is_enabled_in(crate::tools::ToolId::Agents));
+
+        // `skill-off` must be removed from `.agents/skills` and remain disabled
+        assert!(!b_agents_dir.join("skill-off").exists());
+        let skill_off = b_skills
+            .skills
+            .iter()
+            .find(|s| s.name == "skill-off")
+            .expect("skill-off present");
+        assert!(!skill_off.is_enabled_in(crate::tools::ToolId::Agents));
+    }
 }

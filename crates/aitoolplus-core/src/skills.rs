@@ -724,28 +724,40 @@ pub fn sync_all(store: &mut SkillsStore, paths: &Paths) -> Vec<(ToolId, usize, u
         let settings = store.settings.clone();
         let _ = &settings;
         for tool in skills_tools().iter().copied() {
-            let (enabled, previously) = {
+            let (enabled, should_remove) = {
                 let skill = store
                     .skills
                     .iter()
                     .find(|s| s.id == id)
                     .expect("skill present");
                 let enabled = skill.is_enabled_in(tool);
-                let previously = skill
+                let tool_entry = skill
                     .sync_details
                     .as_ref()
                     .and_then(Value::as_object)
-                    .and_then(|m| m.get(tool.key()))
+                    .and_then(|m| m.get(tool.key()));
+                let previously = tool_entry
                     .and_then(|t| t.get("status"))
                     .and_then(Value::as_str)
                     .is_some_and(|s| s == "ok");
-                (enabled, previously)
+                let had_target_record = tool_entry.is_some();
+                let target_exists_on_disk = if !enabled && !previously && had_target_record {
+                    tool_skills_dir(paths, tool).is_some_and(|dir| {
+                        let target = dir.join(&skill.central_path);
+                        target.exists() || target.symlink_metadata().is_ok()
+                    })
+                } else {
+                    false
+                };
+                (enabled, previously || (had_target_record && target_exists_on_disk))
             };
             if enabled {
                 if let Some(skill) = store.skills.iter_mut().find(|s| s.id == id) {
                     let _ = sync_skill_to_tool(&settings, paths, skill, tool);
                 }
-            } else if previously && let Some(skill) = store.skills.iter_mut().find(|s| s.id == id) {
+            } else if should_remove
+                && let Some(skill) = store.skills.iter_mut().find(|s| s.id == id)
+            {
                 let _ = remove_skill_from_tool(&settings, paths, skill, tool);
             }
         }
