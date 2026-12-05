@@ -543,7 +543,7 @@ pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
         {
             // refresh central path + hash fields only
             existing.central_path = name.clone();
-            existing.status = if dir.join("SKILL.md").is_file() || dir.join("skill.md").is_file() {
+            existing.status = if has_valid_skill_md(&dir) {
                 "ok".into()
             } else {
                 "error".into()
@@ -557,7 +557,7 @@ pub fn scan_central(store: &mut SkillsStore, paths: &Paths) -> usize {
         next += 1;
         let mut skill = Skill::new(name.clone(), name.clone());
         skill.sort_index = next;
-        skill.status = if dir.join("SKILL.md").is_file() || dir.join("skill.md").is_file() {
+        skill.status = if has_valid_skill_md(&dir) {
             "ok".into()
         } else {
             "error".into()
@@ -1786,26 +1786,141 @@ fn download_and_extract_github_repo(owner: &str, repo: &str) -> Result<PathBuf, 
         return Err(format!("创建临时目录失败: {e}"));
     }
 
+    if let Err(e) = extract_zip_dereferencing_symlinks(&mut archive, &temp_dir) {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(format!("解压 {owner}/{repo} ZIP 失败: {e}"));
+    }
+
+    Ok(temp_dir)
+}
+
+fn is_zip_symlink_entry(file: &zip::read::ZipFile<'_>) -> bool {
+    file.unix_mode()
+        .is_some_and(|mode| (mode & 0o170000) == 0o120000)
+}
+
+fn has_valid_skill_md(dir: &Path) -> bool {
+    let probe = if dir.join("SKILL.md").is_file() {
+        dir.join("SKILL.md")
+    } else if dir.join("skill.md").is_file() {
+        dir.join("skill.md")
+    } else {
+        return false;
+    };
+    std::fs::metadata(&probe).is_ok_and(|m| m.len() > 0) && is_symlink_stub_file(&probe).is_none()
+}
+
+fn is_unsafe_symlink_target(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || Path::new(trimmed).is_absolute()
+    {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Extract a ZIP archive into `dest_root`, dereferencing any Unix symlink entries
+/// into self-contained files/directories within `dest_root` (cross-platform & safe).
+fn extract_zip_dereferencing_symlinks<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    dest_root: &Path,
+) -> Result<(), String> {
+    use std::io::Read;
+
+    let mut deferred_symlinks: Vec<(PathBuf, String)> = Vec::new();
+
     for i in 0..archive.len() {
-        if let Ok(mut file) = archive.by_index(i) {
-            let Some(enclosed_name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-                continue;
-            };
-            let outpath = temp_dir.join(enclosed_name);
-            if file.is_dir() {
-                let _ = std::fs::create_dir_all(&outpath);
-            } else {
-                if let Some(p) = outpath.parent() {
-                    let _ = std::fs::create_dir_all(p);
+        let Ok(mut file) = archive.by_index(i) else {
+            continue;
+        };
+        let Some(enclosed_name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let outpath = dest_root.join(enclosed_name);
+        if is_zip_symlink_entry(&file) {
+            let mut target = String::new();
+            if file.read_to_string(&mut target).is_ok() {
+                let cleaned = target.trim_matches(|c| c == '\0' || c == '\r' || c == '\n').trim();
+                if !cleaned.is_empty() {
+                    deferred_symlinks.push((outpath, cleaned.to_string()));
                 }
-                if let Ok(mut outfile) = std::fs::File::create(&outpath) {
-                    let _ = std::io::copy(&mut file, &mut outfile);
+            }
+            continue;
+        }
+        if file.is_dir() {
+            let _ = std::fs::create_dir_all(&outpath);
+        } else {
+            if let Some(p) = outpath.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            if let Ok(mut outfile) = std::fs::File::create(&outpath) {
+                let _ = std::io::copy(&mut file, &mut outfile);
+                #[cfg(unix)]
+                if let Some(mode) = file.unix_mode() {
+                    if (mode & 0o111) != 0 {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &outpath,
+                            std::fs::Permissions::from_mode(mode & 0o777),
+                        );
+                    }
                 }
             }
         }
     }
 
-    Ok(temp_dir)
+    if deferred_symlinks.is_empty() {
+        return Ok(());
+    }
+
+    let norm_root = normalize_path_components(dest_root);
+    let mut pending = deferred_symlinks;
+    for _round in 0..4 {
+        if pending.is_empty() {
+            break;
+        }
+        let mut next_pending = Vec::new();
+        let mut resolved_any = false;
+        for (link_path, rel_target) in pending {
+            if is_unsafe_symlink_target(&rel_target) {
+                continue;
+            }
+            let Some(link_parent) = link_path.parent() else {
+                continue;
+            };
+            let resolved =
+                normalize_path_components(&link_parent.join(rel_target.replace('\\', "/")));
+            if !resolved.starts_with(&norm_root) {
+                continue;
+            }
+            if resolved.is_dir() {
+                let _ = remove_path(&link_path);
+                if copy_dir(&resolved, &link_path).is_ok() {
+                    resolved_any = true;
+                }
+            } else if resolved.is_file() {
+                if let Some(p) = link_path.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                let _ = remove_path(&link_path);
+                if std::fs::copy(&resolved, &link_path).is_ok() {
+                    resolved_any = true;
+                }
+            } else {
+                next_pending.push((link_path, rel_target));
+            }
+        }
+        pending = next_pending;
+        if !resolved_any {
+            break;
+        }
+    }
+
+    Ok(())
 }
 
 fn is_symlink_stub_file(file: &Path) -> Option<String> {
@@ -1987,7 +2102,7 @@ fn replace_central_skill_from_dir(
     }
 
     skill.description = read_skill_description(&dest);
-    skill.status = if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
+    skill.status = if has_valid_skill_md(&dest) {
         "ok".into()
     } else {
         "error".into()
@@ -2850,12 +2965,11 @@ pub fn install_from_store(
             skill.source_subpath = subpath;
             skill.user_note = Some(item.description.clone());
             skill.description = read_skill_description(&dest);
-            skill.status =
-                if dest.join("SKILL.md").is_file() || dest.join("skill.md").is_file() {
-                    "ok".into()
-                } else {
-                    "error".into()
-                };
+            skill.status = if has_valid_skill_md(&dest) {
+                "ok".into()
+            } else {
+                "error".into()
+            };
             upsert(store, skill);
             return Ok(install_name.to_string());
         }
@@ -2890,23 +3004,9 @@ pub fn install_from_zip(
     let temp_dir = std::env::temp_dir().join(format!("aitoolplus-zip-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
 
-    for i in 0..archive.len() {
-        if let Ok(mut file) = archive.by_index(i) {
-            let Some(enclosed_name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-                continue;
-            };
-            let outpath = temp_dir.join(enclosed_name);
-            if file.is_dir() {
-                let _ = std::fs::create_dir_all(&outpath);
-            } else {
-                if let Some(p) = outpath.parent() {
-                    let _ = std::fs::create_dir_all(p);
-                }
-                if let Ok(mut outfile) = std::fs::File::create(&outpath) {
-                    let _ = std::io::copy(&mut file, &mut outfile);
-                }
-            }
-        }
+    if let Err(e) = extract_zip_dereferencing_symlinks(&mut archive, &temp_dir) {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(e);
     }
 
     fn scan_skill_dirs(dir: &Path, depth: usize, acc: &mut Vec<PathBuf>) {
@@ -2977,7 +3077,7 @@ pub fn install_from_zip(
         entry.source_type = "zip".to_string();
         entry.source_ref = Some(zip_path.to_string_lossy().to_string());
         entry.description = desc;
-        entry.status = if dst.join("SKILL.md").is_file() || dst.join("skill.md").is_file() {
+        entry.status = if has_valid_skill_md(&dst) {
             "ok".into()
         } else {
             "error".into()
@@ -3035,7 +3135,7 @@ fn remove_dir_all_force(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn remove_path(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_path(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path);
     match meta {
         Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
@@ -3052,18 +3152,56 @@ fn remove_path(path: &Path) -> Result<(), String> {
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let ty = entry.file_type().map_err(|e| e.to_string())?;
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir(&entry.path(), &to)?;
-        } else {
-            std::fs::copy(entry.path(), &to).map_err(|e| e.to_string())?;
+    let mut visited = std::collections::HashSet::new();
+    copy_dir_inner(src, dst, &mut visited, 0)
+}
+
+fn copy_dir_inner(
+    src: &Path,
+    dst: &Path,
+    ancestors: &mut std::collections::HashSet<PathBuf>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Ok(());
+    }
+    let canon = std::fs::canonicalize(src).ok();
+    if let Some(ref c) = canon {
+        if !ancestors.insert(c.clone()) {
+            return Ok(());
         }
     }
-    Ok(())
+    let res = (|| -> Result<(), String> {
+        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let ty = entry.file_type().map_err(|e| e.to_string())?;
+            let to = dst.join(entry.file_name());
+            if ty.is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(meta) if meta.is_dir() => {
+                        copy_dir_inner(&path, &to, ancestors, depth + 1)?;
+                    }
+                    Ok(meta) if meta.is_file() => {
+                        std::fs::copy(&path, &to).map_err(|e| e.to_string())?;
+                    }
+                    _ => {
+                        // Skip dangling symlinks rather than aborting import/update.
+                    }
+                }
+            } else if ty.is_dir() {
+                copy_dir_inner(&path, &to, ancestors, depth + 1)?;
+            } else if ty.is_file() {
+                std::fs::copy(&path, &to).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    })();
+    if let Some(ref c) = canon {
+        ancestors.remove(c);
+    }
+    res
 }
 
 #[cfg(unix)]
@@ -3730,6 +3868,59 @@ mod tests {
                 .unwrap();
         assert_eq!(located, repo_root);
         assert_eq!(derive_subpath_in_extracted(temp.path(), &located), None);
+    }
+
+    #[test]
+    fn test_extract_zip_dereferences_file_and_dir_symlinks_and_blocks_escape() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let buf = std::io::Cursor::new(Vec::<u8>::new());
+        let mut zw = zip::ZipWriter::new(buf);
+
+        let file_opts = SimpleFileOptions::default().unix_permissions(0o644);
+        zw.start_file("repo-main/SKILL.md", file_opts).unwrap();
+        zw.write_all(b"---\nname: apple-design\ndescription: Real HIG\n---\n# Body")
+            .unwrap();
+        zw.start_file("repo-main/references/hig/buttons.md", file_opts)
+            .unwrap();
+        zw.write_all(b"# Buttons HIG").unwrap();
+
+        let symlink_opts = SimpleFileOptions::default();
+        zw.add_symlink(
+            "repo-main/skills/apple-design/SKILL.md",
+            "../../SKILL.md",
+            symlink_opts,
+        )
+        .unwrap();
+        zw.add_symlink(
+            "repo-main/skills/apple-design/references",
+            "../../references",
+            symlink_opts,
+        )
+        .unwrap();
+        zw.add_symlink(
+            "repo-main/skills/apple-design/escape",
+            "../../../../../../etc/passwd",
+            symlink_opts,
+        )
+        .unwrap();
+
+        let cursor = zw.finish().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(cursor.into_inner())).unwrap();
+
+        let dest = tempfile::tempdir().unwrap();
+        extract_zip_dereferencing_symlinks(&mut archive, dest.path()).unwrap();
+
+        let skill_dir = dest.path().join("repo-main/skills/apple-design");
+        assert!(has_valid_skill_md(&skill_dir));
+        let skill_md = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+        assert!(skill_md.contains("# Body"));
+
+        let ref_doc =
+            std::fs::read_to_string(skill_dir.join("references/hig/buttons.md")).unwrap();
+        assert_eq!(ref_doc, "# Buttons HIG");
+        assert!(!skill_dir.join("escape").exists());
     }
 }
 

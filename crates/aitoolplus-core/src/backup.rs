@@ -334,27 +334,60 @@ fn add_directory<W: Write + Seek>(
 
 fn walk_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+    let mut ancestors = std::collections::HashSet::new();
+    walk_files_inner(root, &mut files, &mut ancestors, 0)?;
+    files.sort();
+    Ok(files)
+}
+
+fn walk_files_inner(
+    dir: &Path,
+    files: &mut Vec<PathBuf>,
+    ancestors: &mut std::collections::HashSet<PathBuf>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Ok(());
+    }
+    let canon = fs::canonicalize(dir).ok();
+    if let Some(ref c) = canon {
+        if !ancestors.insert(c.clone()) {
+            return Ok(());
+        }
+    }
+    let res = (|| -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_dir() {
-                if is_gateway_audit_path(&path) {
-                    continue;
+            if kind.is_symlink() {
+                match fs::metadata(&path) {
+                    Ok(meta) if meta.is_dir() => {
+                        if !is_gateway_audit_path(&path) {
+                            walk_files_inner(&path, files, ancestors, depth + 1)?;
+                        }
+                    }
+                    Ok(meta) if meta.is_file() => {
+                        if !is_gateway_audit_path(&path) {
+                            files.push(path);
+                        }
+                    }
+                    _ => {}
                 }
-                stack.push(path);
-            } else if kind.is_file() {
-                if is_gateway_audit_path(&path) {
-                    continue;
+            } else if kind.is_dir() {
+                if !is_gateway_audit_path(&path) {
+                    walk_files_inner(&path, files, ancestors, depth + 1)?;
                 }
+            } else if kind.is_file() && !is_gateway_audit_path(&path) {
                 files.push(path);
             }
         }
+        Ok(())
+    })();
+    if let Some(ref c) = canon {
+        ancestors.remove(c);
     }
-    files.sort();
-    Ok(files)
+    res
 }
 
 /// Inspect a backup archive and parse its manifest without extracting files.
@@ -369,6 +402,23 @@ pub fn inspect_backup(archive: &Path) -> Result<BackupManifest, String> {
         return Err(format!("unsupported backup schema: {}", manifest.schema));
     }
     Ok(manifest)
+}
+
+fn ensure_parent_dirs_overwrite(parent: &Path, boundary: Option<&Path>) -> Result<(), String> {
+    if let Some(bound) = boundary {
+        if let Ok(rel) = parent.strip_prefix(bound) {
+            let mut cur = bound.to_path_buf();
+            for comp in rel.components() {
+                cur.push(comp);
+                if let Ok(meta) = fs::symlink_metadata(&cur) {
+                    if !meta.is_dir() || meta.file_type().is_symlink() {
+                        crate::skills::remove_path(&cur)?;
+                    }
+                }
+            }
+        }
+    }
+    fs::create_dir_all(parent).map_err(|e| e.to_string())
 }
 
 /// Restore a bundle with custom options (conflict strategy and custom absolute targets).
@@ -403,6 +453,26 @@ pub fn restore_backup_with_options(
         None
     };
 
+    if options.conflict_strategy == ConflictStrategy::Overwrite {
+        let mut restored_skill_names = std::collections::HashSet::new();
+        for item in &manifest.entries {
+            if let Some(rest) = item.restore_target.strip_prefix("appdata/skills/") {
+                if let Some(seg) = rest.split('/').next() {
+                    if !seg.is_empty() && seg != "." && seg != ".." && !seg.contains('\\') {
+                        restored_skill_names.insert(seg.to_string());
+                    }
+                }
+            }
+        }
+        let central_dir = paths.central_skills_dir();
+        for skill_name in restored_skill_names {
+            let skill_dir = central_dir.join(&skill_name);
+            if skill_dir.exists() || skill_dir.symlink_metadata().is_ok() {
+                let _ = crate::skills::remove_path(&skill_dir);
+            }
+        }
+    }
+
     let mut report = RestoreReport::default();
     for item in manifest.entries {
         let Some(target) =
@@ -421,7 +491,8 @@ pub fn restore_backup_with_options(
             }
         };
 
-        let final_target = if target.exists() {
+        let target_exists = target.exists() || target.symlink_metadata().is_ok();
+        let final_target = if target_exists {
             match options.conflict_strategy {
                 ConflictStrategy::Skip => {
                     report
@@ -455,7 +526,24 @@ pub fn restore_backup_with_options(
         };
 
         if let Some(parent) = final_target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            if options.conflict_strategy == ConflictStrategy::Overwrite {
+                let boundary = if final_target.starts_with(&paths.app_data) {
+                    Some(paths.app_data.as_path())
+                } else if final_target.starts_with(&paths.home) {
+                    Some(paths.home.as_path())
+                } else {
+                    None
+                };
+                ensure_parent_dirs_overwrite(parent, boundary)?;
+            } else {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        if options.conflict_strategy == ConflictStrategy::Overwrite
+            && fs::symlink_metadata(&final_target)
+                .is_ok_and(|m| m.is_dir() || m.file_type().is_symlink())
+        {
+            crate::skills::remove_path(&final_target)?;
         }
         let temp = final_target.with_extension("restore.tmp");
         let mut output = File::create(&temp).map_err(|e| e.to_string())?;
@@ -1302,5 +1390,51 @@ mod tests {
             .find(|s| s.name == "skill-off")
             .expect("skill-off present");
         assert!(!skill_off.is_enabled_in(crate::tools::ToolId::Agents));
+    }
+
+    #[test]
+    fn test_restore_backup_replaces_broken_file_with_skill_directory_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = AppSettings::default();
+
+        let paths_a = Paths::new(dir.path().join("a_home"), dir.path().join("a_app"));
+        let a_apple = paths_a.central_skills_dir().join("apple-design");
+        fs::create_dir_all(a_apple.join("references/hig")).unwrap();
+        fs::write(a_apple.join("SKILL.md"), "---\nname: apple-design\n---\n# Body").unwrap();
+        fs::write(a_apple.join("references/hig/buttons.md"), "# Buttons").unwrap();
+        let mut store_a = crate::store::StoreHandle::open(&paths_a).unwrap();
+        store_a
+            .update(|db| {
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("apple-design", "apple-design"));
+            })
+            .unwrap();
+
+        let archive = dir.path().join("sync-apple.zip");
+        create_backup(&paths_a, &settings, &archive).unwrap();
+
+        // Machine B has a broken 16-byte `references` regular file blocking `references/hig/buttons.md`,
+        // plus an unrelated `extra-skill` that must remain untouched.
+        let paths_b = Paths::new(dir.path().join("b_home"), dir.path().join("b_app"));
+        let b_apple = paths_b.central_skills_dir().join("apple-design");
+        fs::create_dir_all(&b_apple).unwrap();
+        fs::write(b_apple.join("SKILL.md"), "../../SKILL.md").unwrap();
+        fs::write(b_apple.join("references"), "../../references").unwrap();
+        let b_extra = paths_b.central_skills_dir().join("extra-skill");
+        fs::create_dir_all(&b_extra).unwrap();
+        fs::write(b_extra.join("SKILL.md"), "---\nname: extra-skill\n---\n# Extra").unwrap();
+
+        restore_backup(&paths_b, &archive, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(b_apple.join("references/hig/buttons.md")).unwrap(),
+            "# Buttons"
+        );
+        assert_eq!(
+            fs::read_to_string(b_apple.join("SKILL.md")).unwrap(),
+            "---\nname: apple-design\n---\n# Body"
+        );
+        assert!(b_extra.join("SKILL.md").is_file());
     }
 }
