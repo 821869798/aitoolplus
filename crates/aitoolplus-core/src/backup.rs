@@ -690,53 +690,59 @@ fn sanitize_segment(value: &str) -> String {
         .collect()
 }
 
-/// Create an automatic backup if the configured interval is due; prune old
-/// bundles to `auto_backup_max_keep` (0 = unlimited).
-pub fn run_auto_backup_if_due(
-    paths: &Paths,
-    settings: &mut AppSettings,
-) -> Result<Option<BackupReport>, String> {
+fn auto_backup_dir_and_interval(paths: &Paths, settings: &AppSettings) -> Option<(PathBuf, u64)> {
     if !settings.auto_backup_enabled
         || (settings.backup_interval_hours == 0 && settings.auto_backup_interval_days == 0)
     {
-        return Ok(None);
+        return None;
     }
     let interval_hours = if settings.backup_interval_hours > 0 {
         settings.backup_interval_hours
     } else {
         settings.auto_backup_interval_days.max(1) * 24
     };
-
     let directory = settings
         .local_backup_path
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| paths.local_snapshots_dir());
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    Some((directory, u64::from(interval_hours) * 3600))
+}
 
-    // CC-Switch Parity: stable filesystem-based timing check
-    // Directly inspect the snapshot directory for the latest backup file's modification time.
+/// Fast read-only check for whether an automatic backup is currently due.
+pub fn is_auto_backup_due(paths: &Paths, settings: &AppSettings) -> bool {
+    let Some((directory, interval_secs)) = auto_backup_dir_and_interval(paths, settings) else {
+        return false;
+    };
     let latest_mtime = fs::read_dir(&directory).ok().and_then(|entries| {
         entries
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.path().extension().map(|ext| ext == "zip").unwrap_or(false)
-            })
+            .filter(|e| e.path().extension().map(|ext| ext == "zip").unwrap_or(false))
             .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()))
             .max()
     });
-
-    let interval_secs = u64::from(interval_hours) * 3600;
-    let due = match latest_mtime {
+    match latest_mtime {
         None => true,
         Some(mtime) => {
             mtime.elapsed().unwrap_or_default() >= std::time::Duration::from_secs(interval_secs)
         }
-    };
-    if !due {
+    }
+}
+
+/// Create an automatic backup if the configured interval is due; prune old
+/// bundles to `auto_backup_max_keep` (0 = unlimited).
+pub fn run_auto_backup_if_due(
+    paths: &Paths,
+    settings: &mut AppSettings,
+) -> Result<Option<BackupReport>, String> {
+    if !is_auto_backup_due(paths, settings) {
         return Ok(None);
     }
+    let Some((directory, _interval_secs)) = auto_backup_dir_and_interval(paths, settings) else {
+        return Ok(None);
+    };
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now();
     let output = directory.join(format!(
@@ -887,11 +893,32 @@ mod tests {
         );
         assert!(settings.last_auto_backup_time.is_some());
         // same day: not due
+        assert!(!is_auto_backup_due(&paths, &settings));
         assert!(
             run_auto_backup_if_due(&paths, &mut settings)
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_is_auto_backup_due_matches_schedule() {
+        let (directory, paths, mut settings) = setup();
+        let output = directory.path().join("auto-check");
+        settings.local_backup_path = Some(output.to_string_lossy().to_string());
+        settings.auto_backup_enabled = false;
+        settings.auto_backup_interval_days = 1;
+        assert!(!is_auto_backup_due(&paths, &settings));
+        assert!(!output.exists());
+
+        settings.auto_backup_enabled = true;
+        assert!(is_auto_backup_due(&paths, &settings));
+        assert!(
+            run_auto_backup_if_due(&paths, &mut settings)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!is_auto_backup_due(&paths, &settings));
     }
 
     #[test]

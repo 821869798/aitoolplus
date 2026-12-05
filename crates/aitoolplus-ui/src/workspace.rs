@@ -699,8 +699,13 @@ impl Workspace {
             .detach();
         }
 
-        // Pre-warm usage dashboard data in background so opening the Usage page is instant
-        ws.refresh_usage_data(cx);
+        // Only pre-warm the 9 usage dashboard SQL queries immediately when starting visibly on Usage.
+        // Otherwise defer until the user opens the Usage page to save startup & tray memory.
+        if ws.page == Page::Usage && !ws.settings.start_minimized {
+            ws.refresh_usage_data(cx);
+        } else {
+            ws.ui.usage_data_dirty = true;
+        }
 
         // Session log usage sync background worker (parity with cc-switch periodic 60s sync)
         let weak_sync = cx.entity().downgrade();
@@ -1847,6 +1852,7 @@ impl Workspace {
             return;
         }
         self.ui.usage_refresh_pending = false;
+        self.ui.usage_data_dirty = false;
         let Some(db) = self.ensure_usage_db() else {
             return;
         };
@@ -2044,7 +2050,9 @@ impl Workspace {
             return;
         }
         self.ui.usage_syncing = true;
-        cx.notify();
+        if notify_toast || (crate::window_on_screen() && self.page == Page::Usage) {
+            cx.notify();
+        }
 
         let paths = self.paths.clone();
         let db_opt = self.ensure_usage_db();
@@ -2066,26 +2074,38 @@ impl Workspace {
 
             let _ = weak.update(cx, |ws: &mut Workspace, cx| {
                 ws.ui.usage_syncing = false;
+                let window_visible = crate::window_on_screen();
+                let show_usage_ui = notify_toast || (window_visible && ws.page == Page::Usage);
+                let mut should_notify = show_usage_ui;
                 match res {
                     Ok(rep) => {
-                        if notify_toast || rep.imported > 0 || ws.ui.usage_summary.is_none() {
+                        if notify_toast
+                            || (rep.imported > 0 && show_usage_ui)
+                            || (show_usage_ui && ws.ui.usage_summary.is_none())
+                        {
                             ws.refresh_usage_data(cx);
+                        } else if rep.imported > 0 {
+                            ws.ui.usage_data_dirty = true;
                         }
-                        if notify_toast || rep.imported > 0 {
+                        if notify_toast || (rep.imported > 0 && window_visible) {
                             let msg = format!(
                                 "会话用量同步完成：扫描 {} 个文件，新增入库 {} 条记录",
                                 rep.files_scanned, rep.imported
                             );
                             ws.ui.toast(msg, false);
+                            should_notify = true;
                         }
                     }
                     Err(e) => {
                         if notify_toast {
                             ws.ui.toast(format!("同步失败: {e}"), true);
+                            should_notify = true;
                         }
                     }
                 }
-                cx.notify();
+                if should_notify {
+                    cx.notify();
+                }
             });
         })
         .detach();

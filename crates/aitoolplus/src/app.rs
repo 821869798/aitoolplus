@@ -95,6 +95,38 @@ pub fn trim_working_set() {
 #[cfg(not(windows))]
 pub fn trim_working_set() {}
 
+struct AntigravityStoreCache {
+    mtime: Option<std::time::SystemTime>,
+    store: aitoolplus_core::antigravity::AntigravityStore,
+}
+
+fn antigravity_store_mtime(app_data: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(app_data.join("antigravity_accounts.json"))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// Load `antigravity_accounts.json` only when its mtime changed (or cache is empty).
+/// Returns `(&AntigravityStore, reloaded)`.
+fn load_antigravity_store_cached<'a>(
+    app_data: &std::path::Path,
+    cache: &'a mut Option<AntigravityStoreCache>,
+) -> (&'a aitoolplus_core::antigravity::AntigravityStore, bool) {
+    let disk_mtime = antigravity_store_mtime(app_data);
+    let cache_hit = cache
+        .as_ref()
+        .is_some_and(|c| c.mtime.is_some() && c.mtime == disk_mtime);
+    if !cache_hit {
+        let store = aitoolplus_core::antigravity::load_store(app_data);
+        *cache = Some(AntigravityStoreCache {
+            mtime: disk_mtime,
+            store,
+        });
+        return (&cache.as_ref().expect("cache populated").store, true);
+    }
+    (&cache.as_ref().expect("cache hit").store, false)
+}
+
 pub fn hide_window_to_tray(window: &gpui::Window) {
     aitoolplus_ui::set_window_on_screen(false);
     #[cfg(windows)]
@@ -487,14 +519,19 @@ pub fn open_main_window(
             }
         });
         window.focus(&workspace.read(cx).focus_handle(cx), cx);
-        // Antigravity-Manager Parity (`Accounts.tsx:271-275`): re-sync active clients on window focus.
+        // Antigravity-Manager Parity (`Accounts.tsx:271-275`): re-sync active clients on window focus,
+        // and catch up any deferred Usage dashboard refresh when activating on the Usage page.
         workspace.update(cx, |_ws, cx| {
             cx.observe_window_activation(window, |ws, window, cx| {
-                if window.is_window_active()
-                    && ws.page == aitoolplus_ui::pages::Page::Antigravity
-                    && ws.settings.antigravity_auto_sync
-                {
-                    ws.trigger_antigravity_active_sync(cx);
+                if window.is_window_active() {
+                    if ws.page == aitoolplus_ui::pages::Page::Antigravity
+                        && ws.settings.antigravity_auto_sync
+                    {
+                        ws.trigger_antigravity_active_sync(cx);
+                    }
+                    if ws.page == aitoolplus_ui::pages::Page::Usage && ws.ui.usage_data_dirty {
+                        ws.refresh_usage_data(cx);
+                    }
                 }
             })
             .detach();
@@ -504,6 +541,7 @@ pub fn open_main_window(
         // session overwrote `gemini:antigravity` in the background (zero network requests).
         let cli_lock_workspace = workspace.downgrade();
         cx.spawn(async move |cx| {
+            let mut store_cache: Option<AntigravityStoreCache> = None;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(10))
@@ -527,32 +565,47 @@ pub fn open_main_window(
                 let Some(locked_id) = locked_id else {
                     continue;
                 };
-                let restored_store = cx
+                let (restored_store, next_cache) = cx
                     .background_spawn(async move {
-                        let mut store = aitoolplus_core::antigravity::load_store(&app_data);
-                        let restored = aitoolplus_core::antigravity::enforce_locked_cli_keyring(
-                            &home_dir,
-                            &store,
-                            &locked_id,
-                        )
-                        .unwrap_or(false);
-                        if restored {
-                            aitoolplus_core::antigravity::sync_store_active_flags(
+                        let restored = {
+                            let (store, _reloaded) =
+                                load_antigravity_store_cached(&app_data, &mut store_cache);
+                            aitoolplus_core::antigravity::enforce_locked_cli_keyring(
                                 &home_dir,
-                                &mut store,
-                            );
-                            let _ = aitoolplus_core::antigravity::save_store(&app_data, &store);
-                            Some(store)
+                                store,
+                                &locked_id,
+                            )
+                            .unwrap_or(false)
+                        };
+                        let updated = if restored {
+                            if let Some(ref mut cached) = store_cache {
+                                aitoolplus_core::antigravity::sync_store_active_flags(
+                                    &home_dir,
+                                    &mut cached.store,
+                                );
+                                let _ = aitoolplus_core::antigravity::save_store(
+                                    &app_data,
+                                    &cached.store,
+                                );
+                                cached.mtime = antigravity_store_mtime(&app_data);
+                                Some(cached.store.clone())
+                            } else {
+                                None
+                            }
                         } else {
                             None
-                        }
+                        };
+                        (updated, store_cache)
                     })
                     .await;
+                store_cache = next_cache;
                 if let Some(store) = restored_store {
                     let _ = cx.update(|cx| {
                         let _ = cli_lock_workspace.update(cx, |ws, cx| {
                             ws.ui.antigravity_store = Some(store);
-                            cx.notify();
+                            if aitoolplus_ui::window_on_screen() {
+                                cx.notify();
+                            }
                         });
                     });
                 }
@@ -563,6 +616,7 @@ pub fn open_main_window(
         // CC-Switch & Antigravity-Manager Parity: Background maintenance timer running while the app is alive
         let periodic_workspace = workspace.downgrade();
         cx.spawn(async move |cx| {
+            let mut periodic_store_cache: Option<AntigravityStoreCache> = None;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
@@ -602,42 +656,62 @@ pub fn open_main_window(
                     break;
                 };
 
-                // Skip while a manual backup or restore is already running.
-                if backup_idle {
-                    let _ = cx.update(|cx| {
-                        let _ = periodic_workspace.update(cx, |ws, cx| {
-                            ws.ui.backup_busy = true;
-                            cx.notify();
-                        });
-                    });
-                    let (backup_result, settings) = cx
+                // Skip UI state updates and redraws unless an automatic backup is actually due.
+                if backup_idle
+                    && settings.auto_backup_enabled
+                    && (settings.backup_interval_hours > 0
+                        || settings.auto_backup_interval_days > 0)
+                {
+                    let paths_for_due = paths.clone();
+                    let settings_for_due = settings.clone();
+                    let due = cx
                         .background_spawn(async move {
-                            let result = aitoolplus_core::backup::run_auto_backup_if_due(
-                                &paths,
-                                &mut settings,
-                            );
-                            (result, settings)
+                            aitoolplus_core::backup::is_auto_backup_due(
+                                &paths_for_due,
+                                &settings_for_due,
+                            )
                         })
                         .await;
-                    let _ = cx.update(|cx| {
-                        periodic_workspace.update(cx, |ws, cx| {
-                            ws.ui.backup_busy = false;
-                            if let Ok(Some(report)) = &backup_result {
-                                tracing::info!(
-                                    path = %report.output.display(),
-                                    files = report.file_count,
-                                    "periodic auto backup completed"
+                    if due {
+                        let _ = cx.update(|cx| {
+                            let _ = periodic_workspace.update(cx, |ws, cx| {
+                                ws.ui.backup_busy = true;
+                                if aitoolplus_ui::window_on_screen() {
+                                    cx.notify();
+                                }
+                            });
+                        });
+                        let (backup_result, settings) = cx
+                            .background_spawn(async move {
+                                let result = aitoolplus_core::backup::run_auto_backup_if_due(
+                                    &paths,
+                                    &mut settings,
                                 );
-                                ws.settings.last_auto_backup_time =
-                                    settings.last_auto_backup_time.clone();
-                                (ws.callbacks.save_settings)(&ws.settings);
-                            }
-                            if let Err(err) = &backup_result {
-                                tracing::warn!("periodic auto backup failed: {err}");
-                            }
-                            cx.notify();
-                        })
-                    });
+                                (result, settings)
+                            })
+                            .await;
+                        let _ = cx.update(|cx| {
+                            periodic_workspace.update(cx, |ws, cx| {
+                                ws.ui.backup_busy = false;
+                                if let Ok(Some(report)) = &backup_result {
+                                    tracing::info!(
+                                        path = %report.output.display(),
+                                        files = report.file_count,
+                                        "periodic auto backup completed"
+                                    );
+                                    ws.settings.last_auto_backup_time =
+                                        settings.last_auto_backup_time.clone();
+                                    (ws.callbacks.save_settings)(&ws.settings);
+                                }
+                                if let Err(err) = &backup_result {
+                                    tracing::warn!("periodic auto backup failed: {err}");
+                                }
+                                if aitoolplus_ui::window_on_screen() {
+                                    cx.notify();
+                                }
+                            })
+                        });
+                    }
                 }
 
                 let is_due = ag_auto_refresh
@@ -648,59 +722,88 @@ pub fn open_main_window(
 
                 if ag_auto_sync || ag_lock_cli || is_due {
                     let weak_ws = periodic_workspace.clone();
-                    let updated = cx.background_spawn(async move {
-                        let mut store = aitoolplus_core::antigravity::load_store(&app_data);
-                        let mut changed = false;
+                    let (updated, next_cache) = cx
+                        .background_spawn(async move {
+                            let _ = load_antigravity_store_cached(
+                                &app_data,
+                                &mut periodic_store_cache,
+                            );
+                            let Some(ref mut cached) = periodic_store_cache else {
+                                return (None, periodic_store_cache);
+                            };
+                            let mut changed = false;
 
-                        if ag_lock_cli {
-                            if let Some(ref lid) = ag_locked_cli_id {
-                                if aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+                            if ag_lock_cli {
+                                if let Some(ref lid) = ag_locked_cli_id {
+                                    if aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+                                        &home_dir,
+                                        &cached.store,
+                                        lid,
+                                    )
+                                    .unwrap_or(false)
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            }
+
+                            // Auto-sync active account from system
+                            if ag_auto_sync
+                                && aitoolplus_core::antigravity::auto_sync_active_account(
                                     &home_dir,
-                                    &store,
-                                    lid,
+                                    &mut cached.store,
                                 )
-                                .unwrap_or(false)
-                                {
+                            {
+                                changed = true;
+                            }
+
+                            // Auto-refresh quotas if due
+                            if is_due && !cached.store.accounts.is_empty() {
+                                let count = aitoolplus_core::antigravity::refresh_all_quotas(
+                                    &mut cached.store,
+                                );
+                                if count > 0 {
                                     changed = true;
                                 }
                             }
-                        }
 
-                        // Auto-sync active account from system
-                        if ag_auto_sync && aitoolplus_core::antigravity::auto_sync_active_account(&home_dir, &mut store) {
-                            changed = true;
-                        }
-
-                        // Auto-refresh quotas if due
-                        if is_due && !store.accounts.is_empty() {
-                            let count = aitoolplus_core::antigravity::refresh_all_quotas(&mut store);
-                            if count > 0 {
-                                changed = true;
-                            }
-                        }
-
-                        if changed {
-                            let _ = aitoolplus_core::antigravity::save_store(&app_data, &store);
-                            Some((store, is_due))
-                        } else if is_due {
-                            Some((store, true))
-                        } else {
-                            None
-                        }
-                    }).await;
+                            let res = if changed {
+                                let _ = aitoolplus_core::antigravity::save_store(
+                                    &app_data,
+                                    &cached.store,
+                                );
+                                cached.mtime = antigravity_store_mtime(&app_data);
+                                Some((cached.store.clone(), is_due))
+                            } else if is_due {
+                                Some((cached.store.clone(), true))
+                            } else {
+                                None
+                            };
+                            (res, periodic_store_cache)
+                        })
+                        .await;
+                    periodic_store_cache = next_cache;
 
                     if let Some((store, refreshed)) = updated {
                         let _ = cx.update(|cx| {
                             weak_ws.update(cx, |ws, cx| {
                                 ws.ui.antigravity_store = Some(store);
                                 if refreshed {
-                                    ws.settings.last_antigravity_refresh_time = Some(chrono::Utc::now().to_rfc3339());
+                                    ws.settings.last_antigravity_refresh_time =
+                                        Some(chrono::Utc::now().to_rfc3339());
                                     (ws.callbacks.save_settings)(&ws.settings);
                                 }
-                                cx.notify();
+                                if aitoolplus_ui::window_on_screen() {
+                                    cx.notify();
+                                }
                             })
                         });
                     }
+                }
+
+                // Keep tray working set trimmed after 60s background scans & refreshes.
+                if !aitoolplus_ui::window_on_screen() {
+                    trim_working_set();
                 }
             }
         })
@@ -735,5 +838,53 @@ mod tests {
     #[test]
     fn test_trim_working_set() {
         trim_working_set();
+    }
+
+    #[test]
+    fn test_antigravity_store_mtime_cache_skips_redundant_reads() {
+        let dir = std::env::temp_dir().join(format!(
+            "aitoolplus-app-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("antigravity_accounts.json");
+        let mut store = aitoolplus_core::antigravity::AntigravityStore::default();
+        store
+            .accounts
+            .push(aitoolplus_core::antigravity::AntigravityAccount::new(
+                "acc-1".into(),
+                "first@example.com".into(),
+                "ya29.test".into(),
+                "1//first".into(),
+                9999999999,
+            ));
+        aitoolplus_core::antigravity::save_store(&dir, &store).unwrap();
+
+        let mut cache = None;
+        let (loaded1, reloaded1) = load_antigravity_store_cached(&dir, &mut cache);
+        assert!(reloaded1);
+        assert_eq!(loaded1.accounts.len(), 1);
+        assert_eq!(loaded1.accounts[0].id, "acc-1");
+
+        let (loaded2, reloaded2) = load_antigravity_store_cached(&dir, &mut cache);
+        assert!(!reloaded2);
+        assert_eq!(loaded2.accounts[0].id, "acc-1");
+
+        // Update file and advance mtime to verify invalidation triggers reload.
+        store.accounts[0].id = "acc-2".into();
+        aitoolplus_core::antigravity::save_store(&dir, &store).unwrap();
+        let bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+
+        let (loaded3, reloaded3) = load_antigravity_store_cached(&dir, &mut cache);
+        assert!(reloaded3);
+        assert_eq!(loaded3.accounts[0].id, "acc-2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

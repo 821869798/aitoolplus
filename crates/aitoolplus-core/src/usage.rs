@@ -244,6 +244,7 @@ impl UsageDb {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "cache_size", -2000);
         Ok(conn)
     }
 
@@ -379,6 +380,11 @@ impl UsageDb {
             [],
         )
         .map_err(|e| format!("创建索引失败: {e}"))?;
+
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_proxy_source ON proxy_request_logs(COALESCE(data_source, 'proxy')) WHERE COALESCE(data_source, 'proxy') = 'proxy'",
+            [],
+        );
 
         Ok(())
     }
@@ -2388,6 +2394,72 @@ mod tests {
             (total_cost - 27.0).abs() < 1e-4,
             "Expected historical $0 logs for future models to backfill to $27.0, got {total_cost}"
         );
+    }
+
+    #[test]
+    fn test_usage_db_cache_size_and_proxy_exists_partial_index() {
+        let tmp = tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"), tmp.path().join("appdata"));
+        let db = UsageDb::open(&paths).expect("open usage db");
+        let conn = db.connect().unwrap();
+
+        let cache_size: i64 = conn
+            .pragma_query_value(None, "cache_size", |r| r.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -2000);
+
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms,
+                status_code, created_at, data_source
+            ) VALUES ('req-sess', '_session', 'claude', 'claude-sonnet-4-6', 100, 50, 0, 0, '0', 10, 200, ?1, 'session_log')",
+            params![now],
+        )
+        .unwrap();
+
+        let mut stmt = conn
+            .prepare("EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE COALESCE(data_source, 'proxy') = 'proxy')")
+            .unwrap();
+        let details: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains("idx_request_logs_proxy_source")),
+            "expected query plan to use partial index idx_request_logs_proxy_source, got {details:?}"
+        );
+
+        let has_proxy: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE COALESCE(data_source, 'proxy') = 'proxy')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has_proxy);
+
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms,
+                status_code, created_at, data_source
+            ) VALUES ('req-proxy', 'p1', 'claude', 'claude-sonnet-4-6', 100, 50, 0, 0, '0', 10, 200, ?1, 'proxy')",
+            params![now],
+        )
+        .unwrap();
+        let has_proxy_after: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE COALESCE(data_source, 'proxy') = 'proxy')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(has_proxy_after);
     }
 }
 

@@ -27,6 +27,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// so a focused field does not redraw a window nobody can see.
 static WINDOW_ON_SCREEN: AtomicBool = AtomicBool::new(true);
 
+pub fn window_on_screen() -> bool {
+    WINDOW_ON_SCREEN.load(Ordering::Relaxed)
+}
+
 pub fn set_window_on_screen(visible: bool) {
     WINDOW_ON_SCREEN.store(visible, Ordering::Relaxed);
 }
@@ -52,5 +56,20 @@ pub(crate) const fn rgba_const(hex: u32) -> gpui::Rgba {
         g: g as f32 / 255.0,
         b: b as f32 / 255.0,
         a: a as f32 / 255.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_window_on_screen_toggle() {
+        let prev = window_on_screen();
+        set_window_on_screen(false);
+        assert!(!window_on_screen());
+        set_window_on_screen(true);
+        assert!(window_on_screen());
+        set_window_on_screen(prev);
     }
 }

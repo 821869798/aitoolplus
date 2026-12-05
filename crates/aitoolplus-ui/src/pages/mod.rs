@@ -372,6 +372,8 @@ pub struct WorkspaceState {
     pub usage_refresh_pending: bool,
     /// Bumped on every refresh so a slow query cannot overwrite a newer one.
     pub usage_refresh_gen: u64,
+    /// True when new session usage arrived while Usage page was hidden/inactive.
+    pub usage_data_dirty: bool,
     pub usage_auto_sync: bool,
     pub usage_has_auto_scanned: bool,
     pub usage_summary: Option<aitoolplus_core::usage::UsageSummary>,
@@ -1230,6 +1232,7 @@ impl WorkspaceState {
             usage_load_failed: false,
             usage_refresh_pending: false,
             usage_refresh_gen: 0,
+            usage_data_dirty: false,
             usage_auto_sync: true,
             usage_has_auto_scanned: false,
             usage_summary: None,
