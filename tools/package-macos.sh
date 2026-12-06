@@ -81,7 +81,7 @@ hdiutil create \
   -volname "AI ToolPlus" \
   -srcfolder "$DMG_STAGE" \
   -ov \
-  -format UDZO \
+  -format ULMO \
   "$DMG_PATH"
 
 shasum -a 256 "$DMG_PATH" | awk '{print tolower($1)}' > "$DMG_PATH.sha256"

@@ -1004,6 +1004,17 @@ fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn linux_relaunch_snippet(exe_var: &str) -> String {
+    format!(
+        "if command -v setsid >/dev/null 2>&1; then\n\
+           setsid -f \"{exe_var}\" </dev/null >/dev/null 2>&1 || nohup \"{exe_var}\" </dev/null >/dev/null 2>&1 &\n\
+         else\n\
+           nohup \"{exe_var}\" </dev/null >/dev/null 2>&1 &\n\
+         fi\n\
+         sleep 0.5\n"
+    )
+}
+
 /// Generate a POSIX shell script that mounts a `.dmg`, replaces the `.app` bundle
 /// cleanly (with backup/rollback and `osascript` privilege escalation if needed),
 /// removes quarantine attributes, detaches the `.dmg`, and relaunches the app.
@@ -1026,11 +1037,16 @@ pub fn build_macos_dmg_update_script(
          DMG={dmg_q}\n\
          APP={app_q}\n\
          APP_DIR={app_dir_q}\n\
+         LOG=\"$(dirname \"$DMG\")/run_update.log\"\n\
+         : > \"$LOG\" 2>/dev/null || true\n\
+         exec >>\"$LOG\" 2>&1\n\
+         echo \"[updater] macOS update started pid=$PID app=$APP dmg=$DMG\"\n\
          i=0\n\
          while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
            sleep 0.2\n\
            i=$((i + 1))\n\
          done\n\
+         sleep 0.5\n\
          MNT=$(mktemp -d /tmp/aitoolplus-mnt.XXXXXX)\n\
          cleanup() {{\n\
            hdiutil detach \"$MNT\" -force >/dev/null 2>&1 || true\n\
@@ -1039,11 +1055,13 @@ pub fn build_macos_dmg_update_script(
          }}\n\
          trap cleanup EXIT\n\
          if ! hdiutil attach \"$DMG\" -nobrowse -readonly -mountpoint \"$MNT\" -quiet; then\n\
+           echo \"[updater] hdiutil attach failed\"\n\
            open \"$DMG\" >/dev/null 2>&1 || true\n\
            exit 1\n\
          fi\n\
          SRC_APP=$(find \"$MNT\" -maxdepth 2 -name '*.app' -type d | head -n 1)\n\
          if [ -z \"$SRC_APP\" ] || [ ! -d \"$SRC_APP\" ]; then\n\
+           echo \"[updater] .app bundle not found in mounted DMG\"\n\
            open \"$DMG\" >/dev/null 2>&1 || true\n\
            exit 1\n\
          fi\n\
@@ -1057,6 +1075,7 @@ pub fn build_macos_dmg_update_script(
              xattr -cr \"$APP\" >/dev/null 2>&1 || true\n\
              rm -rf \"$BACKUP\" >/dev/null 2>&1 || true\n\
            else\n\
+             echo \"[updater] ditto replacement failed, rolling back\"\n\
              rm -rf \"$APP\" >/dev/null 2>&1 || true\n\
              if [ -e \"$BACKUP\" ]; then\n\
                mv \"$BACKUP\" \"$APP\" >/dev/null 2>&1 || true\n\
@@ -1069,6 +1088,7 @@ pub fn build_macos_dmg_update_script(
            APP_NAME=$(basename \"$APP\")\n\
            STAGED_APP=\"$STAGE/$APP_NAME\"\n\
            if ! ditto \"$SRC_APP\" \"$STAGED_APP\"; then\n\
+             echo \"[updater] staging ditto failed\"\n\
              rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
              open \"$DMG\" >/dev/null 2>&1 || true\n\
              exit 1\n\
@@ -1099,6 +1119,7 @@ ADMIN_EOF\n\
            APP_ESCAPED=$(printf '%s' \"$APP\" | sed \"s/'/'\\\\\\\\''/g\")\n\
            STAGED_ESCAPED=$(printf '%s' \"$STAGED_APP\" | sed \"s/'/'\\\\\\\\''/g\")\n\
            if ! osascript -e \"do shell script \\\"/bin/sh '$ADMIN_SH' '$APP_ESCAPED' '$STAGED_ESCAPED'\\\" with administrator privileges\"; then\n\
+             echo \"[updater] privileged apply failed or cancelled\"\n\
              rm -f \"$ADMIN_SH\" >/dev/null 2>&1 || true\n\
              rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
              open \"$DMG\" >/dev/null 2>&1 || true\n\
@@ -1108,7 +1129,15 @@ ADMIN_EOF\n\
            rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
          fi\n\
          hdiutil detach \"$MNT\" -quiet >/dev/null 2>&1 || hdiutil detach \"$MNT\" -force >/dev/null 2>&1 || true\n\
-         open -n \"$APP\" >/dev/null 2>&1 || open \"$APP\" >/dev/null 2>&1 || true\n",
+         touch \"$APP\" >/dev/null 2>&1 || true\n\
+         sleep 1\n\
+         echo \"[updater] relaunching $APP\"\n\
+         if ! open -a \"$APP\"; then\n\
+           if ! open -n \"$APP\"; then\n\
+             nohup \"$APP/Contents/MacOS/aitoolplus\" </dev/null >/dev/null 2>&1 &\n\
+           fi\n\
+         fi\n\
+         sleep 1\n",
         pid = current_pid,
         dmg_q = dmg_q,
         app_q = app_q,
@@ -1138,6 +1167,7 @@ pub fn build_linux_update_script(
     let dst_exe_q = shell_single_quote(&current_exe.to_string_lossy());
 
     if filename.ends_with(".tar.gz") || filename.ends_with(".tgz") {
+        let relaunch = linux_relaunch_snippet("$DST_EXE");
         Ok(format!(
             "#!/bin/sh\n\
              set -u\n\
@@ -1145,11 +1175,16 @@ pub fn build_linux_update_script(
              SRC={src_q}\n\
              DST_DIR={dst_dir_q}\n\
              DST_EXE={dst_exe_q}\n\
+             LOG=\"$(dirname \"$SRC\")/run_update.log\"\n\
+             : > \"$LOG\" 2>/dev/null || true\n\
+             exec >>\"$LOG\" 2>&1\n\
+             echo \"[updater] linux tar.gz update started pid=$PID dst=$DST_EXE src=$SRC\"\n\
              i=0\n\
              while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
                sleep 0.2\n\
                i=$((i + 1))\n\
              done\n\
+             sleep 0.3\n\
              TMP=$(mktemp -d /tmp/aitoolplus-tar.XXXXXX)\n\
              cleanup() {{\n\
                rm -rf \"$TMP\" >/dev/null 2>&1 || true\n\
@@ -1157,11 +1192,13 @@ pub fn build_linux_update_script(
              }}\n\
              trap cleanup EXIT\n\
              if ! tar -xzf \"$SRC\" -C \"$TMP\"; then\n\
+               echo \"[updater] tar extraction failed\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
              NEW_BIN=$(find \"$TMP\" -maxdepth 3 -type f -name 'aitoolplus' | head -n 1)\n\
              if [ -z \"$NEW_BIN\" ] || [ ! -f \"$NEW_BIN\" ]; then\n\
+               echo \"[updater] extracted aitoolplus binary not found\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
@@ -1171,31 +1208,41 @@ pub fn build_linux_update_script(
                cp -f \"$NEW_BIN\" \"$STAGED\" && chmod 755 \"$STAGED\" && mv -f \"$STAGED\" \"$DST_EXE\"\n\
              elif command -v pkexec >/dev/null 2>&1; then\n\
                if ! pkexec install -m 755 \"$NEW_BIN\" \"$DST_EXE\"; then\n\
+                 echo \"[updater] pkexec install failed\"\n\
                  xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                  exit 1\n\
                fi\n\
              else\n\
+               echo \"[updater] target not writable and pkexec unavailable\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
-             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n",
+             echo \"[updater] relaunching $DST_EXE\"\n\
+             {relaunch}",
             pid = current_pid,
             src_q = src_q,
             dst_dir_q = dst_dir_q,
             dst_exe_q = dst_exe_q,
+            relaunch = relaunch,
         ))
     } else if filename.ends_with(".deb") {
+        let relaunch = linux_relaunch_snippet("$LAUNCH_EXE");
         Ok(format!(
             "#!/bin/sh\n\
              set -u\n\
              PID={pid}\n\
              SRC={src_q}\n\
              DST_EXE={dst_exe_q}\n\
+             LOG=\"$(dirname \"$SRC\")/run_update.log\"\n\
+             : > \"$LOG\" 2>/dev/null || true\n\
+             exec >>\"$LOG\" 2>&1\n\
+             echo \"[updater] linux deb update started pid=$PID dst=$DST_EXE src=$SRC\"\n\
              i=0\n\
              while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
                sleep 0.2\n\
                i=$((i + 1))\n\
              done\n\
+             sleep 0.3\n\
              TMP_PKG=\"/tmp/aitoolplus-update-$$.deb\"\n\
              cleanup() {{\n\
                rm -f \"$TMP_PKG\" >/dev/null 2>&1 || true\n\
@@ -1205,15 +1252,20 @@ pub fn build_linux_update_script(
              cp -f \"$SRC\" \"$TMP_PKG\"\n\
              chmod 644 \"$TMP_PKG\"\n\
              if ! command -v pkexec >/dev/null 2>&1; then\n\
+               echo \"[updater] pkexec unavailable\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
              if command -v apt-get >/dev/null 2>&1; then\n\
-               if ! pkexec apt-get install -y --reinstall \"$TMP_PKG\"; then\n\
-                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
-                 exit 1\n\
+               if ! pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall \"$TMP_PKG\"; then\n\
+                 if ! pkexec dpkg -i \"$TMP_PKG\"; then\n\
+                   echo \"[updater] deb installation failed\"\n\
+                   xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                   exit 1\n\
+                 fi\n\
                fi\n\
              elif ! pkexec dpkg -i \"$TMP_PKG\"; then\n\
+               echo \"[updater] dpkg installation failed\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
@@ -1221,23 +1273,31 @@ pub fn build_linux_update_script(
              if [ -x /usr/bin/aitoolplus ]; then\n\
                LAUNCH_EXE=\"/usr/bin/aitoolplus\"\n\
              fi\n\
-             nohup \"$LAUNCH_EXE\" >/dev/null 2>&1 &\n",
+             echo \"[updater] relaunching $LAUNCH_EXE\"\n\
+             {relaunch}",
             pid = current_pid,
             src_q = src_q,
             dst_exe_q = dst_exe_q,
+            relaunch = relaunch,
         ))
     } else if filename.ends_with(".rpm") {
+        let relaunch = linux_relaunch_snippet("$LAUNCH_EXE");
         Ok(format!(
             "#!/bin/sh\n\
              set -u\n\
              PID={pid}\n\
              SRC={src_q}\n\
              DST_EXE={dst_exe_q}\n\
+             LOG=\"$(dirname \"$SRC\")/run_update.log\"\n\
+             : > \"$LOG\" 2>/dev/null || true\n\
+             exec >>\"$LOG\" 2>&1\n\
+             echo \"[updater] linux rpm update started pid=$PID dst=$DST_EXE src=$SRC\"\n\
              i=0\n\
              while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
                sleep 0.2\n\
                i=$((i + 1))\n\
              done\n\
+             sleep 0.3\n\
              TMP_PKG=\"/tmp/aitoolplus-update-$$.rpm\"\n\
              cleanup() {{\n\
                rm -f \"$TMP_PKG\" >/dev/null 2>&1 || true\n\
@@ -1247,38 +1307,38 @@ pub fn build_linux_update_script(
              cp -f \"$SRC\" \"$TMP_PKG\"\n\
              chmod 644 \"$TMP_PKG\"\n\
              if ! command -v pkexec >/dev/null 2>&1; then\n\
+               echo \"[updater] pkexec unavailable\"\n\
                xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                exit 1\n\
              fi\n\
+             INSTALLED=0\n\
              if command -v dnf >/dev/null 2>&1; then\n\
-               if ! pkexec dnf install -y --nogpgcheck \"$TMP_PKG\"; then\n\
-                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
-                 exit 1\n\
-               fi\n\
+               pkexec dnf install -y --setopt=localpkg_gpgcheck=0 \"$TMP_PKG\" && INSTALLED=1\n\
              elif command -v zypper >/dev/null 2>&1; then\n\
-               if ! pkexec zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm \"$TMP_PKG\"; then\n\
-                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
-                 exit 1\n\
-               fi\n\
+               pkexec zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm \"$TMP_PKG\" && INSTALLED=1\n\
              elif command -v yum >/dev/null 2>&1; then\n\
-               if ! pkexec yum install -y --nogpgcheck \"$TMP_PKG\"; then\n\
+               pkexec yum install -y --setopt=localpkg_gpgcheck=0 \"$TMP_PKG\" && INSTALLED=1\n\
+             fi\n\
+             if [ \"$INSTALLED\" -ne 1 ]; then\n\
+               if ! pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\"; then\n\
+                 echo \"[updater] rpm installation failed\"\n\
                  xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
                  exit 1\n\
                fi\n\
-             elif ! pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\"; then\n\
-               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
-               exit 1\n\
              fi\n\
              LAUNCH_EXE=\"$DST_EXE\"\n\
              if [ -x /usr/bin/aitoolplus ]; then\n\
                LAUNCH_EXE=\"/usr/bin/aitoolplus\"\n\
              fi\n\
-             nohup \"$LAUNCH_EXE\" >/dev/null 2>&1 &\n",
+             echo \"[updater] relaunching $LAUNCH_EXE\"\n\
+             {relaunch}",
             pid = current_pid,
             src_q = src_q,
             dst_exe_q = dst_exe_q,
+            relaunch = relaunch,
         ))
     } else if filename.ends_with(".zip") {
+        let relaunch = linux_relaunch_snippet("$DST_EXE");
         Ok(format!(
             "#!/bin/sh\n\
              set -u\n\
@@ -1286,39 +1346,52 @@ pub fn build_linux_update_script(
              SRC={src_q}\n\
              DST_DIR={dst_dir_q}\n\
              DST_EXE={dst_exe_q}\n\
+             LOG=\"$(dirname \"$SRC\")/run_update.log\"\n\
+             : > \"$LOG\" 2>/dev/null || true\n\
+             exec >>\"$LOG\" 2>&1\n\
+             echo \"[updater] linux zip update started pid=$PID dst=$DST_EXE src=$SRC\"\n\
              i=0\n\
              while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
                sleep 0.2\n\
                i=$((i + 1))\n\
              done\n\
+             sleep 0.3\n\
              unzip -o \"$SRC\" -d \"$DST_DIR\"\n\
              chmod +x \"$DST_EXE\"\n\
-             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n\
+             {relaunch}\
              rm -f \"$0\" >/dev/null 2>&1 || true\n",
             pid = current_pid,
             src_q = src_q,
             dst_dir_q = dst_dir_q,
             dst_exe_q = dst_exe_q,
+            relaunch = relaunch,
         ))
     } else if filename.ends_with(".appimage") || !filename.contains('.') {
+        let relaunch = linux_relaunch_snippet("$DST_EXE");
         Ok(format!(
             "#!/bin/sh\n\
              set -u\n\
              PID={pid}\n\
              SRC={src_q}\n\
              DST_EXE={dst_exe_q}\n\
+             LOG=\"$(dirname \"$SRC\")/run_update.log\"\n\
+             : > \"$LOG\" 2>/dev/null || true\n\
+             exec >>\"$LOG\" 2>&1\n\
+             echo \"[updater] linux binary update started pid=$PID dst=$DST_EXE src=$SRC\"\n\
              i=0\n\
              while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
                sleep 0.2\n\
                i=$((i + 1))\n\
              done\n\
+             sleep 0.3\n\
              STAGED=\"${{DST_EXE}}.new.$$\"\n\
              cp -f \"$SRC\" \"$STAGED\" && chmod +x \"$STAGED\" && mv -f \"$STAGED\" \"$DST_EXE\"\n\
-             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n\
+             {relaunch}\
              rm -f \"$0\" >/dev/null 2>&1 || true\n",
             pid = current_pid,
             src_q = src_q,
             dst_exe_q = dst_exe_q,
+            relaunch = relaunch,
         ))
     } else {
         Err("unsupported update asset format for script replacement".into())
@@ -1435,10 +1508,19 @@ pub fn install_update_and_restart(downloaded_asset: &Path) -> Result<(), String>
             let _ = std::fs::set_permissions(&temp_script, std::fs::Permissions::from_mode(0o755));
         }
 
-        std::process::Command::new("/bin/sh")
-            .arg(&temp_script)
-            .spawn()
-            .map_err(|e| format!("failed to spawn updater script: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            std::process::Command::new("/bin/sh")
+                .arg(&temp_script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map_err(|e| format!("failed to spawn updater script: {e}"))?;
+        }
 
         std::process::exit(0);
     }
@@ -1460,10 +1542,19 @@ pub fn install_update_and_restart(downloaded_asset: &Path) -> Result<(), String>
             let _ = std::fs::set_permissions(&temp_script, std::fs::Permissions::from_mode(0o755));
         }
 
-        std::process::Command::new("/bin/sh")
-            .arg(&temp_script)
-            .spawn()
-            .map_err(|e| format!("failed to spawn updater script: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            std::process::Command::new("/bin/sh")
+                .arg(&temp_script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map_err(|e| format!("failed to spawn updater script: {e}"))?;
+        }
 
         std::process::exit(0);
     }
@@ -2413,13 +2504,17 @@ mod tests {
         assert!(script.contains("PID=4242"));
         assert!(script.contains("'/Users/u/.aitoolplus/updates/aitoolplus-macos-arm64.dmg'"));
         assert!(script.contains("'/Applications/AI ToolPlus.app'"));
+        assert!(script.contains("run_update.log"));
         assert!(script.contains("hdiutil attach \"$DMG\" -nobrowse"));
         assert!(script.contains("ditto \"$SRC_APP\" \"$APP\""));
         assert!(script.contains("xattr -cr \"$APP\""));
         assert!(script.contains("mv \"$BACKUP\" \"$APP\""));
         assert!(script.contains("osascript -e"));
         assert!(script.contains("with administrator privileges"));
+        assert!(script.contains("touch \"$APP\""));
+        assert!(script.contains("open -a \"$APP\""));
         assert!(script.contains("open -n \"$APP\""));
+        assert!(script.contains("nohup \"$APP/Contents/MacOS/aitoolplus\""));
     }
 
     #[test]
@@ -2431,11 +2526,13 @@ mod tests {
         )
         .unwrap();
         assert!(tar_script.contains("PID=1001"));
+        assert!(tar_script.contains("run_update.log"));
         assert!(tar_script.contains("mktemp -d /tmp/aitoolplus-tar.XXXXXX"));
         assert!(tar_script.contains("tar -xzf \"$SRC\" -C \"$TMP\""));
         assert!(tar_script.contains("mv -f \"$STAGED\" \"$DST_EXE\""));
         assert!(tar_script.contains("pkexec install -m 755"));
-        assert!(tar_script.contains("nohup \"$DST_EXE\""));
+        assert!(tar_script.contains("setsid -f \"$DST_EXE\""));
+        assert!(tar_script.contains("nohup \"$DST_EXE\" </dev/null"));
 
         let deb_script = build_linux_update_script(
             Path::new("/home/u/.aitoolplus/updates/aitoolplus-linux-amd64.deb"),
@@ -2444,11 +2541,13 @@ mod tests {
         )
         .unwrap();
         assert!(deb_script.contains("PID=1002"));
+        assert!(deb_script.contains("run_update.log"));
         assert!(deb_script.contains("TMP_PKG=\"/tmp/aitoolplus-update-$$.deb\""));
         assert!(deb_script.contains("chmod 644 \"$TMP_PKG\""));
-        assert!(deb_script.contains("pkexec apt-get install -y --reinstall \"$TMP_PKG\""));
+        assert!(deb_script.contains("pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall \"$TMP_PKG\""));
         assert!(deb_script.contains("pkexec dpkg -i \"$TMP_PKG\""));
-        assert!(deb_script.contains("nohup \"$LAUNCH_EXE\""));
+        assert!(deb_script.contains("setsid -f \"$LAUNCH_EXE\""));
+        assert!(deb_script.contains("nohup \"$LAUNCH_EXE\" </dev/null"));
 
         let rpm_script = build_linux_update_script(
             Path::new("/home/u/.aitoolplus/updates/aitoolplus-linux-x86_64.rpm"),
@@ -2457,13 +2556,15 @@ mod tests {
         )
         .unwrap();
         assert!(rpm_script.contains("PID=1003"));
+        assert!(rpm_script.contains("run_update.log"));
         assert!(rpm_script.contains("TMP_PKG=\"/tmp/aitoolplus-update-$$.rpm\""));
         assert!(rpm_script.contains("chmod 644 \"$TMP_PKG\""));
-        assert!(rpm_script.contains("pkexec dnf install -y --nogpgcheck \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec dnf install -y --setopt=localpkg_gpgcheck=0 \"$TMP_PKG\""));
         assert!(rpm_script.contains("pkexec zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm \"$TMP_PKG\""));
-        assert!(rpm_script.contains("pkexec yum install -y --nogpgcheck \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec yum install -y --setopt=localpkg_gpgcheck=0 \"$TMP_PKG\""));
         assert!(rpm_script.contains("pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\""));
-        assert!(rpm_script.contains("nohup \"$LAUNCH_EXE\""));
+        assert!(rpm_script.contains("setsid -f \"$LAUNCH_EXE\""));
+        assert!(rpm_script.contains("nohup \"$LAUNCH_EXE\" </dev/null"));
     }
 }
 
