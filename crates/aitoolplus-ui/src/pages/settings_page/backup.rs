@@ -132,12 +132,15 @@ pub(super) fn format_file_size(bytes: u64) -> String {
     }
 }
 
+pub(super) struct RestoredState {
+    pub(super) store: aitoolplus_core::store::StoreHandle,
+    pub(super) settings: aitoolplus_core::settings::AppSettings,
+    pub(super) antigravity_store: aitoolplus_core::antigravity::AntigravityStore,
+}
+
 pub(super) fn reload_after_restore(
     paths: &aitoolplus_core::paths::Paths,
-) -> Option<(
-    aitoolplus_core::store::StoreHandle,
-    aitoolplus_core::settings::AppSettings,
-)> {
+) -> Option<RestoredState> {
     let mut store = aitoolplus_core::store::StoreHandle::open(paths).ok()?;
     let mut skills_store = store.store().skills.clone();
     let _ = aitoolplus_core::skills::sync_all(&mut skills_store, paths);
@@ -148,20 +151,34 @@ pub(super) fn reload_after_restore(
     }
     let _ = store.update(|db| db.skills = skills_store);
     let settings = aitoolplus_core::settings::AppSettings::load(&paths.settings_file());
-    Some((store, settings))
+    let mut antigravity_store = aitoolplus_core::antigravity::load_store(&paths.app_data);
+    if settings.antigravity_lock_cli
+        && let Some(locked_id) = settings.antigravity_locked_cli_account_id.as_deref()
+    {
+        let _ = aitoolplus_core::antigravity::enforce_locked_cli_keyring(
+            &paths.home,
+            &antigravity_store,
+            locked_id,
+        );
+    }
+    aitoolplus_core::antigravity::sync_store_active_flags(&paths.home, &mut antigravity_store);
+    let _ = aitoolplus_core::antigravity::save_store(&paths.app_data, &antigravity_store);
+    Some(RestoredState {
+        store,
+        settings,
+        antigravity_store,
+    })
 }
 
-pub(super) fn apply_restored(
-    ws: &mut Workspace,
-    loaded: Option<(
-        aitoolplus_core::store::StoreHandle,
-        aitoolplus_core::settings::AppSettings,
-    )>,
-) {
+pub(super) fn apply_restored(ws: &mut Workspace, loaded: Option<RestoredState>) {
     crate::set_restore_in_flight(false);
-    if let Some((store, settings)) = loaded {
-        ws.store = store;
-        ws.settings = settings;
+    if let Some(restored) = loaded {
+        ws.store = restored.store;
+        ws.settings = restored.settings;
+        ws.ui.antigravity_store = Some(restored.antigravity_store);
+        ws.ui.antigravity_sessions = None;
+        ws.ui.antigravity_sessions_loading = false;
+        ws.ui.usage_data_dirty = true;
         ws.ui.common_editors.clear();
         ws.ui.pi_extensions = None;
         ws.sync_all_tools_to_live();
@@ -1342,4 +1359,58 @@ pub fn render_backup_rename_dialog(
             cx.notify();
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_reload_after_restore_loads_antigravity_accounts() {
+        let root = std::env::temp_dir().join(format!(
+            "aitoolplus-ui-restore-ag-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let app_data = root.join("appdata");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&app_data).unwrap();
+
+        let paths = aitoolplus_core::paths::Paths::new(&home, &app_data);
+
+        let mut settings = aitoolplus_core::settings::AppSettings::default();
+        settings.antigravity_lock_cli = false;
+        settings.save(&paths.settings_file()).unwrap();
+
+        let mut ag_store = aitoolplus_core::antigravity::AntigravityStore::default();
+        ag_store
+            .accounts
+            .push(aitoolplus_core::antigravity::AntigravityAccount::new(
+                "acc-1".to_string(),
+                "first@example.com".to_string(),
+                "access-1".to_string(),
+                "refresh-1".to_string(),
+                4_000_000_000,
+            ));
+        ag_store
+            .accounts
+            .push(aitoolplus_core::antigravity::AntigravityAccount::new(
+                "acc-2".to_string(),
+                "second@example.com".to_string(),
+                "access-2".to_string(),
+                "refresh-2".to_string(),
+                4_000_000_000,
+            ));
+        aitoolplus_core::antigravity::save_store(&paths.app_data, &ag_store).unwrap();
+
+        let restored =
+            reload_after_restore(&paths).expect("reload_after_restore should succeed");
+        assert!(!restored.settings.antigravity_lock_cli);
+        assert_eq!(restored.antigravity_store.accounts.len(), 2);
+        assert_eq!(restored.antigravity_store.accounts[0].id, "acc-1");
+        assert_eq!(restored.antigravity_store.accounts[1].id, "acc-2");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
