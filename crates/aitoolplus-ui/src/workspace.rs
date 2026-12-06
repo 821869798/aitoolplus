@@ -859,7 +859,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+    pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
         self.theme = Theme::for_mode(self.settings.theme_mode, system_prefers_dark());
         let kit_mode = if self.theme.is_dark {
             gpui_kit::component::ThemeMode::Dark
@@ -1550,7 +1550,81 @@ impl Workspace {
     }
 }
 
-/// Whether the OS prefers dark (cheap heuristic; Windows registry-free).
+#[allow(dead_code)]
+fn parse_macos_interface_style_is_dark(output: &str) -> bool {
+    output.trim().eq_ignore_ascii_case("dark")
+}
+
+#[allow(dead_code)]
+fn parse_xdg_portal_color_scheme_is_dark(output: &str) -> Option<bool> {
+    let tokens: Vec<&str> = output.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        if pair[0] == "uint32" {
+            match pair[1] {
+                "1" => return Some(true),
+                "2" => return Some(false),
+                "0" => return None,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn parse_gsettings_color_scheme_is_dark(output: &str) -> Option<bool> {
+    let lower = output
+        .trim()
+        .trim_matches('\'')
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    if lower.contains("prefer-dark") {
+        Some(true)
+    } else if lower.contains("prefer-light") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[allow(dead_code)]
+fn parse_gtk_theme_name_is_dark(theme: &str) -> Option<bool> {
+    let cleaned = theme.trim().trim_matches('\'').trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.contains("-dark") || lower.contains(":dark") || lower.ends_with("dark") {
+        Some(true)
+    } else {
+        Some(false)
+    }
+}
+
+#[allow(dead_code)]
+fn parse_kdeglobals_is_dark(content: &str) -> Option<bool> {
+    let mut look_and_feel: Option<bool> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("ColorScheme=") {
+            let val = val.trim();
+            if !val.is_empty() {
+                return Some(val.to_ascii_lowercase().contains("dark"));
+            }
+        } else if let Some(val) = trimmed.strip_prefix("LookAndFeelPackage=") {
+            let val = val.trim();
+            if !val.is_empty() {
+                look_and_feel = Some(val.to_ascii_lowercase().contains("dark"));
+            }
+        }
+    }
+    look_and_feel
+}
+
+/// Whether the OS prefers dark mode across Windows, macOS, and Linux desktops.
 fn system_prefers_dark() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -1580,8 +1654,79 @@ fn system_prefers_dark() -> bool {
         };
         ok == windows::Win32::Foundation::ERROR_SUCCESS && data == 0
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            && out.status.success()
+        {
+            return parse_macos_interface_style_is_dark(&String::from_utf8_lossy(&out.stdout));
+        }
+        false
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Ok(out) = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply=literal",
+                "--dest=org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings.Read",
+                "string:org.freedesktop.appearance",
+                "string:color-scheme",
+            ])
+            .output()
+            && out.status.success()
+            && let Some(is_dark) =
+                parse_xdg_portal_color_scheme_is_dark(&String::from_utf8_lossy(&out.stdout))
+        {
+            return is_dark;
+        }
+
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+            && out.status.success()
+            && let Some(is_dark) =
+                parse_gsettings_color_scheme_is_dark(&String::from_utf8_lossy(&out.stdout))
+        {
+            return is_dark;
+        }
+
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+            .output()
+            && out.status.success()
+            && let Some(is_dark) =
+                parse_gtk_theme_name_is_dark(&String::from_utf8_lossy(&out.stdout))
+        {
+            return is_dark;
+        }
+
+        let kdeglobals_path = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|dir| dir.join("kdeglobals"));
+        if let Some(path) = kdeglobals_path
+            && let Ok(content) = std::fs::read_to_string(path)
+            && let Some(is_dark) = parse_kdeglobals_is_dark(&content)
+        {
+            return is_dark;
+        }
+
+        if let Ok(gtk_theme) = std::env::var("GTK_THEME")
+            && let Some(is_dark) = parse_gtk_theme_name_is_dark(&gtk_theme)
+        {
+            return is_dark;
+        }
+
         false
     }
 }
@@ -2658,5 +2803,59 @@ impl Workspace {
     pub fn persist_gateway_settings(&mut self, cx: &mut Context<Self>) {
         let _ = self.ui.gateway_settings.save(&self.paths);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_system_dark_mode_parsers_macos_and_linux() {
+        assert!(parse_macos_interface_style_is_dark("Dark\n"));
+        assert!(!parse_macos_interface_style_is_dark("Light\n"));
+        assert!(!parse_macos_interface_style_is_dark(""));
+
+        assert_eq!(
+            parse_xdg_portal_color_scheme_is_dark("   variant       uint32 1\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_xdg_portal_color_scheme_is_dark("   variant       uint32 2\n"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_xdg_portal_color_scheme_is_dark("   variant       uint32 0\n"),
+            None
+        );
+
+        assert_eq!(
+            parse_gsettings_color_scheme_is_dark("'prefer-dark'\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_gsettings_color_scheme_is_dark("'prefer-light'\n"),
+            Some(false)
+        );
+        assert_eq!(parse_gsettings_color_scheme_is_dark("'default'\n"), None);
+
+        assert_eq!(parse_gtk_theme_name_is_dark("'Adwaita-dark'\n"), Some(true));
+        assert_eq!(parse_gtk_theme_name_is_dark("Adwaita:dark"), Some(true));
+        assert_eq!(parse_gtk_theme_name_is_dark("'Adwaita'\n"), Some(false));
+        assert_eq!(parse_gtk_theme_name_is_dark(""), None);
+
+        assert_eq!(
+            parse_kdeglobals_is_dark("[General]\nColorScheme=BreezeDark\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_kdeglobals_is_dark("[General]\nColorScheme=BreezeLight\n"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_kdeglobals_is_dark("[KDE]\nLookAndFeelPackage=org.kde.breezedark.desktop\n"),
+            Some(true)
+        );
+        assert_eq!(parse_kdeglobals_is_dark(""), None);
     }
 }

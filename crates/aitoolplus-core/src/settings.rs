@@ -72,7 +72,60 @@ impl Language {
     }
 }
 
-/// Cheap locale sniff: Windows GetUserDefaultUILanguage; elsewhere LANG env.
+/// Parse `defaults read -g AppleLanguages` output to check whether the top preferred OS language is Chinese.
+#[allow(dead_code)]
+fn parse_macos_apple_languages_is_chinese(output: &str) -> Option<bool> {
+    for raw_line in output.lines() {
+        for part in raw_line.split(',') {
+            let cleaned = part
+                .trim()
+                .trim_matches(|c: char| matches!(c, '(' | ')' | '"' | '\'' | ';' | ' '))
+                .trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            return Some(cleaned.to_ascii_lowercase().starts_with("zh"));
+        }
+    }
+    None
+}
+
+/// Resolve Chinese system locale from POSIX environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`).
+#[allow(dead_code)]
+fn parse_posix_locale_is_chinese(
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+    language: Option<&str>,
+) -> bool {
+    fn clean_env(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let lc_all = clean_env(lc_all);
+    let lc_messages = clean_env(lc_messages);
+    let lang = clean_env(lang);
+    let language = clean_env(language);
+
+    if let Some(all) = lc_all
+        && (all.eq_ignore_ascii_case("C") || all.eq_ignore_ascii_case("POSIX"))
+    {
+        return false;
+    }
+    if let Some(langs) = language {
+        for entry in langs.split(':') {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_ascii_lowercase().starts_with("zh");
+            }
+        }
+    }
+    if let Some(primary) = lc_all.or(lc_messages).or(lang) {
+        return primary.to_ascii_lowercase().starts_with("zh");
+    }
+    false
+}
+
+/// Detect whether the OS UI language is Chinese (Win32 API on Windows, AppleLanguages on macOS, POSIX locale on Linux).
 pub fn system_is_chinese() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -80,11 +133,35 @@ pub fn system_is_chinese() -> bool {
         let lang = unsafe { windows_user_default_ui_language() };
         (lang & 0x03FF) == 0x0004
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        std::env::var("LANG")
-            .map(|v| v.to_ascii_lowercase().starts_with("zh"))
-            .unwrap_or(false)
+        static MACOS_IS_ZH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *MACOS_IS_ZH.get_or_init(|| {
+            if let Ok(out) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .output()
+                && out.status.success()
+                && let Some(is_zh) =
+                    parse_macos_apple_languages_is_chinese(&String::from_utf8_lossy(&out.stdout))
+            {
+                return is_zh;
+            }
+            parse_posix_locale_is_chinese(
+                std::env::var("LC_ALL").ok().as_deref(),
+                std::env::var("LC_MESSAGES").ok().as_deref(),
+                std::env::var("LANG").ok().as_deref(),
+                std::env::var("LANGUAGE").ok().as_deref(),
+            )
+        })
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        parse_posix_locale_is_chinese(
+            std::env::var("LC_ALL").ok().as_deref(),
+            std::env::var("LC_MESSAGES").ok().as_deref(),
+            std::env::var("LANG").ok().as_deref(),
+            std::env::var("LANGUAGE").ok().as_deref(),
+        )
     }
 }
 
@@ -889,5 +966,64 @@ mod tests {
 
         let final_loaded = AppSettings::load(&p);
         assert!(!final_loaded.is_builtin_extension_enabled("pi:anyrouter"));
+    }
+
+    #[test]
+    fn test_parse_macos_apple_languages_is_chinese() {
+        assert_eq!(
+            parse_macos_apple_languages_is_chinese("(\n    \"zh-Hans-CN\",\n    \"en-US\"\n)\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_macos_apple_languages_is_chinese("(\n    \"zh-Hant-TW\",\n    \"en\"\n)\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_macos_apple_languages_is_chinese("(\n    \"en-US\",\n    \"zh-Hans-CN\"\n)\n"),
+            Some(false)
+        );
+        assert_eq!(parse_macos_apple_languages_is_chinese("()"), None);
+        assert_eq!(parse_macos_apple_languages_is_chinese(""), None);
+    }
+
+    #[test]
+    fn test_parse_posix_locale_is_chinese() {
+        assert!(parse_posix_locale_is_chinese(
+            None,
+            None,
+            Some("zh_CN.UTF-8"),
+            None
+        ));
+        assert!(parse_posix_locale_is_chinese(
+            None,
+            Some("zh_TW.UTF-8"),
+            Some("en_US.UTF-8"),
+            None
+        ));
+        assert!(parse_posix_locale_is_chinese(
+            None,
+            None,
+            Some("en_US.UTF-8"),
+            Some("zh_CN:en_US")
+        ));
+        assert!(!parse_posix_locale_is_chinese(
+            Some("C.UTF-8"),
+            Some("zh_CN.UTF-8"),
+            Some("zh_CN.UTF-8"),
+            None
+        ));
+        assert!(!parse_posix_locale_is_chinese(
+            Some("C"),
+            Some("zh_CN.UTF-8"),
+            Some("zh_CN.UTF-8"),
+            Some("zh_CN")
+        ));
+        assert!(!parse_posix_locale_is_chinese(
+            Some("POSIX"),
+            None,
+            None,
+            Some("zh_CN")
+        ));
+        assert!(!parse_posix_locale_is_chinese(None, None, None, None));
     }
 }

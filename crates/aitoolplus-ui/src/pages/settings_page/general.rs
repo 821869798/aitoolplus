@@ -37,9 +37,7 @@ pub(super) fn general_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
         cx,
         |ws, mode, _, cx| {
             ws.settings.theme_mode = mode;
-            ws.theme = crate::theme::Theme::for_mode(mode, system_prefers_dark());
-            (ws.callbacks.save_settings)(&ws.settings);
-            cx.notify();
+            ws.apply_theme(cx);
         },
     );
 
@@ -637,8 +635,4 @@ pub(super) fn general_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
         .child(codex_enhancement_card)
         .child(network_card)
         .into_any_element()
-}
-
-pub(super) fn system_prefers_dark() -> bool {
-    crate::workspace::system_prefers_dark_pub()
 }

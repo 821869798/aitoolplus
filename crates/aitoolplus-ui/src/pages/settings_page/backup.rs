@@ -175,6 +175,11 @@ pub(super) fn apply_restored(ws: &mut Workspace, loaded: Option<RestoredState>) 
     if let Some(restored) = loaded {
         ws.store = restored.store;
         ws.settings = restored.settings;
+        ws.i18n = crate::i18n::I18n::new(ws.settings.language);
+        ws.theme = crate::theme::Theme::for_mode(
+            ws.settings.theme_mode,
+            crate::workspace::system_prefers_dark_pub(),
+        );
         ws.ui.antigravity_store = Some(restored.antigravity_store);
         ws.ui.antigravity_sessions = None;
         ws.ui.antigravity_sessions_loading = false;
