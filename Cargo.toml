@@ -42,9 +42,9 @@ rust-i18n = "4.2"
 opt-level = 1
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
-codegen-units = 16
+codegen-units = 8
 panic = "abort"
 strip = true
 
