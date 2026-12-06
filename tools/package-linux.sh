@@ -9,11 +9,13 @@ case "$ARCH" in
   x86_64|amd64)
     TAR_ARCH="x86_64"
     DEB_ARCH="amd64"
+    RPM_ARCH="x86_64"
     TARGET_TRIPLE="x86_64-unknown-linux-gnu"
     ;;
   aarch64|arm64)
     TAR_ARCH="aarch64"
     DEB_ARCH="arm64"
+    RPM_ARCH="aarch64"
     TARGET_TRIPLE="aarch64-unknown-linux-gnu"
     ;;
   *)
@@ -47,14 +49,16 @@ TAR_NAME="aitoolplus-linux-${TAR_ARCH}.tar.gz"
 TAR_PATH="$DIST_DIR/$TAR_NAME"
 DEB_NAME="aitoolplus-linux-${DEB_ARCH}.deb"
 DEB_PATH="$DIST_DIR/$DEB_NAME"
+RPM_NAME="aitoolplus-linux-${RPM_ARCH}.rpm"
+RPM_PATH="$DIST_DIR/$RPM_NAME"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 mkdir -p "$DIST_DIR"
-rm -f "$TAR_PATH" "$TAR_PATH.sha256" "$DEB_PATH" "$DEB_PATH.sha256"
+rm -f "$TAR_PATH" "$TAR_PATH.sha256" "$DEB_PATH" "$DEB_PATH.sha256" "$RPM_PATH" "$RPM_PATH.sha256"
 
-echo "Packaging Linux ($TAR_ARCH / $DEB_ARCH) v$VERSION from $BIN_PATH..."
+echo "Packaging Linux ($TAR_ARCH / $DEB_ARCH / $RPM_ARCH) v$VERSION from $BIN_PATH..."
 
 # 1. Universal .tar.gz archive (binary at root for seamless in-app tar self-update)
 TAR_STAGE="$WORK_DIR/tar"
@@ -125,3 +129,66 @@ sha256sum "$DEB_PATH" | awk '{print tolower($1)}' > "$DEB_PATH.sha256"
 
 echo "Packaged $TAR_PATH (sha256: $(cat "$TAR_PATH.sha256"))"
 echo "Packaged $DEB_PATH (sha256: $(cat "$DEB_PATH.sha256"))"
+
+# 3. Fedora/RHEL/openSUSE .rpm package
+if command -v rpmbuild >/dev/null 2>&1; then
+  RPM_VERSION="${VERSION%%-*}"
+  RPM_TOP="$WORK_DIR/rpmbuild"
+  mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS"
+  cp "$BIN_PATH" "$RPM_TOP/SOURCES/aitoolplus"
+  cp tools/linux/aitoolplus.desktop "$RPM_TOP/SOURCES/aitoolplus.desktop"
+  cp assets/aitoolplus_icon.png "$RPM_TOP/SOURCES/aitoolplus.png"
+
+  cat > "$RPM_TOP/SPECS/aitoolplus.spec" <<EOF
+%global _build_id_links none
+%global debug_package %{nil}
+
+Name:           aitoolplus
+Version:        $RPM_VERSION
+Release:        1%{?dist}
+Summary:        Native GPU-accelerated AI coding assistant workbench on GPUI
+License:        GPL-3.0-or-later
+URL:            https://github.com/821869798/aitoolplus
+AutoReqProv:    no
+
+%description
+Manage Claude Code, Codex, Gemini CLI, Pi, Grok, OpenCode, MCP servers,
+skills, sessions, and Antigravity multi-account quotas in a pure Rust app.
+
+%install
+mkdir -p %{buildroot}/usr/bin
+mkdir -p %{buildroot}/usr/share/applications
+mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
+install -m 755 "$RPM_TOP/SOURCES/aitoolplus" %{buildroot}/usr/bin/aitoolplus
+install -m 644 "$RPM_TOP/SOURCES/aitoolplus.desktop" %{buildroot}/usr/share/applications/aitoolplus.desktop
+install -m 644 "$RPM_TOP/SOURCES/aitoolplus.png" %{buildroot}/usr/share/icons/hicolor/256x256/apps/aitoolplus.png
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+
+%files
+/usr/bin/aitoolplus
+/usr/share/applications/aitoolplus.desktop
+/usr/share/icons/hicolor/256x256/apps/aitoolplus.png
+EOF
+
+  rpmbuild --define "_topdir $RPM_TOP" --target "$RPM_ARCH" -bb "$RPM_TOP/SPECS/aitoolplus.spec"
+  BUILT_RPM="$(find "$RPM_TOP/RPMS" -name '*.rpm' -type f | head -n 1)"
+  if [[ -z "$BUILT_RPM" || ! -f "$BUILT_RPM" ]]; then
+    echo "Error: expected .rpm output not produced by rpmbuild" >&2
+    exit 1
+  fi
+  cp "$BUILT_RPM" "$RPM_PATH"
+  sha256sum "$RPM_PATH" | awk '{print tolower($1)}' > "$RPM_PATH.sha256"
+  echo "Packaged $RPM_PATH (sha256: $(cat "$RPM_PATH.sha256"))"
+elif [[ "${CI:-}" == "true" ]]; then
+  echo "Error: rpmbuild not found in CI environment" >&2
+  exit 1
+else
+  echo "Warning: rpmbuild not found; skipping .rpm package." >&2
+fi

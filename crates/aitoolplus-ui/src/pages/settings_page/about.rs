@@ -351,7 +351,7 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                             match result {
                                 Ok(inf) => {
                                     let message = if inf.update_available {
-                                        if !aitoolplus_core::updater::is_installer_installed() {
+                                        if !aitoolplus_core::updater::supports_in_app_update() {
                                             let zh_hint = if cfg!(target_os = "windows") {
                                                 "免安装版请前往 Release 页面下载"
                                             } else {
@@ -526,9 +526,9 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 );
             }
 
-            let is_installer = aitoolplus_core::updater::is_installer_installed();
+            let can_in_app_update = aitoolplus_core::updater::supports_in_app_update();
 
-            if !is_installer {
+            if !can_in_app_update || asset.is_none() {
                 let rel_url = info.release_url.clone();
                 let rel_url_copy = info.release_url.clone();
                 let target_ver = info.latest_version.clone();
@@ -666,9 +666,18 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 let mirror_label = current_mirror
                     .display_name(ws.settings.language == aitoolplus_core::settings::Language::Zh);
 
-                let is_portable_asset = asset.name.ends_with(".zip");
+                let lower_name = asset.name.to_ascii_lowercase();
+                let is_portable_asset = lower_name.ends_with(".zip")
+                    || lower_name.ends_with(".tar.gz")
+                    || lower_name.ends_with(".tgz");
                 let asset_type_label = if is_portable_asset {
                     i.t("settings_about.portable")
+                } else if lower_name.ends_with(".dmg") {
+                    i.raw("macOS 镜像", "macOS DMG")
+                } else if lower_name.ends_with(".deb") {
+                    i.raw("Debian 安装包", "Debian Package")
+                } else if lower_name.ends_with(".rpm") {
+                    i.raw("RPM 安装包", "RPM Package")
                 } else {
                     i.t("settings_about.installer")
                 };

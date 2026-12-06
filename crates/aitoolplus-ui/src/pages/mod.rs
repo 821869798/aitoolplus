@@ -2189,6 +2189,21 @@ pub fn render_update_install_dialog(
 
     let path_clone = asset_path.clone();
 
+    let filename_lower = filename.to_ascii_lowercase();
+    let action_hint = if filename_lower.ends_with(".dmg") {
+        i.raw(
+            "更新镜像已准备就绪。点击“立即安装并重启”将自动挂载镜像、替换 AIToolPlus.app、解除系统隔离属性并重启应用。",
+            "Update image ready. Clicking \"Install & Restart Now\" will mount the DMG, replace AIToolPlus.app, clear quarantine, and relaunch automatically.",
+        )
+    } else if filename_lower.ends_with(".deb") || filename_lower.ends_with(".rpm") {
+        i.raw(
+            "更新包已准备就绪。点击“立即安装并重启”将弹出系统授权框以升级软件包，并在完成后自动重启应用。",
+            "Update package ready. Clicking \"Install & Restart Now\" will request administrator permission via your system dialog to upgrade the package and relaunch automatically.",
+        )
+    } else {
+        i.t("pages.the_update_package_has")
+    };
+
     let body = div()
         .flex()
         .flex_col()
@@ -2249,7 +2264,7 @@ pub fn render_update_install_dialog(
                         .text_size(px(12.5))
                         .line_height(gpui::relative(1.5))
                         .text_color(t.text_secondary)
-                        .child(i.t("pages.the_update_package_has")),
+                        .child(action_hint),
                 )
                 .child(
                     div()

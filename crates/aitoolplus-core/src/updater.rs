@@ -406,6 +406,14 @@ fn is_installer_path(exe_path: &Path) -> bool {
         || parent_str.contains("program files/ai toolplus")
 }
 
+/// Detected Linux installation / package format for in-app updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxPackageKind {
+    TarGz,
+    Deb,
+    Rpm,
+}
+
 /// Check if the currently running executable was installed via installer (Inno Setup or legacy NSIS)
 /// or is running as a standalone / portable executable.
 pub fn is_installer_installed() -> bool {
@@ -430,7 +438,199 @@ pub fn is_installer_installed() -> bool {
     }
 }
 
+/// Whether the current platform / install mode supports in-app download and restart-to-update.
+pub fn supports_in_app_update() -> bool {
+    if let Ok(val) = std::env::var("AITOOLPLUS_FORCE_PORTABLE") {
+        if val == "1" || val.eq_ignore_ascii_case("true") {
+            return false;
+        }
+    }
+    if let Ok(val) = std::env::var("AITOOLPLUS_FORCE_INSTALLER") {
+        if val == "1" || val.eq_ignore_ascii_case("true") {
+            return true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        is_installer_installed()
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// Locate the enclosing `.app` bundle when `exe_path` runs from `<Name>.app/Contents/MacOS/...`.
+/// Returns `None` if running from a read-only mounted `/Volumes/` DMG or outside an `.app` bundle.
+pub fn find_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
+    let normalized = exe_path.to_string_lossy().replace('\\', "/");
+    if normalized.to_ascii_lowercase().starts_with("/volumes/") {
+        return None;
+    }
+    for ancestor in exe_path.ancestors().skip(1) {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app")
+            && let Ok(rel) = exe_path.strip_prefix(ancestor)
+        {
+            let mut comps = rel.components();
+            let first = comps.next().and_then(|c| c.as_os_str().to_str());
+            let second = comps.next().and_then(|c| c.as_os_str().to_str());
+            if first == Some("Contents") && second == Some("MacOS") {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// Parse an explicit `AITOOLPLUS_LINUX_PKG` override value.
+pub fn parse_linux_package_kind_override(val: &str) -> Option<LinuxPackageKind> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "deb" => Some(LinuxPackageKind::Deb),
+        "rpm" => Some(LinuxPackageKind::Rpm),
+        "tar" | "targz" | "tar.gz" | "portable" => Some(LinuxPackageKind::TarGz),
+        _ => None,
+    }
+}
+
+/// Detect whether the executable at `exe_path` is managed by `.deb`, `.rpm`, or a user tarball.
+pub fn detect_linux_package_kind_for_path(exe_path: &Path) -> LinuxPackageKind {
+    if let Ok(val) = std::env::var("AITOOLPLUS_LINUX_PKG")
+        && let Some(kind) = parse_linux_package_kind_override(&val)
+    {
+        return kind;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let normalized = exe_path.to_string_lossy().replace('\\', "/");
+        if normalized.starts_with("/usr/") || normalized.starts_with("/opt/") {
+            if let Ok(out) = std::process::Command::new("dpkg-query")
+                .arg("-S")
+                .arg(exe_path)
+                .output()
+                && out.status.success()
+            {
+                return LinuxPackageKind::Deb;
+            }
+            if let Ok(out) = std::process::Command::new("rpm")
+                .arg("-qf")
+                .arg(exe_path)
+                .output()
+                && out.status.success()
+            {
+                return LinuxPackageKind::Rpm;
+            }
+        }
+    }
+    let _ = exe_path;
+    LinuxPackageKind::TarGz
+}
+
+/// Detect the Linux package kind for the currently running executable.
+pub fn detect_linux_package_kind() -> LinuxPackageKind {
+    if let Ok(exe_path) = std::env::current_exe() {
+        detect_linux_package_kind_for_path(&exe_path)
+    } else {
+        detect_linux_package_kind_for_path(Path::new(""))
+    }
+}
+
+fn is_non_package_asset(name: &str) -> bool {
+    name.ends_with(".sha256")
+        || name.ends_with(".sig")
+        || name.ends_with(".json")
+        || name.ends_with(".blockmap")
+}
+
+fn is_linux_tar_name(name: &str) -> bool {
+    name.ends_with(".tar.gz") && !name.ends_with(".app.tar.gz")
+}
+
+fn is_linux_pkg_name(name: &str) -> bool {
+    is_linux_tar_name(name)
+        || name.ends_with(".deb")
+        || name.ends_with(".rpm")
+        || name.ends_with(".appimage")
+}
+
+fn has_explicit_arch(name: &str) -> bool {
+    name.contains("aarch64")
+        || name.contains("arm64")
+        || name.contains("x86_64")
+        || name.contains("amd64")
+        || name.contains("x64")
+}
+
+/// Select the best Linux update asset for `target_arch` and `pkg_kind`.
+pub fn best_asset_for_linux<'a>(
+    info: &'a UpdateInfo,
+    target_arch: &str,
+    pkg_kind: LinuxPackageKind,
+) -> Option<&'a UpdateAsset> {
+    let valid_assets: Vec<&UpdateAsset> = info
+        .assets
+        .iter()
+        .filter(|asset| !is_non_package_asset(&asset.name.to_ascii_lowercase()))
+        .collect();
+
+    let matches_preferred = |name: &str| match pkg_kind {
+        LinuxPackageKind::Deb => name.ends_with(".deb"),
+        LinuxPackageKind::Rpm => name.ends_with(".rpm"),
+        LinuxPackageKind::TarGz => is_linux_tar_name(name),
+    };
+
+    if let Some(asset) = valid_assets.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        matches_preferred(&name) && matches_arch(&name, target_arch)
+    }) {
+        return Some(*asset);
+    }
+    if let Some(asset) = valid_assets.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        matches_preferred(&name) && !has_explicit_arch(&name)
+    }) {
+        return Some(*asset);
+    }
+    if let Some(asset) = valid_assets.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        is_linux_tar_name(&name) && matches_arch(&name, target_arch)
+    }) {
+        return Some(*asset);
+    }
+    if let Some(asset) = valid_assets.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        is_linux_tar_name(&name) && !has_explicit_arch(&name)
+    }) {
+        return Some(*asset);
+    }
+    if let Some(asset) = valid_assets.iter().find(|a| {
+        let name = a.name.to_ascii_lowercase();
+        is_linux_pkg_name(&name) && matches_arch(&name, target_arch)
+    }) {
+        return Some(*asset);
+    }
+    valid_assets
+        .into_iter()
+        .find(|a| {
+            let name = a.name.to_ascii_lowercase();
+            is_linux_pkg_name(&name) && !has_explicit_arch(&name)
+        })
+}
+
 pub fn best_asset(info: &UpdateInfo) -> Option<&UpdateAsset> {
+    #[cfg(target_os = "linux")]
+    {
+        let has_linux_assets = info.assets.iter().any(|asset| {
+            let name = asset.name.to_ascii_lowercase();
+            !is_non_package_asset(&name) && is_linux_pkg_name(&name)
+        });
+        if has_linux_assets {
+            return best_asset_for_linux(info, std::env::consts::ARCH, detect_linux_package_kind());
+        }
+    }
     best_asset_for_mode(info, is_installer_installed())
 }
 
@@ -455,13 +655,7 @@ pub fn best_asset_for_target<'a>(
     let valid_assets: Vec<&UpdateAsset> = info
         .assets
         .iter()
-        .filter(|asset| {
-            let name = asset.name.to_ascii_lowercase();
-            !name.ends_with(".sha256")
-                && !name.ends_with(".sig")
-                && !name.ends_with(".json")
-                && !name.ends_with(".blockmap")
-        })
+        .filter(|asset| !is_non_package_asset(&asset.name.to_ascii_lowercase()))
         .collect();
 
     if target_os == "windows" {
@@ -508,6 +702,9 @@ pub fn best_asset_for_target<'a>(
                 && !name.contains("windows")
                 && !name.contains("linux")
         };
+        let has_mac_assets = valid_assets
+            .iter()
+            .any(|a| is_mac_ext(&a.name.to_ascii_lowercase()));
         if let Some(asset) = valid_assets.iter().find(|a| {
             let name = a.name.to_ascii_lowercase();
             is_mac_ext(&name) && matches_arch(&name, target_arch)
@@ -516,32 +713,43 @@ pub fn best_asset_for_target<'a>(
         }
         if let Some(asset) = valid_assets.iter().find(|a| {
             let name = a.name.to_ascii_lowercase();
-            is_mac_ext(&name)
+            is_mac_ext(&name) && !has_explicit_arch(&name)
         }) {
             return Some(*asset);
+        }
+        if has_mac_assets {
+            return None;
         }
     }
 
     // Linux & other Unix-like targets
-    let is_linux_tar = |name: &str| name.ends_with(".tar.gz") && !name.ends_with(".app.tar.gz");
-    let is_linux_pkg =
-        |name: &str| is_linux_tar(name) || name.ends_with(".deb") || name.ends_with(".appimage");
+    let has_linux_assets = valid_assets
+        .iter()
+        .any(|a| is_linux_pkg_name(&a.name.to_ascii_lowercase()));
+    if target_os == "linux" && has_linux_assets {
+        let kind = if is_installer {
+            LinuxPackageKind::Deb
+        } else {
+            LinuxPackageKind::TarGz
+        };
+        return best_asset_for_linux(info, target_arch, kind);
+    }
 
     if let Some(asset) = valid_assets.iter().find(|a| {
         let name = a.name.to_ascii_lowercase();
-        is_linux_tar(&name) && matches_arch(&name, target_arch)
+        is_linux_tar_name(&name) && matches_arch(&name, target_arch)
     }) {
         return Some(*asset);
     }
     if let Some(asset) = valid_assets.iter().find(|a| {
         let name = a.name.to_ascii_lowercase();
-        is_linux_pkg(&name) && matches_arch(&name, target_arch)
+        is_linux_pkg_name(&name) && matches_arch(&name, target_arch)
     }) {
         return Some(*asset);
     }
     if let Some(asset) = valid_assets.iter().find(|a| {
         let name = a.name.to_ascii_lowercase();
-        is_linux_pkg(&name)
+        is_linux_pkg_name(&name) && !has_explicit_arch(&name)
     }) {
         return Some(*asset);
     }
@@ -792,9 +1000,125 @@ pub fn build_update_script_content(
     }
 }
 
-/// Generate the POSIX shell update script for in-place replacement and restart on macOS/Linux.
-#[cfg(not(target_os = "windows"))]
-pub fn build_update_script_content(
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Generate a POSIX shell script that mounts a `.dmg`, replaces the `.app` bundle
+/// cleanly (with backup/rollback and `osascript` privilege escalation if needed),
+/// removes quarantine attributes, detaches the `.dmg`, and relaunches the app.
+pub fn build_macos_dmg_update_script(
+    downloaded_dmg: &Path,
+    app_bundle: &Path,
+    current_pid: u32,
+) -> Result<String, String> {
+    let app_dir = app_bundle
+        .parent()
+        .ok_or_else(|| "cannot determine parent directory of .app bundle".to_string())?;
+    let dmg_q = shell_single_quote(&downloaded_dmg.to_string_lossy());
+    let app_q = shell_single_quote(&app_bundle.to_string_lossy());
+    let app_dir_q = shell_single_quote(&app_dir.to_string_lossy());
+
+    Ok(format!(
+        "#!/bin/sh\n\
+         set -u\n\
+         PID={pid}\n\
+         DMG={dmg_q}\n\
+         APP={app_q}\n\
+         APP_DIR={app_dir_q}\n\
+         i=0\n\
+         while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+           sleep 0.2\n\
+           i=$((i + 1))\n\
+         done\n\
+         MNT=$(mktemp -d /tmp/aitoolplus-mnt.XXXXXX)\n\
+         cleanup() {{\n\
+           hdiutil detach \"$MNT\" -force >/dev/null 2>&1 || true\n\
+           rmdir \"$MNT\" >/dev/null 2>&1 || true\n\
+           rm -f \"$0\" >/dev/null 2>&1 || true\n\
+         }}\n\
+         trap cleanup EXIT\n\
+         if ! hdiutil attach \"$DMG\" -nobrowse -readonly -mountpoint \"$MNT\" -quiet; then\n\
+           open \"$DMG\" >/dev/null 2>&1 || true\n\
+           exit 1\n\
+         fi\n\
+         SRC_APP=$(find \"$MNT\" -maxdepth 2 -name '*.app' -type d | head -n 1)\n\
+         if [ -z \"$SRC_APP\" ] || [ ! -d \"$SRC_APP\" ]; then\n\
+           open \"$DMG\" >/dev/null 2>&1 || true\n\
+           exit 1\n\
+         fi\n\
+         BACKUP=\"${{APP}}.backup.$$\"\n\
+         if [ -w \"$APP_DIR\" ] && {{ [ ! -e \"$APP\" ] || [ -w \"$APP\" ]; }}; then\n\
+           rm -rf \"$BACKUP\" >/dev/null 2>&1 || true\n\
+           if [ -e \"$APP\" ]; then\n\
+             mv \"$APP\" \"$BACKUP\"\n\
+           fi\n\
+           if ditto \"$SRC_APP\" \"$APP\"; then\n\
+             xattr -cr \"$APP\" >/dev/null 2>&1 || true\n\
+             rm -rf \"$BACKUP\" >/dev/null 2>&1 || true\n\
+           else\n\
+             rm -rf \"$APP\" >/dev/null 2>&1 || true\n\
+             if [ -e \"$BACKUP\" ]; then\n\
+               mv \"$BACKUP\" \"$APP\" >/dev/null 2>&1 || true\n\
+             fi\n\
+             open \"$DMG\" >/dev/null 2>&1 || true\n\
+             exit 1\n\
+           fi\n\
+         else\n\
+           STAGE=$(mktemp -d /tmp/aitoolplus-stage.XXXXXX)\n\
+           APP_NAME=$(basename \"$APP\")\n\
+           STAGED_APP=\"$STAGE/$APP_NAME\"\n\
+           if ! ditto \"$SRC_APP\" \"$STAGED_APP\"; then\n\
+             rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
+             open \"$DMG\" >/dev/null 2>&1 || true\n\
+             exit 1\n\
+           fi\n\
+           ADMIN_SH=\"/tmp/aitoolplus-admin-apply.$$.sh\"\n\
+           cat > \"$ADMIN_SH\" <<'ADMIN_EOF'\n\
+#!/bin/sh\n\
+set -e\n\
+APP=\"$1\"\n\
+STAGED_APP=\"$2\"\n\
+BACKUP=\"${{APP}}.backup.$$\"\n\
+rm -rf \"$BACKUP\" >/dev/null 2>&1 || true\n\
+if [ -e \"$APP\" ]; then\n\
+  mv \"$APP\" \"$BACKUP\"\n\
+fi\n\
+if ditto \"$STAGED_APP\" \"$APP\"; then\n\
+  xattr -cr \"$APP\" >/dev/null 2>&1 || true\n\
+  rm -rf \"$BACKUP\" >/dev/null 2>&1 || true\n\
+else\n\
+  rm -rf \"$APP\" >/dev/null 2>&1 || true\n\
+  if [ -e \"$BACKUP\" ]; then\n\
+    mv \"$BACKUP\" \"$APP\" >/dev/null 2>&1 || true\n\
+  fi\n\
+  exit 1\n\
+fi\n\
+ADMIN_EOF\n\
+           chmod 755 \"$ADMIN_SH\"\n\
+           APP_ESCAPED=$(printf '%s' \"$APP\" | sed \"s/'/'\\\\\\\\''/g\")\n\
+           STAGED_ESCAPED=$(printf '%s' \"$STAGED_APP\" | sed \"s/'/'\\\\\\\\''/g\")\n\
+           if ! osascript -e \"do shell script \\\"/bin/sh '$ADMIN_SH' '$APP_ESCAPED' '$STAGED_ESCAPED'\\\" with administrator privileges\"; then\n\
+             rm -f \"$ADMIN_SH\" >/dev/null 2>&1 || true\n\
+             rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
+             open \"$DMG\" >/dev/null 2>&1 || true\n\
+             exit 1\n\
+           fi\n\
+           rm -f \"$ADMIN_SH\" >/dev/null 2>&1 || true\n\
+           rm -rf \"$STAGE\" >/dev/null 2>&1 || true\n\
+         fi\n\
+         hdiutil detach \"$MNT\" -quiet >/dev/null 2>&1 || hdiutil detach \"$MNT\" -force >/dev/null 2>&1 || true\n\
+         open -n \"$APP\" >/dev/null 2>&1 || open \"$APP\" >/dev/null 2>&1 || true\n",
+        pid = current_pid,
+        dmg_q = dmg_q,
+        app_q = app_q,
+        app_dir_q = app_dir_q,
+    ))
+}
+
+/// Generate the POSIX shell update script for Linux (`.tar.gz`, `.deb`, `.rpm`, `.zip`, `.appimage`)
+/// and non-DMG Unix updates.
+pub fn build_linux_update_script(
     downloaded_asset: &Path,
     current_exe: &Path,
     current_pid: u32,
@@ -809,46 +1133,217 @@ pub fn build_update_script_content(
         .parent()
         .ok_or_else(|| "cannot determine application directory".to_string())?;
 
+    let src_q = shell_single_quote(&downloaded_asset.to_string_lossy());
+    let dst_dir_q = shell_single_quote(&current_dir.to_string_lossy());
+    let dst_exe_q = shell_single_quote(&current_exe.to_string_lossy());
+
     if filename.ends_with(".tar.gz") || filename.ends_with(".tgz") {
         Ok(format!(
             "#!/bin/sh\n\
-             while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-             tar -xzf \"{src}\" -C \"{dst_dir}\"\n\
-             chmod +x \"{dst_exe}\"\n\
-             nohup \"{dst_exe}\" >/dev/null 2>&1 &\n\
-             rm -f \"$0\"\n",
+             set -u\n\
+             PID={pid}\n\
+             SRC={src_q}\n\
+             DST_DIR={dst_dir_q}\n\
+             DST_EXE={dst_exe_q}\n\
+             i=0\n\
+             while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+               sleep 0.2\n\
+               i=$((i + 1))\n\
+             done\n\
+             TMP=$(mktemp -d /tmp/aitoolplus-tar.XXXXXX)\n\
+             cleanup() {{\n\
+               rm -rf \"$TMP\" >/dev/null 2>&1 || true\n\
+               rm -f \"$0\" >/dev/null 2>&1 || true\n\
+             }}\n\
+             trap cleanup EXIT\n\
+             if ! tar -xzf \"$SRC\" -C \"$TMP\"; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             NEW_BIN=$(find \"$TMP\" -maxdepth 3 -type f -name 'aitoolplus' | head -n 1)\n\
+             if [ -z \"$NEW_BIN\" ] || [ ! -f \"$NEW_BIN\" ]; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             chmod 755 \"$NEW_BIN\"\n\
+             if [ -w \"$DST_DIR\" ] && {{ [ ! -e \"$DST_EXE\" ] || [ -w \"$DST_EXE\" ]; }}; then\n\
+               STAGED=\"${{DST_EXE}}.new.$$\"\n\
+               cp -f \"$NEW_BIN\" \"$STAGED\" && chmod 755 \"$STAGED\" && mv -f \"$STAGED\" \"$DST_EXE\"\n\
+             elif command -v pkexec >/dev/null 2>&1; then\n\
+               if ! pkexec install -m 755 \"$NEW_BIN\" \"$DST_EXE\"; then\n\
+                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                 exit 1\n\
+               fi\n\
+             else\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n",
             pid = current_pid,
-            src = downloaded_asset.to_string_lossy(),
-            dst_dir = current_dir.to_string_lossy(),
-            dst_exe = current_exe.to_string_lossy()
+            src_q = src_q,
+            dst_dir_q = dst_dir_q,
+            dst_exe_q = dst_exe_q,
+        ))
+    } else if filename.ends_with(".deb") {
+        Ok(format!(
+            "#!/bin/sh\n\
+             set -u\n\
+             PID={pid}\n\
+             SRC={src_q}\n\
+             DST_EXE={dst_exe_q}\n\
+             i=0\n\
+             while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+               sleep 0.2\n\
+               i=$((i + 1))\n\
+             done\n\
+             TMP_PKG=\"/tmp/aitoolplus-update-$$.deb\"\n\
+             cleanup() {{\n\
+               rm -f \"$TMP_PKG\" >/dev/null 2>&1 || true\n\
+               rm -f \"$0\" >/dev/null 2>&1 || true\n\
+             }}\n\
+             trap cleanup EXIT\n\
+             cp -f \"$SRC\" \"$TMP_PKG\"\n\
+             chmod 644 \"$TMP_PKG\"\n\
+             if ! command -v pkexec >/dev/null 2>&1; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             if command -v apt-get >/dev/null 2>&1; then\n\
+               if ! pkexec apt-get install -y --reinstall \"$TMP_PKG\"; then\n\
+                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                 exit 1\n\
+               fi\n\
+             elif ! pkexec dpkg -i \"$TMP_PKG\"; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             LAUNCH_EXE=\"$DST_EXE\"\n\
+             if [ -x /usr/bin/aitoolplus ]; then\n\
+               LAUNCH_EXE=\"/usr/bin/aitoolplus\"\n\
+             fi\n\
+             nohup \"$LAUNCH_EXE\" >/dev/null 2>&1 &\n",
+            pid = current_pid,
+            src_q = src_q,
+            dst_exe_q = dst_exe_q,
+        ))
+    } else if filename.ends_with(".rpm") {
+        Ok(format!(
+            "#!/bin/sh\n\
+             set -u\n\
+             PID={pid}\n\
+             SRC={src_q}\n\
+             DST_EXE={dst_exe_q}\n\
+             i=0\n\
+             while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+               sleep 0.2\n\
+               i=$((i + 1))\n\
+             done\n\
+             TMP_PKG=\"/tmp/aitoolplus-update-$$.rpm\"\n\
+             cleanup() {{\n\
+               rm -f \"$TMP_PKG\" >/dev/null 2>&1 || true\n\
+               rm -f \"$0\" >/dev/null 2>&1 || true\n\
+             }}\n\
+             trap cleanup EXIT\n\
+             cp -f \"$SRC\" \"$TMP_PKG\"\n\
+             chmod 644 \"$TMP_PKG\"\n\
+             if ! command -v pkexec >/dev/null 2>&1; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             if command -v dnf >/dev/null 2>&1; then\n\
+               if ! pkexec dnf install -y --nogpgcheck \"$TMP_PKG\"; then\n\
+                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                 exit 1\n\
+               fi\n\
+             elif command -v zypper >/dev/null 2>&1; then\n\
+               if ! pkexec zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm \"$TMP_PKG\"; then\n\
+                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                 exit 1\n\
+               fi\n\
+             elif command -v yum >/dev/null 2>&1; then\n\
+               if ! pkexec yum install -y --nogpgcheck \"$TMP_PKG\"; then\n\
+                 xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+                 exit 1\n\
+               fi\n\
+             elif ! pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\"; then\n\
+               xdg-open \"$(dirname \"$SRC\")\" >/dev/null 2>&1 || true\n\
+               exit 1\n\
+             fi\n\
+             LAUNCH_EXE=\"$DST_EXE\"\n\
+             if [ -x /usr/bin/aitoolplus ]; then\n\
+               LAUNCH_EXE=\"/usr/bin/aitoolplus\"\n\
+             fi\n\
+             nohup \"$LAUNCH_EXE\" >/dev/null 2>&1 &\n",
+            pid = current_pid,
+            src_q = src_q,
+            dst_exe_q = dst_exe_q,
         ))
     } else if filename.ends_with(".zip") {
         Ok(format!(
             "#!/bin/sh\n\
-             while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-             unzip -o \"{src}\" -d \"{dst_dir}\"\n\
-             chmod +x \"{dst_exe}\"\n\
-             nohup \"{dst_exe}\" >/dev/null 2>&1 &\n\
-             rm -f \"$0\"\n",
+             set -u\n\
+             PID={pid}\n\
+             SRC={src_q}\n\
+             DST_DIR={dst_dir_q}\n\
+             DST_EXE={dst_exe_q}\n\
+             i=0\n\
+             while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+               sleep 0.2\n\
+               i=$((i + 1))\n\
+             done\n\
+             unzip -o \"$SRC\" -d \"$DST_DIR\"\n\
+             chmod +x \"$DST_EXE\"\n\
+             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n\
+             rm -f \"$0\" >/dev/null 2>&1 || true\n",
             pid = current_pid,
-            src = downloaded_asset.to_string_lossy(),
-            dst_dir = current_dir.to_string_lossy(),
-            dst_exe = current_exe.to_string_lossy()
+            src_q = src_q,
+            dst_dir_q = dst_dir_q,
+            dst_exe_q = dst_exe_q,
         ))
     } else if filename.ends_with(".appimage") || !filename.contains('.') {
         Ok(format!(
             "#!/bin/sh\n\
-             while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-             cp -f \"{src}\" \"{dst_exe}\"\n\
-             chmod +x \"{dst_exe}\"\n\
-             nohup \"{dst_exe}\" >/dev/null 2>&1 &\n\
-             rm -f \"$0\"\n",
+             set -u\n\
+             PID={pid}\n\
+             SRC={src_q}\n\
+             DST_EXE={dst_exe_q}\n\
+             i=0\n\
+             while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+               sleep 0.2\n\
+               i=$((i + 1))\n\
+             done\n\
+             STAGED=\"${{DST_EXE}}.new.$$\"\n\
+             cp -f \"$SRC\" \"$STAGED\" && chmod +x \"$STAGED\" && mv -f \"$STAGED\" \"$DST_EXE\"\n\
+             nohup \"$DST_EXE\" >/dev/null 2>&1 &\n\
+             rm -f \"$0\" >/dev/null 2>&1 || true\n",
             pid = current_pid,
-            src = downloaded_asset.to_string_lossy(),
-            dst_exe = current_exe.to_string_lossy()
+            src_q = src_q,
+            dst_exe_q = dst_exe_q,
         ))
     } else {
         Err("unsupported update asset format for script replacement".into())
+    }
+}
+
+/// Generate the POSIX shell update script for in-place replacement and restart on macOS/Linux.
+#[cfg(not(target_os = "windows"))]
+pub fn build_update_script_content(
+    downloaded_asset: &Path,
+    current_exe: &Path,
+    current_pid: u32,
+) -> Result<String, String> {
+    let filename = downloaded_asset
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if filename.ends_with(".dmg") {
+        let app_bundle = find_macos_app_bundle(current_exe).ok_or_else(|| {
+            "cannot determine writable .app bundle for DMG replacement".to_string()
+        })?;
+        build_macos_dmg_update_script(downloaded_asset, &app_bundle, current_pid)
+    } else {
+        build_linux_update_script(downloaded_asset, current_exe, current_pid)
     }
 }
 
@@ -904,22 +1399,54 @@ pub fn install_update_and_restart(downloaded_asset: &Path) -> Result<(), String>
 
         std::process::exit(0);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         let filename = downloaded_asset
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-
-        if filename.ends_with(".dmg") || filename.ends_with(".deb") || filename.ends_with(".rpm") {
-            let _ = opener::open(downloaded_asset);
-            std::process::exit(0);
-        }
-
         let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let current_pid = std::process::id();
-        let script_content = build_update_script_content(downloaded_asset, &current_exe, current_pid)?;
+
+        let script_content = if filename.ends_with(".dmg") {
+            match find_macos_app_bundle(&current_exe) {
+                Some(app_bundle) => {
+                    build_macos_dmg_update_script(downloaded_asset, &app_bundle, current_pid)?
+                }
+                None => {
+                    let _ = opener::open(downloaded_asset);
+                    std::process::exit(0);
+                }
+            }
+        } else {
+            build_linux_update_script(downloaded_asset, &current_exe, current_pid)?
+        };
+
+        let temp_script = downloaded_asset
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("run_update.sh");
+        std::fs::write(&temp_script, &script_content).map_err(|e| e.to_string())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temp_script, std::fs::Permissions::from_mode(0o755));
+        }
+
+        std::process::Command::new("/bin/sh")
+            .arg(&temp_script)
+            .spawn()
+            .map_err(|e| format!("failed to spawn updater script: {e}"))?;
+
+        std::process::exit(0);
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let current_pid = std::process::id();
+        let script_content = build_linux_update_script(downloaded_asset, &current_exe, current_pid)?;
 
         let temp_script = downloaded_asset
             .parent()
@@ -1037,6 +1564,11 @@ mod tests {
                     size: 1,
                 },
                 UpdateAsset {
+                    name: "aitoolplus-macos.dmg".into(),
+                    download_url: "https://example.com/macos".into(),
+                    size: 1,
+                },
+                UpdateAsset {
                     name: "aitoolplus-windows.exe".into(),
                     download_url: "https://example.com/windows".into(),
                     size: 1,
@@ -1046,6 +1578,10 @@ mod tests {
         let best = best_asset(&info).unwrap();
         if cfg!(windows) {
             assert!(best.name.contains("windows"));
+        } else if cfg!(target_os = "macos") {
+            assert!(best.name.contains("macos"));
+        } else if cfg!(target_os = "linux") {
+            assert!(best.name.contains("linux"));
         }
     }
 
@@ -1759,6 +2295,175 @@ mod tests {
         assert!(!is_installer_path(Path::new(
             r"D:\portable\aitoolplus\aitoolplus.exe"
         )));
+    }
+
+    #[test]
+    fn test_macos_app_bundle_detection() {
+        assert_eq!(
+            find_macos_app_bundle(Path::new("/Applications/AIToolPlus.app/Contents/MacOS/aitoolplus")),
+            Some(PathBuf::from("/Applications/AIToolPlus.app"))
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Users/u/Applications/AI ToolPlus.app/Contents/MacOS/aitoolplus"
+            )),
+            Some(PathBuf::from("/Users/u/Applications/AI ToolPlus.app"))
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Volumes/AI ToolPlus/AIToolPlus.app/Contents/MacOS/aitoolplus"
+            )),
+            None
+        );
+        assert_eq!(find_macos_app_bundle(Path::new("/tmp/aitoolplus")), None);
+    }
+
+    #[test]
+    fn test_linux_package_kind_asset_selection_deb_rpm_tar() {
+        let info = UpdateInfo {
+            current_version: "0.2.6".to_string(),
+            latest_version: "0.2.7".to_string(),
+            update_available: true,
+            release_url: "https://example.com".to_string(),
+            release_notes: String::new(),
+            published_at: None,
+            assets: vec![
+                UpdateAsset {
+                    name: "aitoolplus-windows-x64-setup.exe".to_string(),
+                    download_url: "https://example.com/setup.exe".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-macos-arm64.dmg".to_string(),
+                    download_url: "https://example.com/macos-arm64.dmg".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-amd64.deb".to_string(),
+                    download_url: "https://example.com/linux-amd64.deb".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-arm64.deb".to_string(),
+                    download_url: "https://example.com/linux-arm64.deb".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-x86_64.rpm".to_string(),
+                    download_url: "https://example.com/linux-x86_64.rpm".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-aarch64.rpm".to_string(),
+                    download_url: "https://example.com/linux-aarch64.rpm".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-x86_64.tar.gz".to_string(),
+                    download_url: "https://example.com/linux-x86_64.tar.gz".to_string(),
+                    size: 100,
+                },
+                UpdateAsset {
+                    name: "aitoolplus-linux-aarch64.tar.gz".to_string(),
+                    download_url: "https://example.com/linux-aarch64.tar.gz".to_string(),
+                    size: 100,
+                },
+            ],
+        };
+
+        assert_eq!(
+            best_asset_for_linux(&info, "x86_64", LinuxPackageKind::Deb).unwrap().name,
+            "aitoolplus-linux-amd64.deb"
+        );
+        assert_eq!(
+            best_asset_for_linux(&info, "aarch64", LinuxPackageKind::Deb).unwrap().name,
+            "aitoolplus-linux-arm64.deb"
+        );
+        assert_eq!(
+            best_asset_for_linux(&info, "x86_64", LinuxPackageKind::Rpm).unwrap().name,
+            "aitoolplus-linux-x86_64.rpm"
+        );
+        assert_eq!(
+            best_asset_for_linux(&info, "aarch64", LinuxPackageKind::Rpm).unwrap().name,
+            "aitoolplus-linux-aarch64.rpm"
+        );
+        assert_eq!(
+            best_asset_for_linux(&info, "x86_64", LinuxPackageKind::TarGz).unwrap().name,
+            "aitoolplus-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
+            best_asset_for_linux(&info, "aarch64", LinuxPackageKind::TarGz).unwrap().name,
+            "aitoolplus-linux-aarch64.tar.gz"
+        );
+
+        assert_eq!(parse_linux_package_kind_override("deb"), Some(LinuxPackageKind::Deb));
+        assert_eq!(parse_linux_package_kind_override("RPM"), Some(LinuxPackageKind::Rpm));
+        assert_eq!(parse_linux_package_kind_override("tar.gz"), Some(LinuxPackageKind::TarGz));
+
+        // Intel macOS must not pick arm64 DMG or fall back to Windows .exe
+        assert!(best_asset_for_target(&info, false, "macos", "x86_64").is_none());
+    }
+
+    #[test]
+    fn test_build_macos_dmg_update_script() {
+        let dmg = Path::new("/Users/u/.aitoolplus/updates/aitoolplus-macos-arm64.dmg");
+        let app = Path::new("/Applications/AI ToolPlus.app");
+        let script = build_macos_dmg_update_script(dmg, app, 4242).unwrap();
+
+        assert!(script.contains("PID=4242"));
+        assert!(script.contains("'/Users/u/.aitoolplus/updates/aitoolplus-macos-arm64.dmg'"));
+        assert!(script.contains("'/Applications/AI ToolPlus.app'"));
+        assert!(script.contains("hdiutil attach \"$DMG\" -nobrowse"));
+        assert!(script.contains("ditto \"$SRC_APP\" \"$APP\""));
+        assert!(script.contains("xattr -cr \"$APP\""));
+        assert!(script.contains("mv \"$BACKUP\" \"$APP\""));
+        assert!(script.contains("osascript -e"));
+        assert!(script.contains("with administrator privileges"));
+        assert!(script.contains("open -n \"$APP\""));
+    }
+
+    #[test]
+    fn test_build_linux_update_scripts_tar_deb_rpm() {
+        let tar_script = build_linux_update_script(
+            Path::new("/home/u/.aitoolplus/updates/aitoolplus-linux-x86_64.tar.gz"),
+            Path::new("/home/u/.local/bin/aitoolplus"),
+            1001,
+        )
+        .unwrap();
+        assert!(tar_script.contains("PID=1001"));
+        assert!(tar_script.contains("mktemp -d /tmp/aitoolplus-tar.XXXXXX"));
+        assert!(tar_script.contains("tar -xzf \"$SRC\" -C \"$TMP\""));
+        assert!(tar_script.contains("mv -f \"$STAGED\" \"$DST_EXE\""));
+        assert!(tar_script.contains("pkexec install -m 755"));
+        assert!(tar_script.contains("nohup \"$DST_EXE\""));
+
+        let deb_script = build_linux_update_script(
+            Path::new("/home/u/.aitoolplus/updates/aitoolplus-linux-amd64.deb"),
+            Path::new("/usr/bin/aitoolplus"),
+            1002,
+        )
+        .unwrap();
+        assert!(deb_script.contains("PID=1002"));
+        assert!(deb_script.contains("TMP_PKG=\"/tmp/aitoolplus-update-$$.deb\""));
+        assert!(deb_script.contains("chmod 644 \"$TMP_PKG\""));
+        assert!(deb_script.contains("pkexec apt-get install -y --reinstall \"$TMP_PKG\""));
+        assert!(deb_script.contains("pkexec dpkg -i \"$TMP_PKG\""));
+        assert!(deb_script.contains("nohup \"$LAUNCH_EXE\""));
+
+        let rpm_script = build_linux_update_script(
+            Path::new("/home/u/.aitoolplus/updates/aitoolplus-linux-x86_64.rpm"),
+            Path::new("/usr/bin/aitoolplus"),
+            1003,
+        )
+        .unwrap();
+        assert!(rpm_script.contains("PID=1003"));
+        assert!(rpm_script.contains("TMP_PKG=\"/tmp/aitoolplus-update-$$.rpm\""));
+        assert!(rpm_script.contains("chmod 644 \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec dnf install -y --nogpgcheck \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec yum install -y --nogpgcheck \"$TMP_PKG\""));
+        assert!(rpm_script.contains("pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\""));
+        assert!(rpm_script.contains("nohup \"$LAUNCH_EXE\""));
     }
 }
 
