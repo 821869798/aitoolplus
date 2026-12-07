@@ -103,12 +103,16 @@ pub fn init_tray(
         .unwrap_or_else(|_| fallback_icon());
 
     #[cfg(target_os = "macos")]
-    let image = tray_icon::Icon::from_rgba(
-        crate::icon::macos_template_rgba(),
-        crate::icon::TEMPLATE_SIZE,
-        crate::icon::TEMPLATE_SIZE,
-    )
-    .expect("infallible macOS template icon");
+    let image = crate::icon::macos_tray_template_rgba()
+        .and_then(|(rgba, width, height)| tray_icon::Icon::from_rgba(rgba, width, height).ok())
+        .unwrap_or_else(|| {
+            tray_icon::Icon::from_rgba(
+                crate::icon::macos_template_rgba(),
+                crate::icon::TEMPLATE_SIZE,
+                crate::icon::TEMPLATE_SIZE,
+            )
+            .expect("infallible macOS template icon")
+        });
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let image = fallback_icon();

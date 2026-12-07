@@ -9,10 +9,10 @@ pub const SIZE: u32 = 32;
 pub const TEMPLATE_SIZE: u32 = 36;
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/aitoolplus_icon.png");
+static MACOS_TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../../../assets/tray_icon_macos_template.png");
 
-/// Decode the embedded application icon PNG into straight RGBA pixels.
-pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG));
+fn decode_png_rgba(png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
@@ -24,9 +24,28 @@ pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
             .chunks_exact(3)
             .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
             .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|ga| [ga[0], ga[0], ga[0], ga[1]])
+            .collect(),
+        png::ColorType::Grayscale => data
+            .iter()
+            .flat_map(|&g| [g, g, g, 255])
+            .collect(),
         _ => return None,
     };
     Some((rgba, info.width, info.height))
+}
+
+/// Decode the embedded application icon PNG into straight RGBA pixels.
+pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    decode_png_rgba(APP_ICON_PNG)
+}
+
+/// Decode the dedicated monochrome macOS menu bar template PNG into straight RGBA pixels.
+#[allow(dead_code)]
+pub fn macos_tray_template_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    decode_png_rgba(MACOS_TRAY_TEMPLATE_PNG)
 }
 
 /// Tile background color: modern AI ToolPlus blue.
@@ -177,5 +196,38 @@ mod tests {
             .filter(|&(x, y)| matches!(alpha_at(x, y), 1..=254))
             .count();
         assert!(partial > 8, "expected antialiased edges, found {partial} pixels");
+    }
+
+    #[test]
+    fn macos_tray_template_png_decodes_as_monochrome_36x36() {
+        let (rgba, width, height) =
+            macos_tray_template_rgba().expect("embedded macOS tray template PNG should decode");
+        assert_eq!(width, TEMPLATE_SIZE);
+        assert_eq!(height, TEMPLATE_SIZE);
+        assert_eq!(rgba.len(), (TEMPLATE_SIZE * TEMPLATE_SIZE * 4) as usize);
+
+        let mut solid_count = 0usize;
+        let mut aa_count = 0usize;
+        for chunk in rgba.chunks_exact(4) {
+            let a = chunk[3];
+            if a > 0 {
+                assert_eq!(chunk[0], 0);
+                assert_eq!(chunk[1], 0);
+                assert_eq!(chunk[2], 0);
+            }
+            if a == 255 {
+                solid_count += 1;
+            } else if a > 0 {
+                aa_count += 1;
+            }
+        }
+
+        let alpha_at = |x: u32, y: u32| -> u8 {
+            rgba[((y * width + x) * 4 + 3) as usize]
+        };
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(width - 1, height - 1), 0);
+        assert!(solid_count > 50, "expected solid foreground pixels, found {solid_count}");
+        assert!(aa_count > 50, "expected antialiased edge pixels, found {aa_count}");
     }
 }
