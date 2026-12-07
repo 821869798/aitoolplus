@@ -87,6 +87,7 @@ pub fn init_tray(
     let groups_state = Arc::new(Mutex::new(initial_groups.clone()));
     let groups_for_events = groups_state.clone();
 
+    #[cfg(not(target_os = "macos"))]
     let fallback_icon = || {
         if let Some((rgba, width, height)) = crate::icon::app_icon_rgba()
             && let Ok(icon) = tray_icon::Icon::from_rgba(rgba, width, height)
@@ -101,13 +102,22 @@ pub fn init_tray(
     let image = tray_icon::Icon::from_resource(1, Some((32, 32)))
         .unwrap_or_else(|_| fallback_icon());
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    let image = tray_icon::Icon::from_rgba(
+        crate::icon::macos_template_rgba(),
+        crate::icon::TEMPLATE_SIZE,
+        crate::icon::TEMPLATE_SIZE,
+    )
+    .expect("infallible macOS template icon");
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let image = fallback_icon();
 
     let menu = build_menu(&initial_groups).unwrap_or_default();
     let tray_icon = match tray_icon::TrayIconBuilder::new()
         .with_tooltip("AI ToolPlus")
         .with_icon(image)
+        .with_icon_as_template(cfg!(target_os = "macos"))
         .with_menu(Box::new(menu))
         .build()
     {

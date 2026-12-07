@@ -5,6 +5,8 @@
 //! Windows high-DPI notification areas.
 
 pub const SIZE: u32 = 32;
+/// 2x Retina pixel size for the 18pt macOS menu bar template icon.
+pub const TEMPLATE_SIZE: u32 = 36;
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/aitoolplus_icon.png");
 
@@ -58,6 +60,34 @@ pub fn rgba() -> Vec<u8> {
             for channel in rgb {
                 pixels.push((channel * 255.0).round().clamp(0.0, 255.0) as u8);
             }
+            pixels.push((alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    pixels
+}
+
+/// Render a monochrome alpha-only macOS menu bar template icon (`36x36` @2x Retina)
+/// with the rounded tile solid black and the inner `+` mark punched out.
+#[allow(dead_code)]
+pub fn macos_template_rgba() -> Vec<u8> {
+    let size = TEMPLATE_SIZE as f32;
+    let center = size / 2.0;
+    let mut pixels = Vec::with_capacity((TEMPLATE_SIZE * TEMPLATE_SIZE * 4) as usize);
+
+    for y in 0..TEMPLATE_SIZE {
+        for x in 0..TEMPLATE_SIZE {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+
+            let tile = rounded_rect(px, py, center, center, 15.0, 15.0, 7.2);
+            let h_bar = rounded_rect(px, py, center, center, 8.6, 2.6, 1.5);
+            let v_bar = rounded_rect(px, py, center, center, 2.6, 8.6, 1.5);
+            let mark = h_bar.max(v_bar);
+            let alpha = tile * (1.0 - mark);
+
+            pixels.push(0);
+            pixels.push(0);
+            pixels.push(0);
             pixels.push((alpha * 255.0).round().clamp(0.0, 255.0) as u8);
         }
     }
@@ -120,5 +150,32 @@ mod tests {
         assert_eq!(rgba.len(), (width * height * 4) as usize);
         let center = (((height / 2) * width + (width / 2)) * 4) as usize;
         assert_eq!(rgba[center + 3], 255);
+    }
+
+    #[test]
+    fn macos_template_icon_is_monochrome_with_plus_cutout() {
+        let data = macos_template_rgba();
+        assert_eq!(data.len(), (TEMPLATE_SIZE * TEMPLATE_SIZE * 4) as usize);
+
+        for chunk in data.chunks_exact(4) {
+            assert_eq!(chunk[0], 0);
+            assert_eq!(chunk[1], 0);
+            assert_eq!(chunk[2], 0);
+        }
+
+        let alpha_at = |x: u32, y: u32| -> u8 {
+            data[((y * TEMPLATE_SIZE + x) * 4 + 3) as usize]
+        };
+
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(TEMPLATE_SIZE - 1, TEMPLATE_SIZE - 1), 0);
+        assert_eq!(alpha_at(TEMPLATE_SIZE / 2, TEMPLATE_SIZE / 2), 0);
+        assert_eq!(alpha_at(8, 8), 255);
+
+        let partial = (0..TEMPLATE_SIZE)
+            .flat_map(|y| (0..TEMPLATE_SIZE).map(move |x| (x, y)))
+            .filter(|&(x, y)| matches!(alpha_at(x, y), 1..=254))
+            .count();
+        assert!(partial > 8, "expected antialiased edges, found {partial} pixels");
     }
 }
