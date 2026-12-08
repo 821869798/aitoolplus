@@ -290,6 +290,9 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
                 ws.i18n.t("usage.auto_refresh_turned_off").to_string()
             };
             ws.ui.toast(msg, false);
+            if ws.ui.usage_refresh_interval > 0 {
+                ws.catch_up_usage_if_due(cx, false);
+            }
             cx.notify();
         }));
 

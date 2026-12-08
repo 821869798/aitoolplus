@@ -678,28 +678,48 @@ impl Workspace {
             ws.ui.usage_data_dirty = true;
         }
 
-        // Session log usage sync background worker (parity with cc-switch periodic 60s sync)
+        // Session log usage & dashboard foreground refresh worker:
+        // Skips all disk/SQL work while minimized to tray or off the Usage page,
+        // and catches up immediately upon returning to foreground / Usage page.
         let weak_sync = cx.entity().downgrade();
         cx.spawn(async move |_this, cx| {
-            // Initial sync 3 seconds after startup
+            // Initial sync 3 seconds after startup only if visibly on Usage page.
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))
                 .await;
-            let _ = weak_sync.update(cx, |ws, cx| {
-                if ws.settings.usage_auto_scan_sessions {
-                    ws.trigger_session_sync(cx, false);
-                }
-            });
+            if crate::window_on_screen() {
+                let _ = weak_sync.update(cx, |ws, cx| {
+                    if ws.page == Page::Usage && ws.settings.usage_auto_scan_sessions {
+                        ws.trigger_session_sync(cx, false);
+                    }
+                });
+            }
 
-            // Periodic sync loop every 60 seconds
+            // Wake every 10s so Usage Auto: 10s / 30s / 60s all work when foregrounded,
+            // while remaining zero-cost (without even touching UI context) in tray.
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_secs(60))
+                    .timer(std::time::Duration::from_secs(10))
                     .await;
+                if !crate::window_on_screen() {
+                    continue;
+                }
                 let active = weak_sync
                     .update(cx, |ws, cx| {
-                        if ws.settings.usage_auto_scan_sessions {
+                        let now = std::time::Instant::now();
+                        let decision = decide_periodic_usage_tick(
+                            crate::window_on_screen(),
+                            ws.page,
+                            ws.settings.usage_auto_scan_sessions,
+                            ws.ui.usage_refresh_interval,
+                            ws.ui.usage_last_sync_at,
+                            ws.ui.usage_last_refresh_at,
+                            now,
+                        );
+                        if decision.run_session_sync {
                             ws.trigger_session_sync(cx, false);
+                        } else if decision.run_dashboard_refresh {
+                            ws.refresh_usage_data(cx);
                         }
                     })
                     .is_ok();
@@ -753,18 +773,125 @@ impl Workspace {
         self.ui.on_page_change(page, cx);
         if page == Page::Usage {
             self.ui.usage_load_failed = false;
-            self.refresh_usage_data(cx);
-            if self.settings.usage_auto_scan_sessions {
-                self.trigger_session_sync(cx, false);
-            }
+            self.catch_up_usage_if_due(cx, true);
         }
-        if page == Page::Antigravity && self.settings.antigravity_auto_sync {
-            self.trigger_antigravity_active_sync(cx);
+        if page == Page::Antigravity {
+            self.catch_up_antigravity_if_due(cx);
         }
         cx.notify();
     }
 
+    pub fn catch_up_usage_if_due(&mut self, cx: &mut Context<Self>, is_page_entry: bool) {
+        let now = std::time::Instant::now();
+        let decision = decide_usage_catchup(
+            self.page,
+            is_page_entry,
+            self.ui.usage_summary.is_some(),
+            self.ui.usage_data_dirty,
+            self.settings.usage_auto_scan_sessions,
+            self.ui.usage_refresh_interval,
+            self.ui.usage_last_sync_at,
+            self.ui.usage_last_refresh_at,
+            now,
+        );
+        if decision.run_dashboard_refresh {
+            self.refresh_usage_data(cx);
+        }
+        if decision.run_session_sync {
+            self.trigger_session_sync(cx, false);
+        }
+    }
+
+    pub fn catch_up_antigravity_if_due(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let decision = decide_antigravity_catchup(
+            self.page,
+            self.settings.antigravity_auto_sync,
+            self.settings.antigravity_auto_refresh,
+            self.ui.antigravity_refreshing_all,
+            self.ui.antigravity_last_sync_at,
+            self.settings.last_antigravity_refresh_time.as_deref(),
+            self.settings.antigravity_refresh_interval_minutes,
+            now,
+        );
+        if decision.run_active_sync {
+            self.trigger_antigravity_active_sync(cx);
+        }
+        if decision.run_quota_refresh {
+            self.trigger_antigravity_quota_refresh_if_due(cx);
+        }
+    }
+
+    /// Called when the window becomes active / restored from tray to immediately
+    /// catch up any overdue refresh for the currently visible page.
+    pub fn on_foreground_activated(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Usage => self.catch_up_usage_if_due(cx, false),
+            Page::Antigravity => self.catch_up_antigravity_if_due(cx),
+            _ => {}
+        }
+    }
+
+    pub fn trigger_antigravity_quota_refresh_if_due(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.settings.antigravity_auto_refresh || self.ui.antigravity_refreshing_all {
+            return false;
+        }
+        if !aitoolplus_core::antigravity::is_auto_refresh_due(
+            self.settings.last_antigravity_refresh_time.as_deref(),
+            self.settings.antigravity_refresh_interval_minutes,
+        ) {
+            return false;
+        }
+        let accounts = if let Some(ref s) = self.ui.antigravity_store {
+            s.accounts.clone()
+        } else {
+            let mut store = aitoolplus_core::antigravity::load_store(&self.paths.app_data);
+            aitoolplus_core::antigravity::sync_store_active_flags(&self.paths.home, &mut store);
+            let acc = store.accounts.clone();
+            self.ui.antigravity_store = Some(store);
+            acc
+        };
+        if accounts.is_empty() {
+            return false;
+        }
+
+        self.ui.antigravity_refreshing_all = true;
+        let app_data = self.paths.app_data.clone();
+        let home_dir = self.paths.home.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_this, cx| {
+            let updated_accounts = cx
+                .background_spawn(async move {
+                    let mut s = aitoolplus_core::antigravity::AntigravityStore {
+                        accounts,
+                        ..Default::default()
+                    };
+                    aitoolplus_core::antigravity::refresh_all_quotas(&mut s);
+                    s.accounts
+                })
+                .await;
+
+            let _ = weak.update(cx, |ws: &mut Workspace, cx| {
+                ws.ui.antigravity_refreshing_all = false;
+                if let Some(s) = &mut ws.ui.antigravity_store {
+                    s.accounts = updated_accounts;
+                    aitoolplus_core::antigravity::sync_store_active_flags(&home_dir, s);
+                    let _ = aitoolplus_core::antigravity::save_store(&app_data, s);
+                }
+                ws.settings.last_antigravity_refresh_time =
+                    Some(chrono::Utc::now().to_rfc3339());
+                (ws.callbacks.save_settings)(&ws.settings);
+                if crate::window_on_screen() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
     pub fn trigger_antigravity_active_sync(&mut self, cx: &mut Context<Self>) {
+        self.ui.antigravity_last_sync_at = Some(std::time::Instant::now());
         let app_data = self.paths.app_data.clone();
         let home_dir = self.paths.home.clone();
         let lock_cli = self.settings.antigravity_lock_cli;
@@ -2325,6 +2452,7 @@ impl Workspace {
         }
         self.ui.usage_refresh_pending = false;
         self.ui.usage_data_dirty = false;
+        self.ui.usage_last_refresh_at = Some(std::time::Instant::now());
         let Some(db) = self.ensure_usage_db() else {
             return;
         };
@@ -2522,6 +2650,7 @@ impl Workspace {
             return;
         }
         self.ui.usage_syncing = true;
+        self.ui.usage_last_sync_at = Some(std::time::Instant::now());
         if notify_toast || (crate::window_on_screen() && self.page == Page::Usage) {
             cx.notify();
         }
@@ -2551,9 +2680,17 @@ impl Workspace {
                 let mut should_notify = show_usage_ui;
                 match res {
                     Ok(rep) => {
+                        let refresh_overdue = show_usage_ui
+                            && ws.ui.usage_refresh_interval > 0
+                            && is_interval_elapsed(
+                                ws.ui.usage_last_refresh_at,
+                                std::time::Instant::now(),
+                                ws.ui.usage_refresh_interval as u64,
+                            );
                         if notify_toast
                             || (rep.imported > 0 && show_usage_ui)
                             || (show_usage_ui && ws.ui.usage_summary.is_none())
+                            || refresh_overdue
                         {
                             ws.refresh_usage_data(cx);
                         } else if rep.imported > 0 {
@@ -3133,9 +3270,275 @@ impl Workspace {
     }
 }
 
+pub fn is_interval_elapsed(
+    last: Option<std::time::Instant>,
+    now: std::time::Instant,
+    interval_secs: u64,
+) -> bool {
+    if interval_secs == 0 {
+        return false;
+    }
+    match last {
+        None => true,
+        Some(prev) => now.saturating_duration_since(prev) >= std::time::Duration::from_secs(interval_secs),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UsageRefreshDecision {
+    pub run_session_sync: bool,
+    pub run_dashboard_refresh: bool,
+}
+
+pub fn decide_periodic_usage_tick(
+    window_visible: bool,
+    page: Page,
+    auto_scan_sessions: bool,
+    refresh_interval_secs: u32,
+    last_sync_at: Option<std::time::Instant>,
+    last_refresh_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> UsageRefreshDecision {
+    if !window_visible || page != Page::Usage || refresh_interval_secs == 0 {
+        return UsageRefreshDecision::default();
+    }
+    let interval = refresh_interval_secs as u64;
+    UsageRefreshDecision {
+        run_session_sync: auto_scan_sessions && is_interval_elapsed(last_sync_at, now, interval),
+        run_dashboard_refresh: is_interval_elapsed(last_refresh_at, now, interval),
+    }
+}
+
+pub fn decide_usage_catchup(
+    page: Page,
+    is_page_entry: bool,
+    has_summary: bool,
+    data_dirty: bool,
+    auto_scan_sessions: bool,
+    refresh_interval_secs: u32,
+    last_sync_at: Option<std::time::Instant>,
+    last_refresh_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> UsageRefreshDecision {
+    if page != Page::Usage {
+        return UsageRefreshDecision::default();
+    }
+    let run_dashboard_refresh = !has_summary
+        || data_dirty
+        || (refresh_interval_secs > 0
+            && is_interval_elapsed(last_refresh_at, now, refresh_interval_secs as u64));
+    let run_session_sync = if !auto_scan_sessions {
+        false
+    } else if refresh_interval_secs > 0 {
+        is_interval_elapsed(last_sync_at, now, refresh_interval_secs as u64)
+    } else {
+        is_page_entry && is_interval_elapsed(last_sync_at, now, 60)
+    };
+    UsageRefreshDecision {
+        run_session_sync,
+        run_dashboard_refresh,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AntigravityRefreshDecision {
+    pub run_active_sync: bool,
+    pub run_quota_refresh: bool,
+}
+
+pub fn should_run_antigravity_periodic(window_visible: bool, page: Page) -> bool {
+    window_visible && page == Page::Antigravity
+}
+
+pub fn decide_antigravity_catchup(
+    page: Page,
+    auto_sync: bool,
+    auto_refresh: bool,
+    refreshing_all: bool,
+    last_sync_at: Option<std::time::Instant>,
+    last_quota_refresh_rfc3339: Option<&str>,
+    quota_interval_minutes: u32,
+    now: std::time::Instant,
+) -> AntigravityRefreshDecision {
+    if page != Page::Antigravity {
+        return AntigravityRefreshDecision::default();
+    }
+    AntigravityRefreshDecision {
+        run_active_sync: auto_sync && is_interval_elapsed(last_sync_at, now, 5),
+        run_quota_refresh: auto_refresh
+            && !refreshing_all
+            && aitoolplus_core::antigravity::is_auto_refresh_due(
+                last_quota_refresh_rfc3339,
+                quota_interval_minutes,
+            ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_usage_tick_skips_in_tray_and_off_page() {
+        let now = std::time::Instant::now();
+        // Hidden in tray -> must skip both scan and dashboard SQL
+        assert_eq!(
+            decide_periodic_usage_tick(false, Page::Usage, true, 10, None, None, now),
+            UsageRefreshDecision::default()
+        );
+        // Visible but on another page -> must skip both
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Antigravity, true, 10, None, None, now),
+            UsageRefreshDecision::default()
+        );
+        // Visible on Usage, Auto Off -> must skip periodic ticks
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Usage, true, 0, None, None, now),
+            UsageRefreshDecision::default()
+        );
+    }
+
+    #[test]
+    fn periodic_usage_tick_respects_10s_30s_60s_and_cooldown() {
+        let t0 = std::time::Instant::now();
+        let t_9s = t0 + std::time::Duration::from_secs(9);
+        let t_10s = t0 + std::time::Duration::from_secs(10);
+        let t_30s = t0 + std::time::Duration::from_secs(30);
+
+        // At 9s for a 10s interval -> still fresh, skip
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Usage, true, 10, Some(t0), Some(t0), t_9s),
+            UsageRefreshDecision::default()
+        );
+        // At 10s for a 10s interval -> fires both
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Usage, true, 10, Some(t0), Some(t0), t_10s),
+            UsageRefreshDecision {
+                run_session_sync: true,
+                run_dashboard_refresh: true,
+            }
+        );
+        // At 10s for a 30s interval -> fresh; at 30s with auto_scan=false -> only dashboard
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Usage, false, 30, Some(t0), Some(t0), t_10s),
+            UsageRefreshDecision::default()
+        );
+        assert_eq!(
+            decide_periodic_usage_tick(true, Page::Usage, false, 30, Some(t0), Some(t0), t_30s),
+            UsageRefreshDecision {
+                run_session_sync: false,
+                run_dashboard_refresh: true,
+            }
+        );
+    }
+
+    #[test]
+    fn usage_foreground_catchup_fires_when_overdue_and_skips_when_fresh() {
+        let t0 = std::time::Instant::now();
+        let t_5s = t0 + std::time::Duration::from_secs(5);
+        let t_35s = t0 + std::time::Duration::from_secs(35);
+
+        // Fresh (5s < 30s) returning to foreground -> skip
+        assert_eq!(
+            decide_usage_catchup(Page::Usage, false, true, false, true, 30, Some(t0), Some(t0), t_5s),
+            UsageRefreshDecision::default()
+        );
+        // Overdue (35s >= 30s) returning from tray -> immediate catch-up
+        assert_eq!(
+            decide_usage_catchup(Page::Usage, false, true, false, true, 30, Some(t0), Some(t0), t_35s),
+            UsageRefreshDecision {
+                run_session_sync: true,
+                run_dashboard_refresh: true,
+            }
+        );
+        // Dirty data even before interval -> dashboard refresh fires immediately
+        assert_eq!(
+            decide_usage_catchup(Page::Usage, false, true, true, true, 30, Some(t0), Some(t0), t_5s),
+            UsageRefreshDecision {
+                run_session_sync: false,
+                run_dashboard_refresh: true,
+            }
+        );
+        // Auto Off on page entry respects 60s cooldown, and skips on plain focus
+        assert_eq!(
+            decide_usage_catchup(Page::Usage, false, true, false, true, 0, None, None, t_5s),
+            UsageRefreshDecision::default()
+        );
+        assert_eq!(
+            decide_usage_catchup(Page::Usage, true, true, false, true, 0, None, None, t_5s),
+            UsageRefreshDecision {
+                run_session_sync: true,
+                run_dashboard_refresh: false,
+            }
+        );
+    }
+
+    #[test]
+    fn antigravity_periodic_gate_and_foreground_catchup_overdue_vs_fresh() {
+        assert!(!should_run_antigravity_periodic(false, Page::Antigravity));
+        assert!(!should_run_antigravity_periodic(true, Page::Usage));
+        assert!(should_run_antigravity_periodic(true, Page::Antigravity));
+
+        let t0 = std::time::Instant::now();
+        let t_2s = t0 + std::time::Duration::from_secs(2);
+        let t_10s = t0 + std::time::Duration::from_secs(10);
+        let recent_quota = chrono::Utc::now().to_rfc3339();
+        let old_quota = (chrono::Utc::now() - chrono::Duration::minutes(20)).to_rfc3339();
+
+        // Wrong page -> nothing runs
+        assert_eq!(
+            decide_antigravity_catchup(Page::Usage, true, true, false, None, None, 15, t_10s),
+            AntigravityRefreshDecision::default()
+        );
+        // Fresh sync (2s < 5s) and recent quota -> both skipped
+        assert_eq!(
+            decide_antigravity_catchup(
+                Page::Antigravity,
+                true,
+                true,
+                false,
+                Some(t0),
+                Some(&recent_quota),
+                15,
+                t_2s
+            ),
+            AntigravityRefreshDecision::default()
+        );
+        // Overdue sync (10s >= 5s) + overdue quota (20m >= 15m) on tray restore -> both fire immediately
+        assert_eq!(
+            decide_antigravity_catchup(
+                Page::Antigravity,
+                true,
+                true,
+                false,
+                Some(t0),
+                Some(&old_quota),
+                15,
+                t_10s
+            ),
+            AntigravityRefreshDecision {
+                run_active_sync: true,
+                run_quota_refresh: true,
+            }
+        );
+        // Already refreshing_all -> do not double-trigger quota refresh
+        assert_eq!(
+            decide_antigravity_catchup(
+                Page::Antigravity,
+                true,
+                true,
+                true,
+                Some(t0),
+                Some(&old_quota),
+                15,
+                t_10s
+            ),
+            AntigravityRefreshDecision {
+                run_active_sync: true,
+                run_quota_refresh: false,
+            }
+        );
+    }
 
     #[test]
     fn test_system_dark_mode_parsers_macos_and_linux() {

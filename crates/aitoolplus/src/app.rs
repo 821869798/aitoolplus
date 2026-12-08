@@ -450,6 +450,9 @@ pub fn open_main_window(
     };
 
     let start_minimized = settings.start_minimized;
+    if start_minimized {
+        aitoolplus_ui::set_window_on_screen(false);
+    }
     let handle = cx.open_window(options, |window, cx| {
         // Persist settings on each change (KB file; sync write is fine).
         let settings_file = settings_file.clone();
@@ -520,18 +523,12 @@ pub fn open_main_window(
         });
         window.focus(&workspace.read(cx).focus_handle(cx), cx);
         // Antigravity-Manager Parity (`Accounts.tsx:271-275`): re-sync active clients on window focus,
-        // and catch up any deferred Usage dashboard refresh when activating on the Usage page.
+        // and immediately catch up any overdue Usage / Antigravity refresh when returning to foreground.
         workspace.update(cx, |_ws, cx| {
             cx.observe_window_activation(window, |ws, window, cx| {
                 if window.is_window_active() {
-                    if ws.page == aitoolplus_ui::pages::Page::Antigravity
-                        && ws.settings.antigravity_auto_sync
-                    {
-                        ws.trigger_antigravity_active_sync(cx);
-                    }
-                    if ws.page == aitoolplus_ui::pages::Page::Usage && ws.ui.usage_data_dirty {
-                        ws.refresh_usage_data(cx);
-                    }
+                    aitoolplus_ui::set_window_on_screen(true);
+                    ws.on_foreground_activated(cx);
                 }
             })
             .detach();
@@ -616,7 +613,6 @@ pub fn open_main_window(
         // CC-Switch & Antigravity-Manager Parity: Background maintenance timer running while the app is alive
         let periodic_workspace = workspace.downgrade();
         cx.spawn(async move |cx| {
-            let mut periodic_store_cache: Option<AntigravityStoreCache> = None;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
@@ -627,14 +623,9 @@ pub fn open_main_window(
                             !ws.ui.backup_busy,
                             ws.paths.clone(),
                             ws.settings.clone(),
+                            ws.page,
                             ws.settings.antigravity_auto_refresh,
-                            ws.settings.antigravity_refresh_interval_minutes,
                             ws.settings.antigravity_auto_sync,
-                            ws.settings.antigravity_lock_cli,
-                            ws.settings.antigravity_locked_cli_account_id.clone(),
-                            ws.paths.app_data.clone(),
-                            ws.paths.home.clone(),
-                            ws.settings.last_antigravity_refresh_time.clone(),
                         )
                     })
                 });
@@ -643,14 +634,9 @@ pub fn open_main_window(
                     backup_idle,
                     paths,
                     mut settings,
+                    current_page,
                     ag_auto_refresh,
-                    ag_interval,
                     ag_auto_sync,
-                    ag_lock_cli,
-                    ag_locked_cli_id,
-                    app_data,
-                    home_dir,
-                    last_refresh,
                 )) = check
                 else {
                     break;
@@ -714,94 +700,26 @@ pub fn open_main_window(
                     }
                 }
 
-                let is_due = ag_auto_refresh
-                    && aitoolplus_core::antigravity::is_auto_refresh_due(
-                        last_refresh.as_deref(),
-                        ag_interval,
-                    );
-
-                if ag_auto_sync || ag_lock_cli || is_due {
-                    let weak_ws = periodic_workspace.clone();
-                    let (updated, next_cache) = cx
-                        .background_spawn(async move {
-                            let _ = load_antigravity_store_cached(
-                                &app_data,
-                                &mut periodic_store_cache,
-                            );
-                            let Some(ref mut cached) = periodic_store_cache else {
-                                return (None, periodic_store_cache);
-                            };
-                            let mut changed = false;
-
-                            if ag_lock_cli {
-                                if let Some(ref lid) = ag_locked_cli_id {
-                                    if aitoolplus_core::antigravity::enforce_locked_cli_keyring(
-                                        &home_dir,
-                                        &cached.store,
-                                        lid,
-                                    )
-                                    .unwrap_or(false)
-                                    {
-                                        changed = true;
-                                    }
-                                }
+                // Skip Antigravity auto-sync and quota HTTP refreshes in tray or off-page
+                // (antigravity_lock_cli continues in the dedicated 10s guard loop above).
+                if aitoolplus_ui::workspace::should_run_antigravity_periodic(
+                    aitoolplus_ui::window_on_screen(),
+                    current_page,
+                ) && (ag_auto_sync || ag_auto_refresh)
+                {
+                    let _ = cx.update(|cx| {
+                        let _ = periodic_workspace.update(cx, |ws, cx| {
+                            if ag_auto_sync {
+                                ws.trigger_antigravity_active_sync(cx);
                             }
-
-                            // Auto-sync active account from system
-                            if ag_auto_sync
-                                && aitoolplus_core::antigravity::auto_sync_active_account(
-                                    &home_dir,
-                                    &mut cached.store,
-                                )
-                            {
-                                changed = true;
+                            if ag_auto_refresh {
+                                ws.trigger_antigravity_quota_refresh_if_due(cx);
                             }
-
-                            // Auto-refresh quotas if due
-                            if is_due && !cached.store.accounts.is_empty() {
-                                let count = aitoolplus_core::antigravity::refresh_all_quotas(
-                                    &mut cached.store,
-                                );
-                                if count > 0 {
-                                    changed = true;
-                                }
-                            }
-
-                            let res = if changed {
-                                let _ = aitoolplus_core::antigravity::save_store(
-                                    &app_data,
-                                    &cached.store,
-                                );
-                                cached.mtime = antigravity_store_mtime(&app_data);
-                                Some((cached.store.clone(), is_due))
-                            } else if is_due {
-                                Some((cached.store.clone(), true))
-                            } else {
-                                None
-                            };
-                            (res, periodic_store_cache)
-                        })
-                        .await;
-                    periodic_store_cache = next_cache;
-
-                    if let Some((store, refreshed)) = updated {
-                        let _ = cx.update(|cx| {
-                            weak_ws.update(cx, |ws, cx| {
-                                ws.ui.antigravity_store = Some(store);
-                                if refreshed {
-                                    ws.settings.last_antigravity_refresh_time =
-                                        Some(chrono::Utc::now().to_rfc3339());
-                                    (ws.callbacks.save_settings)(&ws.settings);
-                                }
-                                if aitoolplus_ui::window_on_screen() {
-                                    cx.notify();
-                                }
-                            })
                         });
-                    }
+                    });
                 }
 
-                // Keep tray working set trimmed after 60s background scans & refreshes.
+                // Keep tray working set trimmed after 60s maintenance ticks.
                 if !aitoolplus_ui::window_on_screen() {
                     trim_working_set();
                 }

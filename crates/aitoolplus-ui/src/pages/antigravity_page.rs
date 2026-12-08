@@ -192,42 +192,7 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
     let accounts = &store.accounts;
 
     // CC-Switch & Antigravity-Manager Parity: Auto-refresh on page entry if due
-    if ws.settings.antigravity_auto_refresh
-        && !ws.ui.antigravity_refreshing_all
-        && !accounts.is_empty()
-        && aitoolplus_core::antigravity::is_auto_refresh_due(
-            ws.settings.last_antigravity_refresh_time.as_deref(),
-            ws.settings.antigravity_refresh_interval_minutes,
-        )
-    {
-        ws.ui.antigravity_refreshing_all = true;
-        let accounts_to_refresh = accounts.clone();
-        let app_data = ws.paths.app_data.clone();
-        let home_dir = ws.paths.home.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_this, cx| {
-            let updated_accounts = cx.background_spawn(async move {
-                let mut s = aitoolplus_core::antigravity::AntigravityStore {
-                    accounts: accounts_to_refresh,
-                    ..Default::default()
-                };
-                aitoolplus_core::antigravity::refresh_all_quotas(&mut s);
-                s.accounts
-            }).await;
-
-            let _ = weak.update(cx, |ws: &mut Workspace, cx| {
-                ws.ui.antigravity_refreshing_all = false;
-                if let Some(s) = &mut ws.ui.antigravity_store {
-                    s.accounts = updated_accounts;
-                    sync_store_active_flags(&home_dir, s);
-                    let _ = save_store(&app_data, s);
-                }
-                ws.settings.last_antigravity_refresh_time = Some(chrono::Utc::now().to_rfc3339());
-                (ws.callbacks.save_settings)(&ws.settings);
-                cx.notify();
-            });
-        }).detach();
-    }
+    ws.trigger_antigravity_quota_refresh_if_due(cx);
 
     let add_label = i.t("antigravity.add_account_2");
     let refresh_all_label = i.t("antigravity.refresh_all_quotas");
