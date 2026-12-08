@@ -896,8 +896,9 @@ fn begin_tx_once(conn: &Connection, in_tx: &mut bool) {
 pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncResult, String> {
     let mut report = SessionSyncResult::default();
     let pricing = PricingTable::load(conn);
-    let cursors = load_cursors(conn);
+    let mut cursors = load_cursors(conn);
     let mut in_tx = false;
+    let reindex_pi = sync_pi_agy_bindings(conn, paths, &cursors, &mut in_tx, &mut report)?;
 
     // 1. Pi (~/.pi/agent/sessions/**/*.jsonl) & OhMyPi (~/.omp/agent/sessions/**/*.jsonl)
     for (tool, app_type, req_prefix, fallback_provider, dedup_ns) in [
@@ -921,6 +922,10 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
         let mut sorted = files;
         sorted.sort();
         for path in sorted {
+            // 首次读到桥接映射时，从旧版已扫描的 Pi 会话补齐回合起点
+            if tool == ToolId::Pi && reindex_pi {
+                cursors.remove(path.to_string_lossy().as_ref());
+            }
             sync_file_step(
                 conn,
                 &cursors,
@@ -1238,6 +1243,49 @@ fn sync_file_step<F>(
 // ---------------------------------------------------------------------------
 // 1. Pi & OhMyPi
 // ---------------------------------------------------------------------------
+
+// 保留已见过的绑定：压缩或切换引擎会轮换原生会话，但不会改变历史用量
+fn sync_pi_agy_bindings(
+    conn: &Connection,
+    paths: &Paths,
+    cursors: &HashMap<String, CursorRow>,
+    in_tx: &mut bool,
+    report: &mut SessionSyncResult,
+) -> Result<bool, String> {
+    let path = paths.tool_root(ToolId::Pi).join("antigravity-bridge/sessions.json");
+    let stamp = FileStamp::from_path(&path);
+    let key = path.to_string_lossy();
+    let cursor = cursors.get(key.as_ref());
+    if stamp.byte_size == 0 || cursor.is_some_and(|c| stamp.matches(c)) {
+        return Ok(false);
+    }
+    let file = File::open(&path).map_err(|e| e.to_string());
+    let bindings = file.and_then(|f| {
+        serde_json::from_reader::<_, serde_json::Map<String, Value>>(BufReader::new(f))
+            .map_err(|e| e.to_string())
+    });
+    let bindings = match bindings {
+        Ok(bindings) => bindings,
+        Err(e) => {
+            report.errors.push(format!("读取 Pi/Antigravity 会话映射失败: {e}"));
+            return Ok(false);
+        }
+    };
+    begin_tx_once(conn, in_tx);
+    let mut insert = conn.prepare_cached(
+        "INSERT OR IGNORE INTO pi_agy_bindings (pi_session, agy_session) VALUES (?1, ?2)",
+    ).map_err(|e| e.to_string())?;
+    for (key, value) in bindings {
+        let Some(sid) = key.strip_prefix("sid:") else { continue };
+        let sid = sid.strip_suffix("@lean").unwrap_or(sid);
+        let sid = sid.strip_suffix("@acp").unwrap_or(sid);
+        if !sid.is_empty() && let Some(cid) = nonempty_str(value.get("conversationId")) {
+            insert.execute(params![sid, cid]).map_err(|e| e.to_string())?;
+        }
+    }
+    save_cursor(conn, &key, stamp, 0);
+    Ok(cursor.is_none())
+}
 
 fn hash_field(h: &mut Sha256, bytes: &[u8]) {
     h.update((bytes.len() as u64).to_be_bytes());
@@ -1558,9 +1606,8 @@ fn ingest_pi_compatible(
             .unwrap_or(&model)
             .to_string();
 
-        let created_at = val
-            .get("timestamp")
-            .and_then(parse_any_timestamp)
+        let finished_at = val.get("timestamp").and_then(parse_any_timestamp);
+        let created_at = finished_at
             .or_else(|| msg_opt.and_then(|m| m.get("timestamp").and_then(parse_any_timestamp)))
             .or(session_ts)
             .unwrap_or(file_ts);
@@ -1601,6 +1648,21 @@ fn ingest_pi_compatible(
             update_if_higher_output: false,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
+        // 不以 provider 名称判断：工具结果可能继承父回合的 provider，却不是桥接请求
+        if app_type == "pi" && kind == "assistant"
+            && let Some(msg) = msg_opt
+            && nonempty_str(msg.get("api")) == Some("agy-bridge")
+            && let Some(start) = msg.get("timestamp").and_then(parse_any_timestamp)
+            && finished_at.is_some_and(|end| start > 0 && start <= end)
+            && (inp > 0 || out > 0 || cr > 0 || cw > 0)
+        {
+            let saved = conn.prepare_cached(
+                "INSERT OR IGNORE INTO pi_agy_turns (request_id, started_at) VALUES (?1, ?2)",
+            ).and_then(|mut s| s.execute(params![rec.request_id, start]));
+            if let Err(e) = saved {
+                report.errors.push(format!("记录 Pi/Antigravity 回合失败: {e}"));
+            }
+        }
     }
 
     line_num
@@ -4835,6 +4897,72 @@ mod tests {
     use super::*;
     use crate::usage::UsageDb;
     use tempfile::tempdir;
+
+    #[test]
+    fn pi_agy_bridge_prefers_native_steps_only_in_combined_usage() {
+        let tmp = tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"), tmp.path().join("data"));
+        let pi = paths.tool_root(ToolId::Pi);
+        let db = UsageDb::open(&paths).unwrap();
+        let summary = |app| db.get_usage_summary(None, None, app, None, None).unwrap();
+        fs::create_dir_all(pi.join("sessions")).unwrap();
+        fs::write(pi.join("sessions/test.jsonl"), concat!(
+            r#"{"type":"session","id":"pi-test"}"#, "\n",
+            r#"{"type":"message","id":"covered","timestamp":1800000030,"message":{"role":"assistant","api":"agy-bridge","provider":"antigravity","model":"gemini-4-neon","timestamp":1800000001000,"usage":{"input":900,"output":20,"cacheRead":80}}}"#, "\n",
+            r#"{"type":"message","id":"pi-only","timestamp":1800000050,"message":{"role":"assistant","api":"agy-bridge","provider":"antigravity","model":"gemini-4-neon","timestamp":1800000040000,"usage":{"input":25,"output":5}}}"#, "\n",
+            r#"{"type":"message","id":"not-bridge","timestamp":1800000028,"message":{"role":"assistant","api":"other","provider":"antigravity","model":"gemini-4-neon","timestamp":1800000001000,"usage":{"input":11,"output":2}}}"#, "\n",
+        )).unwrap();
+        db.sync_session_usage(&paths).unwrap();
+        assert_eq!(summary(None).real_total_tokens, 1043);
+
+        let native = paths.home.join(".gemini/antigravity-cli/brain");
+        for (cid, lines) in [
+            ("agy-test", concat!(
+                r#"{"step_index":1,"created_at":1800000010,"model":"Gemini 4 Neon (High)","input_tokens":100,"output_tokens":10,"cache_read_tokens":40}"#, "\n",
+                r#"{"step_index":2,"created_at":1800000020,"model":"Gemini 4 Neon (High)","input_tokens":30,"output_tokens":5,"cache_read_tokens":20}"#, "\n",
+            )),
+            ("unrelated", r#"{"step_index":1,"created_at":1800000042,"model":"Gemini 4 Neon","input_tokens":7,"output_tokens":3}"#),
+        ] {
+            let logs = native.join(cid).join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("transcript.jsonl"), lines).unwrap();
+        }
+        db.sync_session_usage(&paths).unwrap();
+        assert_eq!(summary(None).real_total_tokens, 1258, "no binding yet");
+
+        // 模拟升级：已有请求和扫描游标，但旧版没有保存桥接回合起点
+        db.connect().unwrap().execute("DELETE FROM pi_agy_turns", []).unwrap();
+        let map = pi.join("antigravity-bridge/sessions.json");
+        fs::create_dir_all(map.parent().unwrap()).unwrap();
+        fs::write(&map, r#"{"sid:pi-test@acp@lean":{"conversationId":"agy-test"},"cwd:pi-test":{"conversationId":"unrelated"}}"#).unwrap();
+        let report = db.sync_session_usage(&paths).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.imported, 0);
+        let all = summary(Some("all"));
+        assert_eq!((all.total_requests, all.real_total_tokens), (5, 258));
+        assert_eq!((all.total_input_tokens, all.total_output_tokens, all.total_cache_read_tokens), (173, 25, 60));
+        assert_eq!(summary(Some("pi")).real_total_tokens, 1043);
+        assert_eq!(summary(Some("agy")).real_total_tokens, 215);
+        let allowed = ["pi".to_string()];
+        assert_eq!(db.get_usage_summary_scoped(None, None, None, Some(&allowed), None, None).unwrap().real_total_tokens, 1043);
+        let logs = db.get_request_logs(&Default::default(), 0, 20).unwrap();
+        assert_eq!(u64::from(logs.total), all.total_requests);
+        assert_eq!(logs.data.len(), 5);
+        assert!(!logs.data.iter().any(|r| r.input_tokens == 900));
+        let providers = db.get_provider_stats(None, None, None, None, None).unwrap();
+        let models = db.get_model_stats(None, None, None, None, None).unwrap();
+        assert_eq!(providers.iter().map(|p| p.total_tokens).sum::<u64>(), 258);
+        assert_eq!(models.iter().map(|m| m.total_tokens).sum::<u64>(), 258);
+        let trends = db.get_daily_trends(Some(1800000000), Some(1800000060), None, None, None).unwrap();
+        assert_eq!(trends.iter().map(|t| t.total_tokens).sum::<u64>(), 258);
+        let apps = db.get_usage_summary_by_app(None, None, None, None).unwrap();
+        assert_eq!(apps.iter().map(|a| a.summary.real_total_tokens).sum::<u64>(), 258);
+
+        // 映射轮换后，已经核对过的历史回合仍只算一次
+        fs::write(map, r#"{"sid:pi-test":{"conversationId":"next"}}"#).unwrap();
+        db.sync_session_usage(&paths).unwrap();
+        assert_eq!(summary(None).real_total_tokens, 258);
+    }
 
     #[test]
     fn test_pi_and_omp_sessions_rfc3339_fork_dedup_and_incremental_append() {
