@@ -221,6 +221,9 @@ fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) 
                 if mirrored.starts_with("https://") || mirrored.starts_with("http://") {
                     push_unique(mirrored);
                 }
+                if static_url.starts_with("https://github.com/") {
+                    push_unique(format!("https://gh-proxy.org/{static_url}"));
+                }
                 push_unique(api.to_string());
                 push_unique(static_url);
             }
@@ -229,6 +232,7 @@ fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) 
                 push_unique(static_url.clone());
                 if static_url.starts_with("https://github.com/") {
                     push_unique(format!("https://gh-proxy.com/{static_url}"));
+                    push_unique(format!("https://gh-proxy.org/{static_url}"));
                 }
             }
         }
@@ -305,9 +309,11 @@ pub fn check_latest_at(api: &str, current_version: &str) -> Result<UpdateInfo, S
                     return Ok(info);
                 }
                 if static_url.starts_with("https://github.com/") {
-                    let mirror_url = format!("https://gh-proxy.com/{static_url}");
-                    if let Ok(info) = check_latest_at_single(&mirror_url, current_version) {
-                        return Ok(info);
+                    for prefix in ["https://gh-proxy.com/", "https://gh-proxy.org/"] {
+                        let mirror_url = format!("{prefix}{static_url}");
+                        if let Ok(info) = check_latest_at_single(&mirror_url, current_version) {
+                            return Ok(info);
+                        }
                     }
                 }
             }
@@ -884,14 +890,39 @@ pub fn fetch_expected_sha256(
 ) -> Option<String> {
     let sha_asset_name = format!("{}.sha256", asset.name);
     let sha_asset = info.assets.iter().find(|a| a.name == sha_asset_name)?;
-    let url = mirror.apply_url(&sha_asset.download_url, custom_prefix);
-    let resp = build_updater_agent(&url, 8, 10)
-        .get(&url)
-        .set("User-Agent", "AIToolPlus-Updater")
-        .call()
-        .ok()?;
-    let text = resp.into_string().ok()?;
-    text.split_whitespace().next().map(|s| s.trim().to_lowercase())
+    let mut urls = Vec::new();
+    let primary = mirror.apply_url(&sha_asset.download_url, custom_prefix);
+    if !primary.is_empty() {
+        urls.push(primary);
+    }
+    if *mirror == UpdateMirror::GhProxy && sha_asset.download_url.starts_with("https://github.com/") {
+        let secondary = format!("https://gh-proxy.org/{}", sha_asset.download_url);
+        if !urls.contains(&secondary) {
+            urls.push(secondary);
+        }
+    }
+    if !urls.contains(&sha_asset.download_url) {
+        urls.push(sha_asset.download_url.clone());
+    }
+
+    for url in urls {
+        let Ok(resp) = build_updater_agent(&url, 8, 10)
+            .get(&url)
+            .set("User-Agent", "AIToolPlus-Updater")
+            .call()
+        else {
+            continue;
+        };
+        let Ok(text) = resp.into_string() else {
+            continue;
+        };
+        if let Some(hex) = text.split_whitespace().next().map(|s| s.trim().to_lowercase())
+            && !hex.is_empty()
+        {
+            return Some(hex);
+        }
+    }
+    None
 }
 
 pub fn download(asset: &UpdateAsset, output: &Path) -> Result<PathBuf, String> {
@@ -920,11 +951,25 @@ where
 
     let agent = build_updater_agent(download_url, 15, 180);
 
-    let response = agent
+    let response = match agent
         .get(download_url)
         .set("User-Agent", "AIToolPlus-Updater")
         .call()
-        .map_err(|error| format!("update download failed: {error}"))?;
+    {
+        Ok(resp) => resp,
+        Err(first_err) => {
+            if let Some(rest) = download_url.strip_prefix("https://gh-proxy.com/") {
+                let fallback_url = format!("https://gh-proxy.org/{rest}");
+                build_updater_agent(&fallback_url, 15, 180)
+                    .get(&fallback_url)
+                    .set("User-Agent", "AIToolPlus-Updater")
+                    .call()
+                    .map_err(|_| format!("update download failed: {first_err}"))?
+            } else {
+                return Err(format!("update download failed: {first_err}"));
+            }
+        }
+    };
 
     let content_len = response
         .header("content-length")
@@ -2673,6 +2718,7 @@ mod tests {
             ghproxy_candidates,
             vec![
                 "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+                "https://gh-proxy.org/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
                 DEFAULT_RELEASES_API,
                 "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
             ]
@@ -2686,6 +2732,7 @@ mod tests {
                 DEFAULT_RELEASES_API,
                 "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
                 "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+                "https://gh-proxy.org/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
             ]
         );
 
