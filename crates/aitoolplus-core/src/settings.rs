@@ -343,6 +343,10 @@ pub struct SyncSettings {
     pub webdav: WebDavConfig,
     #[serde(default)]
     pub s3: S3Config,
+    /// Machine-local skill keys (`central_path` or `name`, normalized lowercase)
+    /// that must never be uploaded in backups or overwritten/deleted on restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backup_excluded_skills: Vec<String>,
 }
 
 impl Default for SyncSettings {
@@ -351,6 +355,7 @@ impl Default for SyncSettings {
             backup_type: BackupType::Local,
             webdav: WebDavConfig::default(),
             s3: S3Config::default(),
+            backup_excluded_skills: Vec::new(),
         }
     }
 }
@@ -413,6 +418,8 @@ pub struct AppSettings {
     pub webdav: WebDavConfig,
     #[serde(skip)]
     pub s3: S3Config,
+    #[serde(skip)]
+    pub backup_excluded_skills: Vec<String>,
     #[serde(default = "default_true")]
     pub backup_cli_config_files_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -531,6 +538,7 @@ impl Default for AppSettings {
             backup_type: BackupType::Local,
             webdav: WebDavConfig::default(),
             s3: S3Config::default(),
+            backup_excluded_skills: Vec::new(),
             backup_cli_config_files_enabled: true,
             local_backup_path: None,
             auto_backup_enabled: true,
@@ -598,6 +606,34 @@ impl AppSettings {
             }
         }
     }
+
+    pub fn normalize_skill_sync_key(key: &str) -> String {
+        key.trim().to_ascii_lowercase()
+    }
+
+    pub fn is_skill_excluded_from_backup(&self, skill_key: &str) -> bool {
+        let normalized = Self::normalize_skill_sync_key(skill_key);
+        if normalized.is_empty() {
+            return false;
+        }
+        self.backup_excluded_skills
+            .iter()
+            .any(|k| Self::normalize_skill_sync_key(k) == normalized)
+    }
+
+    pub fn set_skill_excluded_from_backup(&mut self, skill_key: &str, excluded: bool) {
+        let normalized = Self::normalize_skill_sync_key(skill_key);
+        if normalized.is_empty() {
+            return;
+        }
+        self.backup_excluded_skills
+            .retain(|k| Self::normalize_skill_sync_key(k) != normalized);
+        if excluded {
+            self.backup_excluded_skills.push(normalized);
+            self.backup_excluded_skills.sort();
+        }
+    }
+
     /// Compute the effective proxy URL from proxy_type, proxy_host, and proxy_port
     pub fn effective_proxy_url(&self) -> String {
         if !self.proxy_type.is_custom() {
@@ -797,6 +833,7 @@ impl AppSettings {
         settings.backup_type = sync.backup_type;
         settings.webdav = sync.webdav;
         settings.s3 = sync.s3;
+        settings.backup_excluded_skills = sync.backup_excluded_skills;
         settings
     }
 
@@ -812,6 +849,7 @@ impl AppSettings {
             backup_type: self.backup_type,
             webdav: self.webdav.clone(),
             s3: self.s3.clone(),
+            backup_excluded_skills: self.backup_excluded_skills.clone(),
         };
         sync.save(&sync_path)?;
 
@@ -857,32 +895,40 @@ mod tests {
         s.webdav.username = "user1".into();
         s.webdav.password = "secret_pass_123".into();
         s.s3.secret_access_key = "s3_secret_xyz".into();
+        s.set_skill_excluded_from_backup("SSHYard", true);
 
         s.save(&settings_path).unwrap();
 
-        // 1. sync.json must exist and hold the credentials (protected)
+        // 1. sync.json must exist and hold the credentials (protected) and local-only skill list
         assert!(sync_path.is_file());
         let sync_content = fs::read_to_string(&sync_path).unwrap();
         assert!(sync_content.contains("https://dav.example.com"));
         assert!(sync_content.contains("user1"));
+        assert!(sync_content.contains("sshyard"));
         if cfg!(target_os = "windows") {
             assert!(!sync_content.contains("secret_pass_123")); // DPAPI protected
         }
 
-        // 2. settings.json must NOT contain webdav, s3, or passwords
+        // 2. settings.json must NOT contain webdav, s3, passwords, or backup_excluded_skills
         let settings_content = fs::read_to_string(&settings_path).unwrap();
         assert!(!settings_content.contains("webdav"));
         assert!(!settings_content.contains("secret_pass_123"));
         assert!(!settings_content.contains("s3_secret_xyz"));
         assert!(!settings_content.contains("https://dav.example.com"));
+        assert!(!settings_content.contains("backup_excluded_skills"));
+        assert!(!settings_content.contains("sshyard"));
 
         // 3. Loading settings restores the isolated sync configuration transparently
-        let loaded = AppSettings::load(&settings_path);
+        let mut loaded = AppSettings::load(&settings_path);
         assert_eq!(loaded.backup_type, BackupType::Webdav);
         assert_eq!(loaded.webdav.url, "https://dav.example.com");
         assert_eq!(loaded.webdav.username, "user1");
         assert_eq!(loaded.webdav.password, "secret_pass_123");
         assert_eq!(loaded.s3.secret_access_key, "s3_secret_xyz");
+        assert!(loaded.is_skill_excluded_from_backup("sshyard"));
+        assert!(loaded.is_skill_excluded_from_backup("SSHYARD"));
+        loaded.set_skill_excluded_from_backup("SSHYard", false);
+        assert!(!loaded.is_skill_excluded_from_backup("sshyard"));
     }
 
     #[test]

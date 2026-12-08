@@ -131,14 +131,55 @@ pub fn create_backup(
         ..Default::default()
     };
 
-    add_file_if_exists(
-        &mut zip,
-        &paths.store_file(),
-        "appdata/store.json",
-        "appdata/store.json",
-        &mut manifest,
-        &mut report,
-    )?;
+    let mut excluded_keys = collect_excluded_skill_keys(paths, Some(settings));
+    let mut added_filtered_store = false;
+    if !excluded_keys.is_empty() && paths.store_file().is_file() {
+        if let Ok(raw) = fs::read_to_string(paths.store_file()) {
+            if let Ok(mut store) = serde_json::from_str::<crate::store::Store>(&raw) {
+                for skill in &store.skills.skills {
+                    if crate::skills::skill_matches_excluded(skill, &excluded_keys) {
+                        for alias in [
+                            AppSettings::normalize_skill_sync_key(&skill.central_path),
+                            AppSettings::normalize_skill_sync_key(&skill.name),
+                        ] {
+                            if !alias.is_empty() {
+                                excluded_keys.insert(alias);
+                            }
+                        }
+                    }
+                }
+                store
+                    .skills
+                    .skills
+                    .retain(|s| !crate::skills::skill_matches_excluded(s, &excluded_keys));
+                store
+                    .skills
+                    .deleted_skills
+                    .retain(|t| !excluded_keys.contains(&AppSettings::normalize_skill_sync_key(&t.name)));
+                if let Ok(bytes) = serde_json::to_vec_pretty(&store) {
+                    add_bytes(
+                        &mut zip,
+                        &bytes,
+                        "appdata/store.json",
+                        "appdata/store.json",
+                        &mut manifest,
+                        &mut report,
+                    )?;
+                    added_filtered_store = true;
+                }
+            }
+        }
+    }
+    if !added_filtered_store {
+        add_file_if_exists(
+            &mut zip,
+            &paths.store_file(),
+            "appdata/store.json",
+            "appdata/store.json",
+            &mut manifest,
+            &mut report,
+        )?;
+    }
     add_file_if_exists(
         &mut zip,
         &paths.settings_file(),
@@ -188,11 +229,12 @@ pub fn create_backup(
     // Central skill source contents (the DB alone is insufficient to restore).
     let skills = paths.central_skills_dir();
     if skills.is_dir() {
-        add_directory(
+        add_skills_directory(
             &mut zip,
             &skills,
             "appdata/skills",
             "appdata/skills",
+            &excluded_keys,
             &mut manifest,
             &mut report,
         )?;
@@ -296,6 +338,94 @@ fn add_file_if_exists<W: Write + Seek>(
         kind: "file".into(),
     });
     report.file_count += 1;
+    Ok(())
+}
+
+fn add_bytes<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    bytes: &[u8],
+    archive: &str,
+    target: &str,
+    manifest: &mut BackupManifest,
+    report: &mut BackupReport,
+) -> Result<(), String> {
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(archive.replace('\\', "/"), options)
+        .map_err(|e| e.to_string())?;
+    zip.write_all(bytes).map_err(|e| e.to_string())?;
+    manifest.entries.push(BackupManifestEntry {
+        archive_path: archive.replace('\\', "/"),
+        restore_target: target.replace('\\', "/"),
+        kind: "file".into(),
+    });
+    report.file_count += 1;
+    Ok(())
+}
+
+fn collect_excluded_skill_keys(
+    paths: &Paths,
+    settings: Option<&AppSettings>,
+) -> std::collections::HashSet<String> {
+    let mut keys = std::collections::HashSet::new();
+    let sync_cfg = crate::settings::SyncSettings::load(&paths.sync_file());
+    for raw in sync_cfg.backup_excluded_skills {
+        let norm = AppSettings::normalize_skill_sync_key(&raw);
+        if !norm.is_empty() {
+            keys.insert(norm);
+        }
+    }
+    if let Some(s) = settings {
+        for raw in &s.backup_excluded_skills {
+            let norm = AppSettings::normalize_skill_sync_key(raw);
+            if !norm.is_empty() {
+                keys.insert(norm);
+            }
+        }
+    }
+    keys
+}
+
+fn add_skills_directory<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    source: &Path,
+    archive_root: &str,
+    restore_root: &str,
+    excluded_dirs: &std::collections::HashSet<String>,
+    manifest: &mut BackupManifest,
+    report: &mut BackupReport,
+) -> Result<(), String> {
+    let mut recorded_skips = std::collections::HashSet::new();
+    for file in walk_files(source)? {
+        if is_gateway_audit_path(&file) {
+            report.skipped.push(format!("excluded gateway audit: {}", file.display()));
+            continue;
+        }
+        let relative = file.strip_prefix(source).map_err(|e| e.to_string())?;
+        let relative = slash(relative);
+        let top = relative.split('/').next().unwrap_or("");
+        let norm_top = AppSettings::normalize_skill_sync_key(top);
+        if !norm_top.is_empty() && excluded_dirs.contains(&norm_top) {
+            if recorded_skips.insert(norm_top) {
+                report.skipped.push(format!("excluded local-only skill: {top}"));
+            }
+            continue;
+        }
+        let archive = format!("{archive_root}/{relative}");
+        let target = format!("{restore_root}/{relative}");
+        if is_gateway_audit_target(&archive) || is_gateway_audit_target(&target) {
+            report.skipped.push(format!("excluded gateway audit: {}", file.display()));
+            continue;
+        }
+        add_file_if_exists(
+            zip,
+            &file,
+            &archive,
+            &target,
+            manifest,
+            report,
+        )?;
+    }
     Ok(())
 }
 
@@ -453,6 +583,23 @@ pub fn restore_backup_with_options(
         None
     };
 
+    let mut excluded_keys = collect_excluded_skill_keys(paths, None);
+    if let Some(ref prev) = pre_restore_skills {
+        for skill in &prev.skills {
+            if crate::skills::skill_matches_excluded(skill, &excluded_keys) {
+                for alias in [
+                    AppSettings::normalize_skill_sync_key(&skill.central_path),
+                    AppSettings::normalize_skill_sync_key(&skill.name),
+                ] {
+                    if !alias.is_empty() {
+                        excluded_keys.insert(alias);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut report = RestoreReport::default();
     if options.conflict_strategy == ConflictStrategy::Overwrite {
         let mut restored_skill_names = std::collections::HashSet::new();
         for item in &manifest.entries {
@@ -466,6 +613,12 @@ pub fn restore_backup_with_options(
         }
         let central_dir = paths.central_skills_dir();
         for skill_name in restored_skill_names {
+            if excluded_keys.contains(&AppSettings::normalize_skill_sync_key(&skill_name)) {
+                report
+                    .skipped
+                    .push(format!("local-only skill preserved: {skill_name}"));
+                continue;
+            }
             let skill_dir = central_dir.join(&skill_name);
             if skill_dir.exists() || skill_dir.symlink_metadata().is_ok() {
                 let _ = crate::skills::remove_path(&skill_dir);
@@ -473,8 +626,16 @@ pub fn restore_backup_with_options(
         }
     }
 
-    let mut report = RestoreReport::default();
     for item in manifest.entries {
+        if let Some(rest) = item.restore_target.strip_prefix("appdata/skills/") {
+            let top = rest.split('/').next().unwrap_or("");
+            if excluded_keys.contains(&AppSettings::normalize_skill_sync_key(top)) {
+                report
+                    .skipped
+                    .push(format!("local-only skill skipped: {}", item.restore_target));
+                continue;
+            }
+        }
         let Some(target) =
             resolve_restore_target(paths, &item.restore_target, options.allow_custom_absolute)
         else {
@@ -558,10 +719,11 @@ pub fn restore_backup_with_options(
             if let Ok(mut store) = serde_json::from_str::<crate::store::Store>(&raw) {
                 let before_skills_len = store.skills.skills.len();
                 let before_tombstones = store.skills.deleted_skills.clone();
-                let sync_report = crate::skills::reconcile_skills_after_restore(
+                let sync_report = crate::skills::reconcile_skills_after_restore_with_exclusions(
                     paths,
                     pre_restore_skills.as_ref(),
                     &mut store.skills,
+                    &excluded_keys,
                 );
                 let store_changed = !sync_report.deleted_from_disk.is_empty()
                     || !sync_report.preserved_local.is_empty()
@@ -1463,5 +1625,176 @@ mod tests {
             "---\nname: apple-design\n---\n# Body"
         );
         assert!(b_extra.join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn test_backup_excludes_local_only_skills_from_archive_and_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("app"));
+        for (name, body) in [
+            ("public-skill", "# public skill"),
+            ("sshyard", "# secret bearer token"),
+        ] {
+            let skill_dir = paths.central_skills_dir().join(name);
+            fs::create_dir_all(&skill_dir).unwrap();
+            fs::write(skill_dir.join("SKILL.md"), body).unwrap();
+        }
+
+        let mut store_handle = crate::store::StoreHandle::open(&paths).unwrap();
+        store_handle
+            .update(|db| {
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("public-skill", "public-skill"));
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("sshyard", "sshyard"));
+            })
+            .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.set_skill_excluded_from_backup("SSHYard", true);
+        settings.save(&paths.settings_file()).unwrap();
+
+        let archive = dir.path().join("backup-local-only.zip");
+        create_backup(&paths, &settings, &archive).unwrap();
+
+        let file = File::open(&archive).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut has_public = false;
+        let mut has_sshyard_file = false;
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i).unwrap();
+            let name = entry.name().to_string();
+            if name == "appdata/skills/public-skill/SKILL.md" {
+                has_public = true;
+            }
+            if name.starts_with("appdata/skills/sshyard/") {
+                has_sshyard_file = true;
+            }
+        }
+        assert!(has_public);
+        assert!(!has_sshyard_file);
+
+        let mut store_entry = zip.by_name("appdata/store.json").unwrap();
+        let mut store_json = String::new();
+        std::io::Read::read_to_string(&mut store_entry, &mut store_json).unwrap();
+        let archived_store: crate::store::Store = serde_json::from_str(&store_json).unwrap();
+        assert!(archived_store
+            .skills
+            .skills
+            .iter()
+            .any(|s| s.name == "public-skill"));
+        assert!(!archived_store
+            .skills
+            .skills
+            .iter()
+            .any(|s| s.name == "sshyard"));
+
+        // On-disk store.json must stay completely untouched
+        let local_raw = fs::read_to_string(paths.store_file()).unwrap();
+        let local_store: crate::store::Store = serde_json::from_str(&local_raw).unwrap();
+        assert!(local_store.skills.skills.iter().any(|s| s.name == "sshyard"));
+        assert!(local_store.skills.deleted_skills.is_empty());
+    }
+
+    #[test]
+    fn test_restore_preserves_local_only_skills_against_cloud_overwrite_and_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud_settings = AppSettings::default();
+        let now = crate::skills::now_ms();
+
+        // Cloud Snapshot 1: contains both `public-skill` and an older `sshyard`
+        let paths_a1 = Paths::new(dir.path().join("a1_home"), dir.path().join("a1_app"));
+        for (name, body) in [
+            ("public-skill", "# public skill v1"),
+            ("sshyard", "# cloud sshyard"),
+        ] {
+            let d = paths_a1.central_skills_dir().join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("SKILL.md"), body).unwrap();
+        }
+        let mut store_a1 = crate::store::StoreHandle::open(&paths_a1).unwrap();
+        store_a1
+            .update(|db| {
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("public-skill", "public-skill"));
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("sshyard", "sshyard"));
+            })
+            .unwrap();
+        let archive_overwrite = dir.path().join("cloud-with-sshyard.zip");
+        create_backup(&paths_a1, &cloud_settings, &archive_overwrite).unwrap();
+
+        // Cloud Snapshot 2: contains `public-skill` AND a deletion tombstone for `sshyard`
+        let paths_a2 = Paths::new(dir.path().join("a2_home"), dir.path().join("a2_app"));
+        let d2 = paths_a2.central_skills_dir().join("public-skill");
+        fs::create_dir_all(&d2).unwrap();
+        fs::write(d2.join("SKILL.md"), "# public skill v2").unwrap();
+        let mut store_a2 = crate::store::StoreHandle::open(&paths_a2).unwrap();
+        store_a2
+            .update(|db| {
+                db.skills
+                    .skills
+                    .push(crate::skills::Skill::new("public-skill", "public-skill"));
+                crate::skills::record_deleted_tombstone(
+                    &mut db.skills,
+                    "sshyard",
+                    now + 60_000,
+                );
+            })
+            .unwrap();
+        let archive_tombstone = dir.path().join("cloud-with-tombstone.zip");
+        create_backup(&paths_a2, &cloud_settings, &archive_tombstone).unwrap();
+
+        // Machine B: has local `sshyard` marked Local Only in its `sync.json`
+        let paths_b = Paths::new(dir.path().join("b_home"), dir.path().join("b_app"));
+        let b_sshyard = paths_b.central_skills_dir().join("sshyard");
+        fs::create_dir_all(&b_sshyard).unwrap();
+        fs::write(b_sshyard.join("SKILL.md"), "# local sshyard with local token").unwrap();
+        let mut store_b = crate::store::StoreHandle::open(&paths_b).unwrap();
+        store_b
+            .update(|db| {
+                let mut s = crate::skills::Skill::new("sshyard", "sshyard");
+                s.created_at = now - 10_000;
+                db.skills.skills.push(s);
+            })
+            .unwrap();
+        let mut b_settings = AppSettings::default();
+        b_settings.set_skill_excluded_from_backup("sshyard", true);
+        b_settings.save(&paths_b.settings_file()).unwrap();
+
+        // Restore Archive 1 (cloud tries to overwrite sshyard)
+        restore_backup(&paths_b, &archive_overwrite, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(paths_b.central_skills_dir().join("public-skill/SKILL.md")).unwrap(),
+            "# public skill v1"
+        );
+        assert_eq!(
+            fs::read_to_string(b_sshyard.join("SKILL.md")).unwrap(),
+            "# local sshyard with local token"
+        );
+
+        // Restore Archive 2 (cloud tries to delete sshyard via tombstone)
+        restore_backup(&paths_b, &archive_tombstone, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(paths_b.central_skills_dir().join("public-skill/SKILL.md")).unwrap(),
+            "# public skill v2"
+        );
+        assert_eq!(
+            fs::read_to_string(b_sshyard.join("SKILL.md")).unwrap(),
+            "# local sshyard with local token"
+        );
+        let reloaded_b = crate::store::StoreHandle::open(&paths_b).unwrap();
+        assert!(reloaded_b
+            .store()
+            .skills
+            .skills
+            .iter()
+            .any(|s| s.name == "sshyard"));
+        let reloaded_settings = AppSettings::load(&paths_b.settings_file());
+        assert!(reloaded_settings.is_skill_excluded_from_backup("sshyard"));
     }
 }

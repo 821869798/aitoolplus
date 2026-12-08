@@ -1096,6 +1096,24 @@ fn skill_matches_tombstone_key(skill: &Skill, key: &str) -> bool {
             && normalize_tombstone_key(&skill_identity_key(skill)) == key)
 }
 
+pub fn skill_sync_key(skill: &Skill) -> String {
+    let raw = if !skill.central_path.trim().is_empty() {
+        skill.central_path.as_str()
+    } else {
+        skill.name.as_str()
+    };
+    normalize_tombstone_key(raw)
+}
+
+pub fn skill_matches_excluded(
+    skill: &Skill,
+    excluded_skills: &std::collections::HashSet<String>,
+) -> bool {
+    excluded_skills
+        .iter()
+        .any(|key| skill_matches_tombstone_key(skill, key))
+}
+
 fn skill_exists_on_disk(settings: &SkillSettings, paths: &Paths, skill: &Skill) -> bool {
     if !skill.central_path.trim().is_empty() {
         let central = central_repo_path(settings, paths).join(&skill.central_path);
@@ -1122,9 +1140,56 @@ pub fn reconcile_skills_after_restore(
     pre_restore: Option<&SkillsStore>,
     restored: &mut SkillsStore,
 ) -> RestoreSkillSyncReport {
+    reconcile_skills_after_restore_with_exclusions(
+        paths,
+        pre_restore,
+        restored,
+        &std::collections::HashSet::new(),
+    )
+}
+
+/// Exclusion-aware variant of [`reconcile_skills_after_restore`]:
+/// skills listed in `excluded_skills` (`sync.json` local-only list) are shielded
+/// from incoming cloud overwrites and cloud deletion tombstones.
+pub fn reconcile_skills_after_restore_with_exclusions(
+    paths: &Paths,
+    pre_restore: Option<&SkillsStore>,
+    restored: &mut SkillsStore,
+    excluded_skills: &std::collections::HashSet<String>,
+) -> RestoreSkillSyncReport {
     let mut report = RestoreSkillSyncReport::default();
     let now = now_ms();
     prune_expired_tombstones(restored, now);
+
+    let mut excluded_keys: std::collections::HashSet<String> = excluded_skills
+        .iter()
+        .map(|k| normalize_tombstone_key(k))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if let Some(prev) = pre_restore {
+        for skill in &prev.skills {
+            if skill_matches_excluded(skill, &excluded_keys) {
+                for alias in [
+                    normalize_tombstone_key(&skill.name),
+                    normalize_tombstone_key(&skill.central_path),
+                    normalize_tombstone_key(&skill_identity_key(skill)),
+                ] {
+                    if !alias.is_empty() {
+                        excluded_keys.insert(alias);
+                    }
+                }
+            }
+        }
+    }
+
+    if !excluded_keys.is_empty() {
+        restored
+            .skills
+            .retain(|s| !skill_matches_excluded(s, &excluded_keys));
+        restored
+            .deleted_skills
+            .retain(|t| !excluded_keys.contains(&normalize_tombstone_key(&t.name)));
+    }
 
     // Live skills in the restored snapshot supersede older tombstones with the same key.
     restored.deleted_skills.retain(|t| {
@@ -1160,6 +1225,9 @@ pub fn reconcile_skills_after_restore(
     if let Some(prev) = pre_restore {
         for local_t in &prev.deleted_skills {
             let key = normalize_tombstone_key(&local_t.name);
+            if excluded_keys.contains(&key) {
+                continue;
+            }
             let live_in_restored = restored
                 .skills
                 .iter()

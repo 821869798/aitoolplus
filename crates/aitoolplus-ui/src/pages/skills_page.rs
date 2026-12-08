@@ -194,10 +194,36 @@ fn tool_icon(tool: ToolId) -> &'static [u8] {
     crate::icons::tool_icon(tool)
 }
 
+fn render_local_only_badge(
+    t: &crate::theme::Theme,
+    i: &crate::i18n::I18n,
+) -> gpui::AnyElement {
+    div()
+        .px(px(5.0))
+        .h(px(17.0))
+        .rounded(px(8.5))
+        .bg(t.warning_subtle)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.0))
+        .child(crate::icons::svg_icon(crate::icons::LOCK_SVG, px(9.5), t.warning))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(t.warning)
+                .whitespace_nowrap()
+                .child(i.raw("仅本机", "Local Only")),
+        )
+        .into_any_element()
+}
+
 fn render_virtual_skill_card(
     skill: &Skill,
     tools: &[ToolId],
     repo_path: &Path,
+    is_local_only: bool,
     ws_entity: &gpui::Entity<Workspace>,
     t: &crate::theme::Theme,
     i: &crate::i18n::I18n,
@@ -451,7 +477,8 @@ fn render_virtual_skill_card(
                         .overflow_hidden()
                         .text_ellipsis()
                         .child(s_name),
-                ),
+                )
+                .children(is_local_only.then(|| render_local_only_badge(t, i))),
         )
         .child(
             div()
@@ -1066,6 +1093,14 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
         let skills_arc = std::sync::Arc::new(filtered_skills);
         let tools_arc = std::sync::Arc::new(tools);
         let repo_arc = std::sync::Arc::new(repo.clone());
+        let excluded_skills_arc = std::sync::Arc::new(
+            ws.settings
+                .backup_excluded_skills
+                .iter()
+                .map(|k| aitoolplus_core::settings::AppSettings::normalize_skill_sync_key(k))
+                .filter(|k| !k.is_empty())
+                .collect::<std::collections::HashSet<String>>(),
+        );
         let ws_entity = cx.entity();
         let t_clone = t.clone();
         let i_clone = i.clone();
@@ -1087,6 +1122,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                         .w_full();
 
                     if let Some(skill1) = skills_arc.get(first_idx) {
+                        let local_only1 = skills::skill_matches_excluded(skill1, &excluded_skills_arc);
                         row = row.child(
                             div()
                                 .flex_1()
@@ -1096,6 +1132,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                                     skill1,
                                     &tools_arc,
                                     &repo_arc,
+                                    local_only1,
                                     &ws_entity,
                                     &t_clone,
                                     &i_clone,
@@ -1104,6 +1141,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                     }
 
                     if let Some(skill2) = skills_arc.get(second_idx) {
+                        let local_only2 = skills::skill_matches_excluded(skill2, &excluded_skills_arc);
                         row = row.child(
                             div()
                                 .flex_1()
@@ -1113,6 +1151,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                                     skill2,
                                     &tools_arc,
                                     &repo_arc,
+                                    local_only2,
                                     &ws_entity,
                                     &t_clone,
                                     &i_clone,
@@ -1164,6 +1203,9 @@ pub(crate) fn render_skill_detail_drawer(
     let documents = skills::read_skill_documents(&skill_folder);
 
     let is_enabled = skill.management_enabled;
+    let sync_key = skills::skill_sync_key(&skill);
+    let is_local_only = ws.settings.is_skill_excluded_from_backup(&sync_key)
+        || ws.settings.is_skill_excluded_from_backup(&skill.name);
     let description = skill.get_description(&repo_path).unwrap_or_default();
     let repo_url = skills::skill_repo_url(&skill.source_type, skill.source_ref.as_deref());
     let source_label = extract_source_label(&skill.source_type, skill.source_ref.as_deref(), &skill.central_path);
@@ -1243,7 +1285,8 @@ pub(crate) fn render_skill_detail_drawer(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
                                 .child(skill.name.clone()),
-                        ),
+                        )
+                        .children(is_local_only.then(|| render_local_only_badge(&t, &i))),
                 )
                 .child(close_btn),
         )
@@ -1500,6 +1543,108 @@ pub(crate) fn render_skill_detail_drawer(
                 cx.notify();
             },
         ));
+
+    // Local-only sync exclusion card (stored strictly in machine-local sync.json)
+    let sync_key_for_toggle = sync_key.clone();
+    let skill_name_for_toggle = skill.name.clone();
+    let local_only_card = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .p(px(10.0))
+        .rounded(px(6.0))
+        .bg(t.input_bg)
+        .border_1()
+        .border_color(t.input_border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .min_w(px(0.0))
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(crate::icons::svg_icon(
+                            crate::icons::LOCK_SVG,
+                            px(12.5),
+                            if is_local_only { t.warning } else { t.text_muted },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .child(i.raw("仅本机保留（不同步）", "Local Only (Do Not Sync)")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .line_height(gpui::relative(1.35))
+                        .child(i.raw(
+                            "不纳入本地/WebDAV/S3 备份，云端恢复时也不会被覆盖或删除（仅存本机 sync.json）",
+                            "Excluded from backups and preserved on cloud restore (stored in local sync.json)",
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .id("drawer-toggle-local-only")
+                .w(px(32.0))
+                .h(px(18.0))
+                .p(px(2.0))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(if is_local_only { t.track_on } else { t.track_off })
+                .flex()
+                .flex_none()
+                .items_center()
+                .hover(move |h| h.opacity(0.92))
+                .active(move |a| a.opacity(0.85))
+                .when(is_local_only, |s| s.justify_end())
+                .when(!is_local_only, |s| s.justify_start())
+                .child(
+                    div()
+                        .size(px(14.0))
+                        .rounded_full()
+                        .bg(t.thumb)
+                        .shadow_sm(),
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    let next = !is_local_only;
+                    ws.settings
+                        .set_skill_excluded_from_backup(&sync_key_for_toggle, next);
+                    if !next {
+                        ws.settings
+                            .set_skill_excluded_from_backup(&skill_name_for_toggle, false);
+                    }
+                    (ws.callbacks.save_settings)(&ws.settings);
+                    ws.ui.toast(
+                        ws.i18n
+                            .raw(
+                                if next {
+                                    "已设为仅本机（不同步）"
+                                } else {
+                                    "已恢复参与备份与同步"
+                                },
+                                if next {
+                                    "Marked as Local Only (excluded from sync)"
+                                } else {
+                                    "Re-enabled for backup and sync"
+                                },
+                            )
+                            .to_string(),
+                        false,
+                    );
+                    cx.notify();
+                })),
+        );
 
     // Tags Row
     let sid_for_add_tag = skill.id.clone();
@@ -1810,6 +1955,7 @@ pub(crate) fn render_skill_detail_drawer(
                 .child(central_path_row)
                 .children(repo_url_row)
                 .child(meta_card)
+                .child(local_only_card)
                 .child(
                     div()
                         .flex()
