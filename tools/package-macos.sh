@@ -77,12 +77,29 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-hdiutil create \
-  -volname "AI ToolPlus" \
-  -srcfolder "$DMG_STAGE" \
-  -ov \
-  -format ULMO \
-  "$DMG_PATH"
+dmg_ok=0
+for attempt in 1 2 3 4 5; do
+  if [[ -d "/Volumes/AI ToolPlus" ]]; then
+    hdiutil detach "/Volumes/AI ToolPlus" -force >/dev/null 2>&1 || true
+  fi
+  rm -f "$DMG_PATH"
+  if hdiutil create \
+    -volname "AI ToolPlus" \
+    -srcfolder "$DMG_STAGE" \
+    -ov \
+    -format ULMO \
+    "$DMG_PATH"; then
+    dmg_ok=1
+    break
+  fi
+  echo "hdiutil create failed on attempt $attempt/5; retrying in 3s..." >&2
+  sleep 3
+done
+
+if [[ "$dmg_ok" -ne 1 ]]; then
+  echo "Error: hdiutil create failed after 5 attempts" >&2
+  exit 1
+fi
 
 shasum -a 256 "$DMG_PATH" | awk '{print tolower($1)}' > "$DMG_PATH.sha256"
 echo "Packaged $DMG_PATH (sha256: $(cat "$DMG_PATH.sha256"))"
