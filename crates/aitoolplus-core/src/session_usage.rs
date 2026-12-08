@@ -188,6 +188,9 @@ impl PricingTable {
         explicit_cost: Option<CostBreakdown>,
     ) -> CostBreakdown {
         if let Some(mut c) = explicit_cost {
+            if c.authoritative_zero {
+                return CostBreakdown::default();
+            }
             if c.total > 0.0 {
                 let mult = self.app_multiplier(app_type);
                 if (mult - 1.0).abs() > f64::EPSILON {
@@ -219,6 +222,7 @@ impl PricingTable {
             cache_read: cache_read_cost * mult,
             cache_creation: cache_creation_cost * mult,
             total: base_total * mult,
+            authoritative_zero: false,
         }
     }
 
@@ -237,6 +241,7 @@ pub(crate) struct CostBreakdown {
     pub cache_read: f64,
     pub cache_creation: f64,
     pub total: f64,
+    pub authoritative_zero: bool,
 }
 
 fn is_placeholder_pricing_model(model: &str) -> bool {
@@ -313,9 +318,23 @@ pub(crate) fn model_pricing_candidates(raw: &str) -> Vec<String> {
         }
     }
 
-    // Strip trailing 8-digit date suffix like `-20250929` or `-2026-02-05`
+    // Strip trailing 8-digit date suffix like `-20250929` or ISO `-2026-02-05`
     let current = out.clone();
     for item in current {
+        if item.len() > 11 {
+            let tail10 = &item[item.len() - 10..];
+            let sep = item.as_bytes()[item.len() - 11];
+            let bytes = tail10.as_bytes();
+            if sep == b'-'
+                && bytes[0..4].iter().all(u8::is_ascii_digit)
+                && bytes[4] == b'-'
+                && bytes[5..7].iter().all(u8::is_ascii_digit)
+                && bytes[7] == b'-'
+                && bytes[8..10].iter().all(u8::is_ascii_digit)
+            {
+                push_candidate(&mut out, &item[..item.len() - 11]);
+            }
+        }
         if let Some((stem, tail)) = item.rsplit_once('-') {
             if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) {
                 push_candidate(&mut out, stem);
@@ -369,14 +388,26 @@ fn insert_or_update_record(
     let pricing_model = pricing.pricing_model_for(&rec.app_type, &model, &request_model);
 
     // 1. Check primary request_id & alternate request_ids (cross-tool compatibility with cc-switch/legacy)
-    let mut existing: Option<(String, i64, String, f64)> = conn
+    type ExistingRow = (String, i64, String, f64, i64, i64, i64, String);
+    let mut existing: Option<ExistingRow> = conn
         .prepare_cached(
-            "SELECT request_id, output_tokens, model, CAST(total_cost_usd AS REAL)
+            "SELECT request_id, output_tokens, model, CAST(total_cost_usd AS REAL),
+                    input_tokens, cache_read_tokens, cache_creation_tokens,
+                    COALESCE(data_source, 'proxy')
              FROM proxy_request_logs WHERE request_id = ?1",
         )
         .and_then(|mut s| {
             s.query_row(params![rec.request_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
             })
             .optional()
         })
@@ -386,12 +417,23 @@ fn insert_or_update_record(
         for alt in &rec.alternate_request_ids {
             existing = conn
                 .prepare_cached(
-                    "SELECT request_id, output_tokens, model, CAST(total_cost_usd AS REAL)
+                    "SELECT request_id, output_tokens, model, CAST(total_cost_usd AS REAL),
+                            input_tokens, cache_read_tokens, cache_creation_tokens,
+                            COALESCE(data_source, 'proxy')
                      FROM proxy_request_logs WHERE request_id = ?1",
                 )
                 .and_then(|mut s| {
                     s.query_row(params![alt], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
                     })
                     .optional()
                 })
@@ -402,9 +444,18 @@ fn insert_or_update_record(
         }
     }
 
-    if let Some((stored_id, stored_out, stored_model, stored_cost)) = existing {
-        let should_update_tokens =
-            rec.update_if_higher_output && (rec.output_tokens as i64) > stored_out;
+    let is_authoritative_zero = rec.explicit_cost.is_some_and(|c| c.authoritative_zero);
+    if let Some((stored_id, stored_out, stored_model, stored_cost, stored_inp, stored_cr, stored_cw, stored_ds)) = existing {
+        if stored_ds == "proxy" {
+            report.skipped += 1;
+            return Ok(());
+        }
+        let should_update_tokens = rec.update_if_higher_output
+            && ((rec.output_tokens as i64) > stored_out
+                || (rec.app_type == "hermes"
+                    && ((rec.fresh_input_tokens as i64) > stored_inp
+                        || (rec.cache_read_tokens as i64) > stored_cr
+                        || (rec.cache_creation_tokens as i64) > stored_cw)));
         let should_repair_model = !model_needs_repair(&model)
             && !is_agy_orchestrator(&model)
             && (model_needs_repair(&stored_model) || is_agy_orchestrator(&stored_model));
@@ -418,10 +469,11 @@ fn insert_or_update_record(
             rec.cache_creation_1h_tokens,
             rec.explicit_cost,
         );
-        let should_fill_cost = stored_cost <= 0.0 && costs.total > 0.0;
+        let should_fill_cost = !is_authoritative_zero && stored_cost <= 0.0 && costs.total > 0.0;
         if should_update_tokens || should_repair_model || should_fill_cost {
             conn.prepare_cached(
                 "UPDATE proxy_request_logs SET
+                    provider_id = CASE WHEN ?13 = 1 THEN ?18 ELSE provider_id END,
                     model = CASE WHEN ?13 = 1 THEN ?14 ELSE model END,
                     request_model = CASE WHEN ?13 = 1 THEN ?15 ELSE request_model END,
                     input_tokens = CASE WHEN ?16 = 1 THEN ?1 ELSE input_tokens END,
@@ -430,9 +482,10 @@ fn insert_or_update_record(
                     cache_creation_tokens = CASE WHEN ?16 = 1 THEN ?4 ELSE cache_creation_tokens END,
                     input_cost_usd = ?5, output_cost_usd = ?6,
                     cache_read_cost_usd = ?7, cache_creation_cost_usd = ?8, total_cost_usd = ?9,
-                    input_token_semantics = ?10,
+                    input_token_semantics = CASE WHEN ?16 = 1 THEN ?10 ELSE input_token_semantics END,
+                    cost_multiplier = CASE WHEN ?17 = 1 THEN '0.0000' ELSE cost_multiplier END,
                     session_id = COALESCE(session_id, ?11)
-                 WHERE request_id = ?12",
+                 WHERE request_id = ?12 AND COALESCE(data_source, 'proxy') != 'proxy'",
             )
             .and_then(|mut s| {
                 s.execute(params![
@@ -452,6 +505,8 @@ fn insert_or_update_record(
                     model,
                     request_model,
                     if should_update_tokens { 1i64 } else { 0i64 },
+                    if is_authoritative_zero { 1i64 } else { 0i64 },
+                    rec.provider_id,
                 ])
             })
             .map_err(|e| format!("更新增量会话记录失败: {e}"))?;
@@ -475,6 +530,16 @@ fn insert_or_update_record(
             .unwrap_or(false);
         let seen_by_sem: bool = if seen_by_req {
             true
+        } else if rec.has_entry_id {
+            // Entries with an explicit ID only dedup against legacy ID-less (`has_entry_id = 0`) rows.
+            conn.prepare_cached(
+                "SELECT EXISTS(
+                    SELECT 1 FROM session_usage_dedup
+                    WHERE data_source = ?1 AND semantic_id = ?2 AND has_entry_id = 0
+                )",
+            )
+            .and_then(|mut s| s.query_row(params![ns, sem], |r| r.get(0)))
+            .unwrap_or(false)
         } else {
             conn.prepare_cached(
                 "SELECT EXISTS(
@@ -507,6 +572,12 @@ fn insert_or_update_record(
         rec.cache_creation_1h_tokens,
         rec.explicit_cost,
     );
+
+    let mult_str = if is_authoritative_zero {
+        "0.0000".to_string()
+    } else {
+        format!("{:.4}", pricing.app_multiplier(&rec.app_type))
+    };
 
     let inserted = conn
         .prepare_cached(
@@ -541,7 +612,7 @@ fn insert_or_update_record(
                 rec.session_id,
                 rec.provider_type,
                 if rec.is_streaming { 1i64 } else { 0i64 },
-                format!("{:.4}", pricing.app_multiplier(&rec.app_type)),
+                mult_str,
                 rec.created_at,
                 rec.data_source,
             ])
@@ -626,6 +697,10 @@ pub(crate) fn backfill_missing_usage_costs_on_conn(
                     for cand in model_pricing_candidates(field) {
                         if targets.iter().any(|t| {
                             t == &cand
+                                || (t.len() >= 4
+                                    && cand
+                                        .strip_prefix(t.as_str())
+                                        .is_some_and(|rest| rest.starts_with('-')))
                                 || (cand.len() >= 4
                                     && t.strip_prefix(cand.as_str())
                                         .is_some_and(|rest| rest.starts_with('-')))
@@ -649,7 +724,12 @@ pub(crate) fn backfill_missing_usage_costs_on_conn(
             };
 
             let app_lower = app_type.to_ascii_lowercase();
-            let cache_inclusive_app = matches!(app_lower.as_str(), "claude" | "codex");
+            // Claude's `input_tokens` is always fresh; only Codex, Grok/GrokBuild, and Gemini
+            // historically stored cache-inclusive input tokens on proxy/cc-switch rows.
+            let cache_inclusive_app = matches!(
+                app_lower.as_str(),
+                "codex" | "grok" | "grokbuild" | "gemini"
+            );
             let fresh_input = if !cache_inclusive_app || semantics == INPUT_TOKEN_SEMANTICS_FRESH {
                 inp
             } else if semantics == 1 {
@@ -900,7 +980,16 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     let mut in_tx = false;
     let reindex_tools = sync_usage_bridge_bindings(conn, paths, &cursors, &mut in_tx, &mut report)?;
 
-    // 1. Pi (~/.pi/agent/sessions/**/*.jsonl) & OhMyPi (~/.omp/agent/sessions/**/*.jsonl)
+    // 1. Pi & OhMyPi
+    let pi_session_override = if crate::paths::home_dir().as_deref() == Some(paths.home.as_path()) {
+        std::env::var("PI_CODING_AGENT_SESSION_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    };
     for (tool, app_type, req_prefix, fallback_provider, dedup_ns) in [
         (ToolId::Pi, "pi", "pi_session", "_pi_session", "pi_session"),
         (
@@ -911,7 +1000,13 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
             "omp_session",
         ),
     ] {
-        let sessions_dir = paths.tool_root(tool).join("sessions");
+        let sessions_dir = if tool == ToolId::Pi {
+            pi_session_override
+                .clone()
+                .unwrap_or_else(|| paths.tool_root(ToolId::Pi).join("sessions"))
+        } else {
+            paths.tool_root(tool).join("sessions")
+        };
         let files = collect_files(
             &sessions_dir,
             &["jsonl"],
@@ -952,8 +1047,8 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
         }
     }
 
-    // 2. Claude Code (~/.claude/projects/**/*.jsonl, including subagents & workflows)
-    let claude_projects = paths.home.join(".claude").join("projects");
+    // 2. Claude Code (`<tool_root(ClaudeCode)>/projects/**/*.jsonl`, including subagents & workflows)
+    let claude_projects = paths.tool_root(ToolId::ClaudeCode).join("projects");
     for path in collect_files(
         &claude_projects,
         &["jsonl"],
@@ -1070,14 +1165,16 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
         if db_path.is_file() {
             found_opencode_db = true;
             let stamp = FileStamp::from_sqlite_path(&db_path);
-            let key = db_path.to_string_lossy().to_string();
+            let key = format!("opencode_db_v2:{}", db_path.to_string_lossy());
             report.files_scanned += 1;
             if cursors.get(&key).is_some_and(|c| stamp.matches(c)) {
                 continue;
             }
             begin_tx_once(conn, &mut in_tx);
-            let rows = ingest_opencode_db(conn, &pricing, &db_path, &mut report);
-            save_cursor(conn, &key, stamp, rows);
+            let (rows, has_incomplete) = ingest_opencode_db(conn, &pricing, &db_path, &mut report);
+            if !has_incomplete {
+                save_cursor(conn, &key, stamp, rows);
+            }
         }
     }
     if !found_opencode_db {
@@ -1092,43 +1189,52 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     }
 
     // 8. Grok (~/.grok/{sessions,archived_sessions}/**/updates.jsonl & ~/.grok/logs/unified.jsonl)
+    // Process `updates.jsonl` first so sessions already covered by turn aggregates are not
+    // double-counted by per-inference lines in `unified.jsonl`.
     let grok_root = paths.tool_root(ToolId::Grok);
-    let grok_unified = grok_root.join("logs").join("unified.jsonl");
-    if grok_unified.is_file() {
-        sync_file_step(conn, &cursors, &mut in_tx, &grok_unified, None, &mut report, |_, _, rep| {
-            ingest_grok_unified_log(conn, &pricing, &grok_unified, rep)
-        });
-    }
+    let mut grok_updates_sids = HashSet::new();
     for sub in ["sessions", "archived_sessions"] {
         for path in collect_files(&grok_root.join(sub), &["jsonl"], &["subagents"], true) {
             if path.file_name().and_then(|n| n.to_str()) == Some("updates.jsonl") {
                 sync_file_step(conn, &cursors, &mut in_tx, &path, None, &mut report, |_, _, rep| {
-                    ingest_grok_updates(conn, &pricing, &path, rep)
+                    ingest_grok_updates(conn, &pricing, &path, &mut grok_updates_sids, rep)
                 });
             }
         }
     }
+    let grok_unified = grok_root.join("logs").join("unified.jsonl");
+    if grok_unified.is_file() {
+        sync_file_step(conn, &cursors, &mut in_tx, &grok_unified, None, &mut report, |_, _, rep| {
+            ingest_grok_unified_log(conn, &pricing, &grok_unified, &grok_updates_sids, rep)
+        });
+    }
 
-    // 9. Kimi ($KIMI_SHARE_DIR/sessions, ~/.kimi/sessions & ~/.kimi-code/{wire.jsonl,trees/*.jsonl,sessions/**/*.jsonl})
+    // 9. Kimi ($KIMI_SHARE_DIR, ~/.kimi/sessions, ~/.kimi-code & <tool_root(Kimi)>)
     let mut kimi_dirs = Vec::new();
-    if let Ok(env_dir) = std::env::var("KIMI_SHARE_DIR") {
-        if !env_dir.trim().is_empty() {
-            let p = PathBuf::from(env_dir).join("sessions");
-            if !kimi_dirs.contains(&p) {
-                kimi_dirs.push(p);
-            }
+    if crate::paths::home_dir().as_deref() == Some(paths.home.as_path())
+        && let Ok(env_dir) = std::env::var("KIMI_SHARE_DIR")
+        && !env_dir.trim().is_empty()
+    {
+        let p = PathBuf::from(env_dir);
+        if !kimi_dirs.contains(&p) {
+            kimi_dirs.push(p);
         }
     }
-    let default_kimi_cli = paths.home.join(".kimi").join("sessions");
-    if !kimi_dirs.contains(&default_kimi_cli) {
-        kimi_dirs.push(default_kimi_cli);
+    for cand in [
+        paths.tool_root(ToolId::Kimi),
+        paths.home.join(".kimi"),
+        paths.home.join(".kimi-code"),
+    ] {
+        if !kimi_dirs.contains(&cand) {
+            kimi_dirs.push(cand);
+        }
     }
-    let kimi_code_root = paths.tool_root(ToolId::Kimi);
-    if !kimi_dirs.contains(&kimi_code_root) {
-        kimi_dirs.push(kimi_code_root);
-    }
+    let mut seen_kimi_files = HashSet::new();
     for kimi_dir in kimi_dirs {
         for path in collect_files(&kimi_dir, &["jsonl"], &["subagents"], true) {
+            if !seen_kimi_files.insert(path.clone()) {
+                continue;
+            }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let parent_name = path
                 .parent()
@@ -1610,14 +1716,21 @@ fn ingest_pi_compatible(
         let exp_total = cost_obj
             .and_then(|c| c.get("total"))
             .and_then(parse_f64)
-            .unwrap_or(0.0);
-        let explicit_cost = if exp_total > 0.0 {
+            .filter(|t| *t > 0.0);
+        let cost_in = cost_obj.and_then(|c| c.get("input")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+        let cost_out = cost_obj.and_then(|c| c.get("output")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+        let cost_cr = cost_obj.and_then(|c| c.get("cacheRead")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+        let cost_cw = cost_obj.and_then(|c| c.get("cacheWrite")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+        let sum_cost = cost_in + cost_out + cost_cr + cost_cw;
+        let final_cost_total = exp_total.unwrap_or(sum_cost);
+        let explicit_cost = if final_cost_total > 0.0 {
             Some(CostBreakdown {
-                input: cost_obj.and_then(|c| c.get("input")).and_then(parse_f64).unwrap_or(0.0),
-                output: cost_obj.and_then(|c| c.get("output")).and_then(parse_f64).unwrap_or(0.0),
-                cache_read: cost_obj.and_then(|c| c.get("cacheRead")).and_then(parse_f64).unwrap_or(0.0),
-                cache_creation: cost_obj.and_then(|c| c.get("cacheWrite")).and_then(parse_f64).unwrap_or(0.0),
-                total: exp_total,
+                input: cost_in,
+                output: cost_out,
+                cache_read: cost_cr,
+                cache_creation: cost_cw,
+                total: final_cost_total,
+                ..CostBreakdown::default()
             })
         } else {
             None
@@ -1664,17 +1777,17 @@ fn ingest_pi_compatible(
             .or(tracked_provider.as_deref())
             .unwrap_or(fallback_provider)
             .to_string();
-        let model = msg_opt
+        let requested_model = msg_opt
             .and_then(|m| nonempty_str(m.get("model")))
             .or(tracked_model.as_deref())
             .unwrap_or("unknown")
             .to_string();
-        let request_model = msg_opt
+        let actual_model = msg_opt
             .and_then(|m| {
                 nonempty_str(m.get("responseModel"))
                     .or_else(|| m.get("response").and_then(|r| nonempty_str(r.get("model"))))
             })
-            .unwrap_or(&model)
+            .unwrap_or(&requested_model)
             .to_string();
 
         let finished_at = val.get("timestamp").and_then(parse_any_timestamp);
@@ -1685,10 +1798,16 @@ fn ingest_pi_compatible(
 
         let sid = session_id.as_deref().unwrap_or("");
         let (request_id, semantic_id, has_entry_id) = pi_request_identity(
-            req_prefix, kind, &val, sid, line_num, &model, created_at, inp, out, cr, cw,
+            req_prefix, kind, &val, sid, line_num, &actual_model, created_at, inp, out, cr, cw,
         );
 
-        if parent_cutoffs.contains(&semantic_id) || parent_cutoffs.contains(&request_id) {
+        let (_, req_semantic_id, _) = pi_request_identity(
+            req_prefix, kind, &val, sid, line_num, &requested_model, created_at, inp, out, cr, cw,
+        );
+        if parent_cutoffs.contains(&semantic_id)
+            || parent_cutoffs.contains(&req_semantic_id)
+            || parent_cutoffs.contains(&request_id)
+        {
             report.skipped += 1;
             continue;
         }
@@ -1701,8 +1820,8 @@ fn ingest_pi_compatible(
             has_entry_id,
             provider_id,
             app_type: app_type.to_string(),
-            model,
-            request_model,
+            model: actual_model,
+            request_model: requested_model,
             fresh_input_tokens: inp,
             output_tokens: out,
             cache_read_tokens: cr,
@@ -1763,6 +1882,7 @@ fn collect_pi_parent_semantics(parent: &Path, req_prefix: &str, out: &mut HashSe
     let mut line_num: i64 = 0;
     let mut session_id = String::new();
     let mut session_ts: Option<i64> = None;
+    let mut tracked_model: Option<String> = None;
     for line in reader.lines().map_while(Result::ok) {
         line_num += 1;
         let trimmed = line.trim();
@@ -1776,6 +1896,12 @@ fn collect_pi_parent_semantics(parent: &Path, req_prefix: &str, out: &mut HashSe
         if line_num == 1 && etype == "session" {
             session_id = nonempty_str(val.get("id")).unwrap_or("").to_string();
             session_ts = val.get("timestamp").and_then(parse_any_timestamp);
+            continue;
+        }
+        if etype == "model_change" {
+            if let Some(m) = nonempty_str(val.get("modelId")).or_else(|| nonempty_str(val.get("model"))) {
+                tracked_model = Some(m.to_string());
+            }
             continue;
         }
         let (kind, usage_val, msg_opt) = match etype {
@@ -1800,19 +1926,33 @@ fn collect_pi_parent_semantics(parent: &Path, req_prefix: &str, out: &mut HashSe
         let out_t = get_u32(usage, &["output", "output_tokens"]);
         let cr = get_u32(usage, &["cacheRead", "cache_read_input_tokens"]);
         let cw = get_u32(usage, &["cacheWrite", "cache_creation_input_tokens"]);
-        let model = msg_opt
+        let requested_model = msg_opt
             .and_then(|m| nonempty_str(m.get("model")))
+            .or(tracked_model.as_deref())
             .unwrap_or("unknown");
+        let actual_model = msg_opt
+            .and_then(|m| {
+                nonempty_str(m.get("responseModel"))
+                    .or_else(|| m.get("response").and_then(|r| nonempty_str(r.get("model"))))
+            })
+            .unwrap_or(requested_model);
         let ts = val
             .get("timestamp")
             .and_then(parse_any_timestamp)
+            .or_else(|| msg_opt.and_then(|m| m.get("timestamp").and_then(parse_any_timestamp)))
             .or(session_ts)
             .unwrap_or(0);
         let (rid, sid_hash, _) = pi_request_identity(
-            req_prefix, kind, &val, &session_id, line_num, model, ts, inp, out_t, cr, cw,
+            req_prefix, kind, &val, &session_id, line_num, actual_model, ts, inp, out_t, cr, cw,
         );
         out.insert(rid);
         out.insert(sid_hash);
+        if requested_model != actual_model {
+            let (_, req_sid_hash, _) = pi_request_identity(
+                req_prefix, kind, &val, &session_id, line_num, requested_model, ts, inp, out_t, cr, cw,
+            );
+            out.insert(req_sid_hash);
+        }
     }
 }
 
@@ -1986,9 +2126,11 @@ fn ingest_claude_jsonl(
 fn claude_desktop_roots(paths: &Paths) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     roots.push(paths.tool_root(ToolId::ClaudeDesktop));
-    for var in ["LOCALAPPDATA", "APPDATA"] {
-        if let Ok(dir) = std::env::var(var) {
-            if !dir.trim().is_empty() {
+    if crate::paths::home_dir().as_deref() == Some(paths.home.as_path()) {
+        for var in ["LOCALAPPDATA", "APPDATA"] {
+            if let Ok(dir) = std::env::var(var)
+                && !dir.trim().is_empty()
+            {
                 let p = PathBuf::from(dir).join("Claude");
                 if !roots.contains(&p) {
                     roots.push(p);
@@ -2028,17 +2170,29 @@ fn ingest_claude_desktop_audit_jsonl(
     };
     let root = path.parent().unwrap_or(Path::new("."));
     let mut covered_sessions: HashSet<String> = HashSet::new();
-    for tpath in collect_files(&root.join(".claude").join("projects"), &["jsonl"], &["tool-results", "memory"], false) {
-        let Ok(tfile) = File::open(&tpath) else {
-            continue;
-        };
-        for line in BufReader::new(tfile).lines().map_while(Result::ok) {
-            if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT session_id FROM proxy_request_logs
+         WHERE session_id IS NOT NULL
+           AND data_source IN ('session_log', 'claude_desktop_session')",
+    ) && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
+    {
+        for sid in rows.flatten() {
+            covered_sessions.insert(sid);
+        }
+    }
+    for proj_dir in [root.join(".claude").join("projects"), root.join("projects")] {
+        for tpath in collect_files(&proj_dir, &["jsonl"], &["tool-results", "memory"], false) {
+            let Ok(tfile) = File::open(&tpath) else {
                 continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(&line) {
-                if let Some(sid) = nonempty_str(val.get("sessionId")) {
-                    covered_sessions.insert(sid.to_string());
+            };
+            for line in BufReader::new(tfile).lines().map_while(Result::ok) {
+                if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                    if let Some(sid) = nonempty_str(val.get("sessionId")) {
+                        covered_sessions.insert(sid.to_string());
+                    }
                 }
             }
         }
@@ -2077,17 +2231,15 @@ fn ingest_claude_desktop_audit_jsonl(
         let out = get_u32(usage, &["output_tokens"]);
         let cr = get_u32(usage, &["cache_read_input_tokens"]);
         let cc = get_u32(usage, &["cache_creation_input_tokens"]);
+        let cc_1h = usage
+            .get("cache_creation")
+            .and_then(|c| c.get("ephemeral_1h_input_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
         if inp == 0 && out == 0 && cr == 0 && cc == 0 {
             continue;
         }
-        let model = val
-            .get("modelUsage")
-            .and_then(Value::as_object)
-            .filter(|m| m.len() == 1)
-            .and_then(|m| m.keys().next())
-            .cloned()
-            .or_else(|| nonempty_str(val.get("model")).map(str::to_string))
-            .unwrap_or_else(|| "unknown".to_string());
         let created_at = val
             .get("timestamp")
             .and_then(parse_any_timestamp)
@@ -2097,6 +2249,81 @@ fn ingest_claude_desktop_audit_jsonl(
             .map(str::to_string)
             .unwrap_or_else(|| sha256_str(trimmed.as_bytes()));
         let total_cost = val.get("total_cost_usd").and_then(parse_f64).filter(|c| *c > 0.0);
+
+        if let Some(model_map) = val.get("modelUsage").and_then(Value::as_object)
+            && model_map.len() > 1
+        {
+            let detailed_entries: Vec<(&String, &Value)> = model_map
+                .iter()
+                .filter(|(_, mu)| {
+                    mu.get("inputTokens").is_some()
+                        || mu.get("outputTokens").is_some()
+                        || mu.get("cacheReadInputTokens").is_some()
+                        || mu.get("cacheCreationInputTokens").is_some()
+                })
+                .collect();
+            if detailed_entries.len() == model_map.len() {
+                for (model_name, mu) in detailed_entries {
+                    let m_inp = get_u32(mu, &["inputTokens", "input_tokens"]);
+                    let m_out = get_u32(mu, &["outputTokens", "output_tokens"]);
+                    let m_cr = get_u32(mu, &["cacheReadInputTokens", "cache_read_input_tokens"]);
+                    let m_cc = get_u32(mu, &["cacheCreationInputTokens", "cache_creation_input_tokens"]);
+                    let m_cost = mu
+                        .get("costUSD")
+                        .or_else(|| mu.get("cost_usd"))
+                        .and_then(parse_f64)
+                        .filter(|c| *c > 0.0);
+                    if m_inp == 0 && m_out == 0 && m_cr == 0 && m_cc == 0 && m_cost.is_none() {
+                        continue;
+                    }
+                    let rec = UsageRecord {
+                        request_id: format!("claude_desktop:{eid}:{model_name}"),
+                        alternate_request_ids: Vec::new(),
+                        dedup_namespace: None,
+                        semantic_id: None,
+                        has_entry_id: true,
+                        provider_id: "_claude_desktop_session".to_string(),
+                        app_type: "claude_desktop".to_string(),
+                        model: model_name.clone(),
+                        request_model: model_name.clone(),
+                        fresh_input_tokens: m_inp,
+                        output_tokens: m_out,
+                        cache_read_tokens: m_cr,
+                        cache_creation_tokens: m_cc,
+                        cache_creation_1h_tokens: 0,
+                        explicit_cost: m_cost.map(|total| CostBreakdown {
+                            total,
+                            ..CostBreakdown::default()
+                        }),
+                        status_code: 200,
+                        error_message: None,
+                        session_id: Some(session_id.clone()),
+                        provider_type: "claude_desktop_session",
+                        data_source: "claude_desktop_session",
+                        is_streaming: false,
+                        created_at,
+                        update_if_higher_output: false,
+                    };
+                    let _ = insert_or_update_record(conn, pricing, &rec, report);
+                }
+                continue;
+            }
+        }
+
+        let model = val
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .and_then(|m| {
+                if m.len() == 1 {
+                    m.keys().next().cloned()
+                } else {
+                    nonempty_str(val.get("model"))
+                        .map(str::to_string)
+                        .or_else(|| m.keys().next().cloned())
+                }
+            })
+            .or_else(|| nonempty_str(val.get("model")).map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string());
         let rec = UsageRecord {
             request_id: format!("claude_desktop:{eid}"),
             alternate_request_ids: Vec::new(),
@@ -2111,7 +2338,7 @@ fn ingest_claude_desktop_audit_jsonl(
             output_tokens: out,
             cache_read_tokens: cr,
             cache_creation_tokens: cc,
-            cache_creation_1h_tokens: 0,
+            cache_creation_1h_tokens: cc_1h,
             explicit_cost: total_cost.map(|total| CostBreakdown {
                 total,
                 ..CostBreakdown::default()
@@ -2146,12 +2373,24 @@ struct CodexSnap {
 impl CodexSnap {
     fn from_value(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
-        if obj.is_empty() {
+        if ![
+            "input_tokens",
+            "prompt_tokens",
+            "cached_input_tokens",
+            "cache_read_input_tokens",
+            "cache_write_input_tokens",
+            "output_tokens",
+            "completion_tokens",
+            "reasoning_output_tokens",
+        ]
+        .iter()
+        .any(|k| obj.contains_key(*k))
+        {
             return None;
         }
         Some(Self {
             input: get_u32(v, &["input_tokens", "prompt_tokens"]),
-            cached_input: get_u32(v, &["cached_input_tokens"]),
+            cached_input: get_u32(v, &["cached_input_tokens", "cache_read_input_tokens"]),
             cache_write_input: get_u32(v, &["cache_write_input_tokens"]),
             output: get_u32(v, &["output_tokens", "completion_tokens"]),
             reasoning_output: get_u32(v, &["reasoning_output_tokens"]),
@@ -2232,12 +2471,12 @@ fn ingest_codex_jsonl(
     };
     let reader = BufReader::new(file);
 
-    let mut current_model = "gpt-5-codex".to_string();
+    let mut current_model = "unknown".to_string();
     let mut session_id: Option<String> = None;
     let mut forked_from_id: Option<String> = None;
     let mut root_ts: Option<i64> = None;
-    let mut prev_total: Option<CodexSnap> = None;
-    let mut last_sig: Option<CodexTokenSig> = None;
+    let mut prev_total_by_source: HashMap<String, CodexSnap> = HashMap::new();
+    let mut last_sig_by_source: HashMap<String, CodexTokenSig> = HashMap::new();
     let mut events: Vec<CodexTokenEvent> = Vec::new();
     let mut fallback_records: Vec<UsageRecord> = Vec::new();
     let mut line_num: i64 = 0;
@@ -2262,8 +2501,13 @@ fn ingest_codex_jsonl(
             if let Some(payload) = val.get("payload") {
                 if session_id.is_none() {
                     session_id = nonempty_str(payload.get("id")).map(str::to_string);
-                    forked_from_id =
-                        nonempty_str(payload.get("forked_from_id")).map(|s| s.to_ascii_lowercase());
+                    forked_from_id = nonempty_str(payload.get("forked_from_id"))
+                        .or_else(|| {
+                            nonempty_str(
+                                payload.pointer("/source/subagent/thread_spawn/parent_thread_id"),
+                            )
+                        })
+                        .map(|s| s.to_ascii_lowercase());
                     root_ts = val
                         .get("timestamp")
                         .and_then(parse_any_timestamp)
@@ -2274,10 +2518,9 @@ fn ingest_codex_jsonl(
         }
 
         if entry_type == "turn_context" {
-            if let Some(m) = val
-                .get("payload")
-                .and_then(|p| nonempty_str(p.get("model")))
-            {
+            if let Some(m) = val.get("payload").and_then(|p| {
+                nonempty_str(p.get("model")).or_else(|| nonempty_str(p.pointer("/info/model")))
+            }) {
                 current_model = m.to_string();
             }
             continue;
@@ -2305,41 +2548,39 @@ fn ingest_codex_jsonl(
                         if total_opt.is_none() && last_opt.is_none() {
                             continue;
                         }
+                        let source_key = payload
+                            .pointer("/rate_limits/limit_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         let sig = CodexTokenSig {
                             total: total_opt,
                             last: last_opt,
                         };
-                        if last_sig == Some(sig) {
+                        if last_sig_by_source.get(&source_key) == Some(&sig) {
                             continue;
                         }
-                        last_sig = Some(sig);
+                        last_sig_by_source.insert(source_key.clone(), sig);
 
+                        let prev_total = prev_total_by_source.get(&source_key).copied();
                         let delta = match (total_opt, last_opt) {
+                            // Prefer exact `last_token_usage` whenever available (cc-switch parity).
                             (Some(tot), Some(last)) => {
-                                let d = match prev_total {
-                                    Some(prev)
-                                        if tot.input >= prev.input
-                                            && tot.output >= prev.output =>
-                                    {
-                                        tot.sub_sat(prev)
-                                    }
-                                    Some(_) => last,
-                                    None => {
-                                        if !last.is_zero()
-                                            && last.input <= tot.input
-                                            && last.output <= tot.output
-                                        {
-                                            last
-                                        } else {
-                                            tot
-                                        }
-                                    }
-                                };
-                                prev_total = Some(tot);
-                                d
+                                prev_total_by_source.insert(source_key, tot);
+                                if !last.is_zero() {
+                                    last
+                                } else if let Some(prev) = prev_total
+                                    && tot.input >= prev.input
+                                    && tot.output >= prev.output
+                                {
+                                    tot.sub_sat(prev)
+                                } else {
+                                    last
+                                }
                             }
                             (Some(tot), None) => {
-                                let d = match prev_total {
+                                prev_total_by_source.insert(source_key, tot);
+                                match prev_total {
                                     Some(prev)
                                         if tot.input >= prev.input
                                             && tot.output >= prev.output =>
@@ -2347,9 +2588,7 @@ fn ingest_codex_jsonl(
                                         tot.sub_sat(prev)
                                     }
                                     _ => tot,
-                                };
-                                prev_total = Some(tot);
-                                d
+                                }
                             }
                             (None, Some(last)) => last,
                             (None, None) => continue,
@@ -2468,11 +2707,16 @@ fn ingest_codex_jsonl(
             continue;
         }
         // Codex's `input_tokens` includes `cached_input_tokens` + `cache_write_input_tokens`
+        let cached = ev.delta.cached_input.min(ev.delta.input);
+        let cache_write = ev
+            .delta
+            .cache_write_input
+            .min(ev.delta.input.saturating_sub(cached));
         let fresh_input = ev
             .delta
             .input
-            .saturating_sub(ev.delta.cached_input)
-            .saturating_sub(ev.delta.cache_write_input);
+            .saturating_sub(cached)
+            .saturating_sub(cache_write);
 
         let rec = UsageRecord {
             request_id: format!(
@@ -2489,8 +2733,8 @@ fn ingest_codex_jsonl(
             request_model: ev.model,
             fresh_input_tokens: fresh_input,
             output_tokens: ev.delta.output,
-            cache_read_tokens: ev.delta.cached_input,
-            cache_creation_tokens: ev.delta.cache_write_input,
+            cache_read_tokens: cached,
+            cache_creation_tokens: cache_write,
             cache_creation_1h_tokens: 0,
             explicit_cost: None,
             status_code: 200,
@@ -2837,16 +3081,14 @@ fn ingest_antigravity_jsonl(
             let native_model = (step_idx > 0).then(|| native_models.get(&step_idx)).flatten().cloned();
             let chosen_display = row_model
                 .filter(|m| !is_agy_orchestrator(m))
+                .or(native_model)
                 .or_else(|| {
                     current_request_model
                         .clone()
                         .filter(|m| !is_agy_orchestrator(m))
                 })
-                .or_else(|| native_model.clone())
                 .or_else(|| current_request_model.clone())
-                .unwrap_or_else(|| {
-                    native_model.unwrap_or_else(|| default_display_model.to_string())
-                });
+                .unwrap_or_else(|| default_display_model.to_string());
             let model_slug = normalize_agy_model_slug(&chosen_display);
 
             let rec = UsageRecord {
@@ -3253,11 +3495,12 @@ fn ingest_opencode_db(
     pricing: &PricingTable,
     db_path: &Path,
     report: &mut SessionSyncResult,
-) -> i64 {
+) -> (i64, bool) {
     let Ok(oc_conn) = open_readonly_sqlite(db_path) else {
-        return 0;
+        return (0, false);
     };
     let mut rows_seen: i64 = 0;
+    let mut has_incomplete = false;
 
     // OpenCode 2.0 migrated `session`/`message` to `session_v2`/`session_message` while often
     // leaving the old tables behind; detect V2 first and read only the live store.
@@ -3303,7 +3546,7 @@ fn ingest_opencode_db(
                         continue;
                     }
                     if let Ok(data) = serde_json::from_str::<Value>(&data_str) {
-                        ingest_opencode_payload(
+                        if ingest_opencode_payload(
                             conn,
                             pricing,
                             &msg_id,
@@ -3312,12 +3555,14 @@ fn ingest_opencode_db(
                             msg_type.as_deref(),
                             &data,
                             report,
-                        );
+                        ) {
+                            has_incomplete = true;
+                        }
                     }
                 }
             }
         }
-        return rows_seen;
+        return (rows_seen, has_incomplete);
     }
 
     // V1 `message` table (`id`, `session_id`, `time_created`, `data`)
@@ -3337,7 +3582,7 @@ fn ingest_opencode_db(
                     rows_seen += 1;
                     let (msg_id, sid, t_created, data_str) = row;
                     if let Ok(data) = serde_json::from_str::<Value>(&data_str) {
-                        ingest_opencode_payload(
+                        if ingest_opencode_payload(
                             conn,
                             pricing,
                             &msg_id,
@@ -3346,14 +3591,16 @@ fn ingest_opencode_db(
                             None,
                             &data,
                             report,
-                        );
+                        ) {
+                            has_incomplete = true;
+                        }
                     }
                 }
             }
         }
     }
 
-    rows_seen
+    (rows_seen, has_incomplete)
 }
 
 fn ingest_opencode_message_json(
@@ -3381,10 +3628,11 @@ fn ingest_opencode_message_json(
         })
         .unwrap_or("opencode-session")
         .to_string();
-    ingest_opencode_payload(conn, pricing, &msg_id, &sid, None, None, &data, report);
+    let _ = ingest_opencode_payload(conn, pricing, &msg_id, &sid, None, None, &data, report);
     1
 }
 
+/// Returns `true` when the row is a billable turn whose usage is still incomplete/in-flight.
 #[allow(clippy::too_many_arguments)]
 fn ingest_opencode_payload(
     conn: &Connection,
@@ -3395,26 +3643,37 @@ fn ingest_opencode_payload(
     role_override: Option<&str>,
     data: &Value,
     report: &mut SessionSyncResult,
-) {
+) -> bool {
+    let is_compaction = role_override == Some("compaction")
+        || data.get("mode").and_then(Value::as_str) == Some("compaction");
     let is_assistant = role_override == Some("assistant")
+        || is_compaction
         || data.get("role").and_then(Value::as_str) == Some("assistant")
         || data.get("type").and_then(Value::as_str) == Some("assistant");
     if !is_assistant {
-        return;
+        return false;
     }
     let Some(tokens) = data.get("tokens") else {
-        return;
+        return false;
     };
-    // Skip incomplete in-flight OpenCode assistant messages unless completed or compaction finished
+    // Skip incomplete in-flight OpenCode assistant messages unless completed or compaction settled.
     let completed = data
         .get("time")
         .and_then(|t| t.get("completed"))
-        .and_then(parse_any_timestamp);
-    if completed.is_none()
-        && data.get("finish").is_none()
-        && data.get("mode").and_then(Value::as_str) != Some("compaction")
-    {
-        return;
+        .and_then(parse_any_timestamp)
+        .or_else(|| data.get("completed").and_then(parse_any_timestamp));
+    let is_completed = if is_compaction {
+        completed.is_some()
+            || matches!(
+                data.get("status").and_then(Value::as_str),
+                Some("completed" | "failed")
+            )
+            || data.get("finish").is_some()
+    } else {
+        completed.is_some() || data.get("finish").is_some()
+    };
+    if !is_completed {
+        return true;
     }
 
     let inp = get_u32(tokens, &["input"]);
@@ -3427,17 +3686,33 @@ fn ingest_opencode_payload(
     let cost_val = data.get("cost").and_then(parse_f64).unwrap_or(0.0);
 
     if inp == 0 && out == 0 && cr == 0 && cw == 0 && cost_val <= 0.0 {
-        return;
+        return false;
     }
 
+    // V1 puts `modelID` at root; OpenCode 2.0 puts `{ id, providerID, variant }` inside `model`.
     let model = nonempty_str(data.get("modelID"))
-        .or_else(|| data.get("model").and_then(|m| nonempty_str(m.get("modelID"))))
+        .or_else(|| nonempty_str(data.get("modelId")))
+        .or_else(|| match data.get("model") {
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                (!t.is_empty()).then_some(t)
+            }
+            Some(m) => nonempty_str(m.get("id")).or_else(|| nonempty_str(m.get("modelID"))),
+            None => None,
+        })
         .unwrap_or("unknown")
         .to_string();
-    let provider_id = nonempty_str(data.get("providerID"))
-        .or_else(|| data.get("model").and_then(|m| nonempty_str(m.get("providerID"))))
-        .unwrap_or("_opencode_session")
-        .to_string();
+    let raw_provider = nonempty_str(data.get("providerID"))
+        .or_else(|| nonempty_str(data.get("providerId")))
+        .or_else(|| {
+            data.get("model").and_then(|m| {
+                nonempty_str(m.get("providerID")).or_else(|| nonempty_str(m.get("providerId")))
+            })
+        });
+    let provider_id = match raw_provider {
+        Some(p) if uuid::Uuid::parse_str(p).is_err() => p.to_string(),
+        _ => "_opencode_session".to_string(),
+    };
     let created_at = completed
         .or_else(|| {
             data.get("time")
@@ -3454,6 +3729,7 @@ fn ingest_opencode_payload(
             cache_read: 0.0,
             cache_creation: 0.0,
             total: cost_val,
+            ..CostBreakdown::default()
         })
     } else {
         None
@@ -3485,6 +3761,7 @@ fn ingest_opencode_payload(
         update_if_higher_output: false,
     };
     let _ = insert_or_update_record(conn, pricing, &rec, report);
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -3495,11 +3772,23 @@ fn ingest_grok_unified_log(
     conn: &Connection,
     pricing: &PricingTable,
     path: &Path,
+    covered_sessions: &HashSet<String>,
     report: &mut SessionSyncResult,
 ) -> i64 {
     let Ok(file) = File::open(path) else {
         return 0;
     };
+    let mut existing_turn_sids: HashSet<String> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT session_id FROM proxy_request_logs
+         WHERE app_type = 'grok' AND data_source = 'grok_session'
+           AND request_id LIKE 'grok_session:%' AND session_id IS NOT NULL",
+    ) && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
+    {
+        for s in rows.flatten() {
+            existing_turn_sids.insert(s);
+        }
+    }
     let mut line_num: i64 = 0;
 
     for line in BufReader::new(file).lines().map_while(Result::ok) {
@@ -3530,6 +3819,9 @@ fn ingest_grok_unified_log(
         let Some(sid) = nonempty_str(val.get("sid")).map(str::to_string) else {
             continue;
         };
+        if covered_sessions.contains(&sid) || existing_turn_sids.contains(&sid) {
+            continue;
+        }
         let Some(created_at) = val.get("timestamp").and_then(parse_any_timestamp) else {
             continue;
         };
@@ -3584,6 +3876,7 @@ fn ingest_grok_updates(
     conn: &Connection,
     pricing: &PricingTable,
     path: &Path,
+    covered_sessions: &mut HashSet<String>,
     report: &mut SessionSyncResult,
 ) -> i64 {
     let Ok(file) = File::open(path) else {
@@ -3617,11 +3910,13 @@ fn ingest_grok_updates(
         let session_id = nonempty_str(val.pointer("/params/sessionId"))
             .map(str::to_string)
             .unwrap_or_else(|| default_session_id.clone());
-        let created_at = val
+        let Some(created_at) = val
             .get("timestamp")
             .and_then(parse_any_timestamp)
             .or_else(|| update.get("timestamp").and_then(parse_any_timestamp))
-            .unwrap_or_else(|| Local::now().timestamp());
+        else {
+            continue;
+        };
         let turn_id = nonempty_str(update.get("turnId"))
             .or_else(|| nonempty_str(update.get("prompt_id")))
             .or_else(|| nonempty_str(update.get("promptId")))
@@ -3632,32 +3927,39 @@ fn ingest_grok_updates(
         let model_map_opt = update
             .get("modelUsage")
             .or_else(|| update.get("usage").and_then(|u| u.get("modelUsage")))
-            .and_then(Value::as_object);
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty());
 
-        if let Some(model_map) = model_map_opt {
-            for (model_name, usage) in model_map {
-                let raw_inp = get_u32(usage, &["inputTokens", "input_tokens"]);
-                let cached = get_u32(
-                    usage,
-                    &[
-                        "cachedReadTokens",
-                        "cacheReadInputTokens",
-                        "cachedInputTokens",
-                        "cached_input_tokens",
-                    ],
-                )
-                .min(raw_inp);
-                let created_cache = get_u32(
-                    usage,
-                    &["cacheCreationTokens", "cacheCreationInputTokens"],
-                )
-                .min(raw_inp.saturating_sub(cached));
-                let out = get_u32(usage, &["outputTokens", "output_tokens"])
-                    .saturating_add(get_u32(usage, &["reasoningTokens", "reasoning_tokens"]));
-                let fresh_inp = raw_inp
-                    .saturating_sub(cached)
-                    .saturating_sub(created_cache);
-                let explicit_cost_val = usage
+        let mut emit_grok_usage = |model_name: &str, usage: &Value| {
+            let raw_inp = get_u32(usage, &["inputTokens", "input_tokens"]);
+            let cached = get_u32(
+                usage,
+                &[
+                    "cachedReadTokens",
+                    "cacheReadInputTokens",
+                    "cachedInputTokens",
+                    "cached_input_tokens",
+                ],
+            )
+            .min(raw_inp);
+            let created_cache = get_u32(
+                usage,
+                &["cacheCreationTokens", "cacheCreationInputTokens"],
+            )
+            .min(raw_inp.saturating_sub(cached));
+            // `reasoningTokens` is already included inside `outputTokens` (cc-switch parity).
+            let out = get_u32(usage, &["outputTokens", "output_tokens"]);
+            let fresh_inp = raw_inp
+                .saturating_sub(cached)
+                .saturating_sub(created_cache);
+            let cost_is_partial = usage
+                .get("costIsPartial")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let explicit_cost_val = if cost_is_partial {
+                None
+            } else {
+                usage
                     .get("costUSD")
                     .or_else(|| usage.get("costUsd"))
                     .and_then(parse_f64)
@@ -3668,41 +3970,53 @@ fn ingest_grok_updates(
                             .and_then(parse_f64)
                             .filter(|t| *t > 0.0)
                             .map(|ticks| ticks / 10_000_000_000.0)
-                    });
-                let explicit_cost = explicit_cost_val.map(|total| CostBreakdown {
-                    total,
-                    ..CostBreakdown::default()
-                });
-                if fresh_inp == 0 && cached == 0 && created_cache == 0 && out == 0 && explicit_cost.is_none() {
-                    continue;
-                }
-                let rec = UsageRecord {
-                    request_id: format!("grok_session:{session_id}:{turn_id}:{model_name}"),
-                    alternate_request_ids: Vec::new(),
-                    dedup_namespace: None,
-                    semantic_id: None,
-                    has_entry_id: true,
-                    provider_id: "_grok_session".to_string(),
-                    app_type: "grok".to_string(),
-                    model: model_name.clone(),
-                    request_model: model_name.clone(),
-                    fresh_input_tokens: fresh_inp,
-                    output_tokens: out,
-                    cache_read_tokens: cached,
-                    cache_creation_tokens: created_cache,
-                    cache_creation_1h_tokens: 0,
-                    explicit_cost,
-                    status_code: 200,
-                    error_message: None,
-                    session_id: Some(session_id.clone()),
-                    provider_type: "grok_session",
-                    data_source: "grok_session",
-                    is_streaming: true,
-                    created_at,
-                    update_if_higher_output: false,
-                };
-                let _ = insert_or_update_record(conn, pricing, &rec, report);
+                    })
+            };
+            let explicit_cost = explicit_cost_val.map(|total| CostBreakdown {
+                total,
+                ..CostBreakdown::default()
+            });
+            if fresh_inp == 0 && cached == 0 && created_cache == 0 && out == 0 && explicit_cost.is_none() {
+                return;
             }
+            covered_sessions.insert(session_id.clone());
+            let rec = UsageRecord {
+                request_id: format!("grok_session:{session_id}:{turn_id}:{model_name}"),
+                alternate_request_ids: Vec::new(),
+                dedup_namespace: None,
+                semantic_id: None,
+                has_entry_id: true,
+                provider_id: "_grok_session".to_string(),
+                app_type: "grok".to_string(),
+                model: model_name.to_string(),
+                request_model: model_name.to_string(),
+                fresh_input_tokens: fresh_inp,
+                output_tokens: out,
+                cache_read_tokens: cached,
+                cache_creation_tokens: created_cache,
+                cache_creation_1h_tokens: 0,
+                explicit_cost,
+                status_code: 200,
+                error_message: None,
+                session_id: Some(session_id.clone()),
+                provider_type: "grok_session",
+                data_source: "grok_session",
+                is_streaming: true,
+                created_at,
+                update_if_higher_output: false,
+            };
+            let _ = insert_or_update_record(conn, pricing, &rec, report);
+        };
+
+        if let Some(model_map) = model_map_opt {
+            for (model_name, usage) in model_map {
+                emit_grok_usage(model_name, usage);
+            }
+        } else if let Some(top_usage) = update.get("usage") {
+            let fallback_model = nonempty_str(update.get("model"))
+                .or_else(|| nonempty_str(top_usage.get("model")))
+                .unwrap_or("unknown");
+            emit_grok_usage(fallback_model, top_usage);
         }
     }
 
@@ -3740,6 +4054,8 @@ fn collect_kimi_records(
     val: &Value,
     trimmed_raw: &str,
     session_id: &str,
+    outer_ts: Option<i64>,
+    outer_id: Option<&str>,
     current_model: &mut String,
     depth: usize,
     out: &mut Vec<UsageRecord>,
@@ -3749,11 +4065,26 @@ fn collect_kimi_records(
     }
     let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
     let payload = val.get("payload").unwrap_or(val);
+    let node_ts = val
+        .get("timestamp")
+        .or_else(|| payload.get("timestamp"))
+        .and_then(parse_any_timestamp)
+        .or(outer_ts);
+    let node_id = nonempty_str(val.get("id")).or(outer_id);
 
     // Python Kimi CLI wraps child usage inside recursive SubagentEvent nodes.
     if kind == "SubagentEvent" {
         if let Some(inner) = payload.get("event") {
-            collect_kimi_records(inner, trimmed_raw, session_id, current_model, depth + 1, out);
+            collect_kimi_records(
+                inner,
+                trimmed_raw,
+                session_id,
+                node_ts,
+                node_id,
+                current_model,
+                depth + 1,
+                out,
+            );
         }
         return;
     }
@@ -3766,9 +4097,16 @@ fn collect_kimi_records(
                 .or_else(|| nonempty_str(rec_val.pointer("/model/model")))
                 .map(str::to_string)
                 .unwrap_or_else(|| current_model.clone());
-            let inp = get_u32(tu, &["inputOther", "input_other", "input_tokens", "input"]);
             let cr = get_u32(tu, &["inputCacheRead", "input_cache_read", "cached_tokens"]);
             let cw = get_u32(tu, &["inputCacheCreation", "input_cache_creation"]);
+            let inp = if tu.get("inputOther").is_some()
+                || tu.get("input_other").is_some()
+                || tu.get("input").is_some()
+            {
+                get_u32(tu, &["inputOther", "input_other", "input"])
+            } else {
+                get_u32(tu, &["input_tokens", "prompt_tokens"]).saturating_sub(cr)
+            };
             let output = get_u32(tu, &["output", "output_tokens", "completion_tokens"]);
             if inp > 0 || cr > 0 || cw > 0 || output > 0 {
                 let provider = nonempty_str(rec_val.get("provider"))
@@ -3780,10 +4118,12 @@ fn collect_kimi_records(
                     .or_else(|| rec_val.get("at"))
                     .or_else(|| val.get("timestamp"))
                     .and_then(parse_any_timestamp)
+                    .or(node_ts)
                     .unwrap_or_else(|| Local::now().timestamp());
                 let eid = nonempty_str(rec_val.get("messageId"))
                     .or_else(|| nonempty_str(rec_val.get("responseId")))
                     .or_else(|| nonempty_str(val.get("id")))
+                    .or(node_id)
                     .map(str::to_string)
                     .unwrap_or_else(|| sha256_str(trimmed_raw.as_bytes()));
                 out.push(UsageRecord {
@@ -3830,7 +4170,6 @@ fn collect_kimi_records(
     let Some(tu) = token_usage else {
         return;
     };
-    let raw_inp = get_u32(tu, &["input_other", "inputOther", "input_tokens", "input", "prompt_tokens"]);
     let cr = get_u32(
         tu,
         &[
@@ -3850,18 +4189,23 @@ fn collect_kimi_records(
             "cacheWrite",
         ],
     );
+    let raw_inp = if tu.get("input_other").is_some()
+        || tu.get("inputOther").is_some()
+        || tu.get("input").is_some()
+    {
+        get_u32(tu, &["input_other", "inputOther", "input"])
+    } else {
+        get_u32(tu, &["prompt_tokens", "input_tokens"]).saturating_sub(cr)
+    };
     let output = get_u32(tu, &["output", "output_tokens", "completion_tokens"]);
     if raw_inp == 0 && cr == 0 && cw == 0 && output == 0 {
         return;
     }
-    let created_at = val
-        .get("timestamp")
-        .or_else(|| payload.get("timestamp"))
-        .and_then(parse_any_timestamp)
-        .unwrap_or_else(|| Local::now().timestamp());
+    let created_at = node_ts.unwrap_or_else(|| Local::now().timestamp());
     let eid = nonempty_str(val.get("message_id"))
         .or_else(|| nonempty_str(payload.get("message_id")))
         .or_else(|| nonempty_str(val.get("id")))
+        .or(node_id)
         .map(str::to_string)
         .unwrap_or_else(|| sha256_str(trimmed_raw.as_bytes()));
     out.push(UsageRecord {
@@ -3902,7 +4246,7 @@ fn ingest_kimi_jsonl(
     };
     let mut session_id = kimi_session_id_from_path(path);
     let mut line_num: i64 = 0;
-    let mut current_model = "kimi-k2.5".to_string();
+    let mut current_model = "unknown".to_string();
 
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         line_num += 1;
@@ -3916,13 +4260,25 @@ fn ingest_kimi_jsonl(
         if let Some(tree) = nonempty_str(raw_val.get("tree")) {
             session_id = tree.to_string();
         }
+        let outer_ts = raw_val
+            .get("timestamp")
+            .or_else(|| raw_val.get("time"))
+            .and_then(parse_any_timestamp);
+        let outer_id = nonempty_str(raw_val.get("id"));
         let val = raw_val.pointer("/payload/data").unwrap_or(&raw_val);
         let target = val.get("message").unwrap_or(val);
+        let target_ts = val
+            .get("timestamp")
+            .and_then(parse_any_timestamp)
+            .or(outer_ts);
+        let target_id = nonempty_str(val.get("id")).or(outer_id);
         let mut records = Vec::new();
         collect_kimi_records(
             target,
             trimmed,
             &session_id,
+            target_ts,
+            target_id,
             &mut current_model,
             0,
             &mut records,
@@ -4009,11 +4365,16 @@ fn parse_openclaw_event_record(
             .min(u32::MAX as u64) as u32,
     );
     let direct_input = usage.get("input").is_some();
-    if usage.get("cached_tokens").is_some()
-        || usage.pointer("/input_tokens_details/cached_tokens").is_some()
-        || usage.pointer("/prompt_tokens_details/cached_tokens").is_some()
-        || (!direct_input
-            && (usage.get("cached_input_tokens").is_some() || usage.get("cached").is_some()))
+    let uses_prompt_tokens = usage.get("promptTokens").is_some()
+        || usage.get("prompt_tokens").is_some()
+        || usage.get("prompt_n").is_some();
+    if !direct_input
+        && (usage.get("cached_tokens").is_some()
+            || usage.pointer("/input_tokens_details/cached_tokens").is_some()
+            || usage.pointer("/prompt_tokens_details/cached_tokens").is_some()
+            || usage.get("cached_input_tokens").is_some()
+            || usage.get("cached").is_some()
+            || (uses_prompt_tokens && cr > 0))
     {
         inp = inp.saturating_sub(cr);
     }
@@ -4024,11 +4385,16 @@ fn parse_openclaw_event_record(
     {
         inp = inp.saturating_sub(cw);
     }
-    let cost_total = usage
-        .get("cost")
+    let cost_obj = usage.get("cost");
+    let cost_in = cost_obj.and_then(|c| c.get("input")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+    let cost_out = cost_obj.and_then(|c| c.get("output")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+    let cost_cr = cost_obj.and_then(|c| c.get("cacheRead")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+    let cost_cw = cost_obj.and_then(|c| c.get("cacheWrite")).and_then(parse_f64).unwrap_or(0.0).max(0.0);
+    let cost_total = cost_obj
         .and_then(|c| c.get("total"))
         .and_then(parse_f64)
-        .unwrap_or(0.0);
+        .filter(|t| *t > 0.0)
+        .unwrap_or(cost_in + cost_out + cost_cr + cost_cw);
     if inp == 0 && out == 0 && cr == 0 && cw == 0 && cost_total <= 0.0 {
         return None;
     }
@@ -4067,6 +4433,10 @@ fn parse_openclaw_event_record(
         cache_creation_1h_tokens: 0,
         explicit_cost: if cost_total > 0.0 {
             Some(CostBreakdown {
+                input: cost_in,
+                output: cost_out,
+                cache_read: cost_cr,
+                cache_creation: cost_cw,
                 total: cost_total,
                 ..CostBreakdown::default()
             })
@@ -4170,6 +4540,7 @@ fn ingest_openclaw_sqlite(
                 }
             }
         }
+        return rows_seen;
     }
 
     // 2. Legacy `messages` table
@@ -4307,12 +4678,10 @@ fn read_hermes_table(h_conn: &Connection, table: &str, model_table: bool) -> Vec
     if !cols.contains(sid_col) {
         return Vec::new();
     }
-    let model_col = if model_table {
-        sel("model", "'hermes-default'")
-    } else if cols.contains("model") {
-        sel("model", "'hermes-default'")
+    let model_col = if model_table || cols.contains("model") {
+        sel("model", "'unknown'")
     } else {
-        "'hermes-default'".to_string()
+        "'unknown'".to_string()
     };
     let ts_col = if model_table {
         if cols.contains("last_seen") {
@@ -4372,20 +4741,34 @@ fn read_hermes_table(h_conn: &Connection, table: &str, model_table: bool) -> Vec
         let out_u = out_t.max(0) as u32;
         let cr_u = cr.max(0) as u32;
         let cw_u = cw.max(0) as u32;
-        let cost = if status == "included" {
-            Some(0.0)
+        let explicit_cost = if status == "included" {
+            Some(CostBreakdown {
+                authoritative_zero: true,
+                ..CostBreakdown::default()
+            })
         } else if actual > 0.0 || matches!(status.as_str(), "actual" | "reported" | "known") {
-            Some(actual.max(0.0))
+            Some(CostBreakdown {
+                total: actual.max(0.0),
+                ..CostBreakdown::default()
+            })
         } else if estimated > 0.0 || status == "estimated" {
-            Some(estimated.max(0.0))
+            Some(CostBreakdown {
+                total: estimated.max(0.0),
+                ..CostBreakdown::default()
+            })
         } else {
             None
         };
-        if inp_u == 0 && out_u == 0 && cr_u == 0 && cw_u == 0 && cost.unwrap_or(0.0) <= 0.0 {
+        if inp_u == 0
+            && out_u == 0
+            && cr_u == 0
+            && cw_u == 0
+            && explicit_cost.is_none_or(|c| c.total <= 0.0)
+        {
             continue;
         }
         let m = if model.trim().is_empty() {
-            "hermes-default".to_string()
+            "unknown".to_string()
         } else {
             model
         };
@@ -4408,10 +4791,7 @@ fn read_hermes_table(h_conn: &Connection, table: &str, model_table: bool) -> Vec
             out: out_u,
             cr: cr_u,
             cw: cw_u,
-            explicit_cost: cost.map(|total| CostBreakdown {
-                total,
-                ..CostBreakdown::default()
-            }),
+            explicit_cost,
             created_at: ts_val
                 .map(|v| v.to_ts())
                 .unwrap_or_else(|| Local::now().timestamp()),
@@ -4460,6 +4840,16 @@ fn ingest_hermes_db(
         .filter(|(_, r)| r.task.is_empty())
         .map(|(_, r)| r.sid.clone())
         .collect();
+
+    // Remove superseded legacy `sessions` aggregate rows once `session_model_usage` arrives.
+    for sid in &main_loop_sessions {
+        let legacy_req_id = format!("hermes_session:{source_prefix}{sid}");
+        let _ = conn.execute(
+            "DELETE FROM proxy_request_logs
+             WHERE request_id = ?1 AND data_source = 'hermes_session'",
+            params![legacy_req_id],
+        );
+    }
 
     let mut all_rows: Vec<HermesRow> = model_rows.into_iter().map(|(_, r)| r).collect();
     for row in read_hermes_table(&h_conn, "sessions", false) {
@@ -4633,17 +5023,20 @@ fn ingest_dsh_jsonl(
             let Some(data) = val.get("data") else {
                 continue;
             };
-            let usage_val = data.get("usage").or_else(|| {
-                data.get("stream")?.as_array()?.iter().rev().find_map(|chunk| {
-                    (chunk.get("type").and_then(Value::as_str) == Some("usage"))
-                        .then(|| chunk.get("usage"))
-                        .flatten()
-                })
-            });
+            let usage_val = data
+                .get("usage")
+                .or_else(|| data.pointer("/message/usage"))
+                .or_else(|| {
+                    data.get("stream")?.as_array()?.iter().rev().find_map(|chunk| {
+                        (chunk.get("type").and_then(Value::as_str) == Some("usage"))
+                            .then(|| chunk.get("usage"))
+                            .flatten()
+                    })
+                });
             let model = nonempty_str(data.pointer("/message/source/model"))
                 .or_else(|| nonempty_str(data.pointer("/source/model")))
                 .or_else(|| nonempty_str(data.get("model")))
-                .unwrap_or("deepseek-chat")
+                .unwrap_or("unknown")
                 .to_string();
             let provider = nonempty_str(data.pointer("/message/source/provider"))
                 .or_else(|| nonempty_str(data.pointer("/source/provider")))
@@ -4686,7 +5079,7 @@ fn ingest_dsh_jsonl(
                 .or_else(|| val.get("message").and_then(|m| m.get("usage")));
             let model = nonempty_str(val.get("model"))
                 .or_else(|| val.get("message").and_then(|m| nonempty_str(m.get("model"))))
-                .unwrap_or("deepseek-chat")
+                .unwrap_or("unknown")
                 .to_string();
             let created_at = val
                 .get("timestamp")
@@ -4702,17 +5095,13 @@ fn ingest_dsh_jsonl(
         let Some(usage) = usage_opt else {
             continue;
         };
-        let inp = get_u32(usage, &["inputTokens", "prompt_tokens", "input_tokens", "input"]);
-        let out = get_u32(
-            usage,
-            &["outputTokens", "completion_tokens", "output_tokens", "output"],
-        );
         let cr = get_u32(
             usage,
             &[
                 "cacheReadTokens",
                 "prompt_cache_hit_tokens",
                 "cache_read_input_tokens",
+                "cached_tokens",
                 "cacheRead",
             ],
         );
@@ -4720,10 +5109,24 @@ fn ingest_dsh_jsonl(
             usage,
             &[
                 "cacheWriteTokens",
-                "prompt_cache_miss_tokens",
                 "cache_creation_input_tokens",
                 "cacheWrite",
             ],
+        );
+        // In DeepSeek API, `prompt_tokens = prompt_cache_hit_tokens + prompt_cache_miss_tokens`,
+        // so `prompt_cache_miss_tokens` is uncached input (NOT cache creation).
+        let inp = if usage.get("prompt_cache_miss_tokens").is_some() {
+            get_u32(usage, &["prompt_cache_miss_tokens"])
+        } else if usage.get("prompt_tokens").is_some()
+            && usage.get("prompt_cache_hit_tokens").is_some()
+        {
+            get_u32(usage, &["prompt_tokens"]).saturating_sub(cr)
+        } else {
+            get_u32(usage, &["inputTokens", "prompt_tokens", "input_tokens", "input"])
+        };
+        let out = get_u32(
+            usage,
+            &["outputTokens", "completion_tokens", "output_tokens", "output"],
         );
         if inp == 0 && out == 0 && cr == 0 && cw == 0 {
             continue;
@@ -5162,15 +5565,16 @@ mod tests {
             .get_usage_summary(None, None, Some("pi"), None, None)
             .unwrap();
         assert_eq!(pi_sum.total_requests, 5);
-        // Verify RFC3339 timestamp parsed cleanly (not fallback current date)
-        let ts: i64 = conn
+        // Verify RFC3339 timestamp parsed cleanly (not fallback current date) and `model` vs `request_model` match cc-switch
+        let (ts, actual_m): (i64, String) = conn
             .query_row(
-                "SELECT created_at FROM proxy_request_logs WHERE app_type='pi' AND model='anthropic/claude-sonnet-4-6'",
+                "SELECT created_at, model FROM proxy_request_logs WHERE app_type='pi' AND request_model='anthropic/claude-sonnet-4-6'",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         assert_eq!(ts, 1794650460, "2026-11-14T10:01:00Z == 1794650460");
+        assert_eq!(actual_m, "claude-sonnet-4-6-20260205");
 
         // Verify explicit cost honored & aborted recorded with 499
         let aborted_status: i64 = conn
@@ -5412,7 +5816,7 @@ mod tests {
         let grok = db.get_usage_summary(None, None, Some("grok"), None, None).unwrap();
         assert_eq!(grok.total_requests, 1);
         assert_eq!(grok.total_input_tokens, 700);
-        assert_eq!(grok.total_output_tokens, 120);
+        assert_eq!(grok.total_output_tokens, 100);
         assert_eq!(grok.total_cost, "0.001230");
 
         for app in ["kimi", "openclaw", "hermes", "dsh"] {
@@ -5737,5 +6141,254 @@ mod tests {
             "expected $12.75 total Antigravity cost across repaired + backfilled rows, got ${total} ({:?})",
             db.get_model_stats(None, None, Some("agy"), None, None).unwrap()
         );
+    }
+
+    #[test]
+    fn test_opencode_v2_nested_model_id_and_compaction_repair() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_data = tmp.path().join("appdata");
+        let paths = Paths::new(home.clone(), app_data);
+        let db = UsageDb::open(&paths).unwrap();
+
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let oc_db = oc_dir.join("opencode.db");
+        {
+            let oc_conn = Connection::open(&oc_db).unwrap();
+            oc_conn
+                .execute_batch(
+                    "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+                     CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, time_created INTEGER, data TEXT);",
+                )
+                .unwrap();
+            // Seed exact real OpenCode 2.0 `model: { id, providerID }` assistant + compaction + unfinished rows
+            oc_conn
+                .execute(
+                    "INSERT INTO session_message VALUES ('msg_oc_done', 'ses_v2', 1, 'assistant', 1794651000000, ?)",
+                    params![r#"{"model":{"id":"gpt-6.2-astra","providerID":"4b985aaf-e2e7-446d-a086-0c5433b9aa63","variant":"default"},"completed":1794651005000,"tokens":{"input":8513,"output":13,"reasoning":0,"cache":{"read":16512,"write":0}}}"#],
+                )
+                .unwrap();
+            oc_conn
+                .execute(
+                    "INSERT INTO session_message VALUES ('msg_oc_compact', 'ses_v2', 2, 'compaction', 1794651010000, ?)",
+                    params![r#"{"model":{"id":"gpt-6.2-astra","providerID":"4b985aaf-e2e7-446d-a086-0c5433b9aa63"},"status":"completed","tokens":{"input":1000,"output":200,"reasoning":0,"cache":{"read":0,"write":0}}}"#],
+                )
+                .unwrap();
+            oc_conn
+                .execute(
+                    "INSERT INTO session_message VALUES ('msg_oc_pending', 'ses_v2', 3, 'assistant', 1794651020000, ?)",
+                    params![r#"{"model":{"id":"gpt-6.2-astra","providerID":"4b985aaf-e2e7-446d-a086-0c5433b9aa63"},"completed":null,"tokens":{"input":0,"output":0}}"#],
+                )
+                .unwrap();
+        }
+
+        // Seed stale `"unknown"` row for `msg_oc_done` (`opencode:{msg_id}`) to simulate pre-fix DB and verify auto-repair
+        {
+            let conn = db.connect().unwrap();
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, request_model, input_tokens, output_tokens, total_cost_usd, status_code, session_id, data_source, created_at)
+                 VALUES ('opencode:msg_oc_done', '4b985aaf-e2e7-446d-a086-0c5433b9aa63', 'opencode', 'unknown', 'unknown', 8513, 13, '0.000000', 200, 'ses_v2', 'opencode_session', 1794651000)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let _ = db.sync_session_usage(&paths).unwrap();
+        let models = db
+            .get_model_stats(None, None, Some("opencode"), None, None)
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].model, "gpt-6.2-astra");
+        assert_eq!(models[0].request_count, 2, "assistant + compaction imported, incomplete skipped");
+
+        // Now mark `msg_oc_pending` completed: because incomplete row prevented cursor advance, sync 2 imports it
+        {
+            let oc_conn = Connection::open(&oc_db).unwrap();
+            oc_conn
+                .execute(
+                    "UPDATE session_message SET data = ?1 WHERE id = 'msg_oc_pending'",
+                    params![r#"{"model":{"id":"gpt-6.2-astra","providerID":"4b985aaf-e2e7-446d-a086-0c5433b9aa63"},"completed":1794651025000,"tokens":{"input":500,"output":50,"reasoning":0,"cache":{"read":0,"write":0}}}"#],
+                )
+                .unwrap();
+        }
+        let _ = db.sync_session_usage(&paths).unwrap();
+        let sum = db
+            .get_usage_summary(None, None, Some("opencode"), None, None)
+            .unwrap();
+        assert_eq!(sum.total_requests, 3);
+        assert_eq!(sum.total_input_tokens, 8513 + 1000 + 500);
+        assert_eq!(sum.total_output_tokens, 13 + 200 + 50);
+
+        let prov: String = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT provider_id FROM proxy_request_logs WHERE request_id = 'opencode:msg_oc_done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(prov, "_opencode_session");
+    }
+
+    #[test]
+    fn test_cc_switch_parity_fixes_all_agents() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_data = tmp.path().join("appdata");
+        let paths = Paths::new(home.clone(), app_data);
+        let db = UsageDb::open(&paths).unwrap();
+
+        // 1. Codex: `last_token_usage` per `rate_limits.limit_id`
+        let codex_dir = home.join(".codex").join("sessions").join("2026").join("11").join("15");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("rollout-2026-11-15T10-00-00-01a05c2c-d4b7-7e72-97a3-a4c70ec59001.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-11-15T10:00:00Z","type":"session_meta","payload":{"id":"01a05c2c-d4b7-7e72-97a3-a4c70ec59001"}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:01Z","type":"turn_context","payload":{"info":{"model":"gpt-5.3-codex"}}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50},"total_token_usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50}},"rate_limits":{"limit_id":"codex"}}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":30},"total_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":30}},"rate_limits":{"limit_id":"codex_bengalfox"}}}"#, "\n",
+            ),
+        )
+        .unwrap();
+
+        // 2. Grok: `unified.jsonl` suppressed when `updates.jsonl` covers the session
+        let grok_sess = home.join(".grok").join("sessions").join("proj").join("grok-dedup-s1");
+        fs::create_dir_all(&grok_sess).unwrap();
+        fs::write(
+            grok_sess.join("updates.jsonl"),
+            concat!(
+                r#"{"type":"_x.ai/session/update","timestamp":"2026-11-15T10:05:00Z","update":{"type":"turn_completed","turnId":"t1","modelUsage":{"grok-3":{"inputTokens":600,"cachedInputTokens":100,"outputTokens":40,"reasoningTokens":10}}}}"#, "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            grok_sess.join("unified.jsonl"),
+            r#"{"timestamp":"2026-11-15T10:05:00Z","event":"llm.response.completed","model":"grok-3","usage":{"inputTokens":9999,"outputTokens":999}}"#,
+        )
+        .unwrap();
+
+        // 3. Kimi: outer envelope timestamp + prompt_tokens cache subtraction
+        let kimi_dir = home.join(".kimi").join("sessions").join("h1").join("kimi-outer");
+        fs::create_dir_all(&kimi_dir).unwrap();
+        fs::write(
+            kimi_dir.join("wire.jsonl"),
+            r#"{"id":"k-outer-1","timestamp":1760000010,"message":{"type":"StatusUpdate","model":"kimi-k2.5","payload":{"token_usage":{"input_other":250,"output":25,"input_cache_read":50,"input_cache_creation":0}}}}"#,
+        )
+        .unwrap();
+
+        // 4. OpenClaw SQLite: prefer `transcript_events` ONLY without double-scanning legacy `messages`
+        let claw_dir = home.join(".openclaw");
+        fs::create_dir_all(&claw_dir).unwrap();
+        {
+            let claw_conn = Connection::open(claw_dir.join("openclaw-agent.sqlite")).unwrap();
+            claw_conn
+                .execute_batch(
+                    "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER);
+                     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, model TEXT, usage_json TEXT, created_at INTEGER);",
+                )
+                .unwrap();
+            let ev = r#"{"id":"ev1","timestamp":"2026-11-15T10:10:00Z","message":{"role":"assistant","provider":"openai","model":"gpt-4o","usage":{"input":100,"output":20,"cacheRead":10,"cacheWrite":0,"cost":{"input":0.001,"output":0.002,"cacheRead":0.0,"cacheWrite":0.0}}}}"#;
+            claw_conn
+                .execute("INSERT INTO transcript_events VALUES ('oclaw-1', 1, ?1, 1763201400000)", params![ev])
+                .unwrap();
+            claw_conn
+                .execute(
+                    "INSERT INTO messages VALUES ('leg1', 'oclaw-1', 'gpt-4o', '{\"input\":9999,\"output\":999}', 1763201400000)",
+                    [],
+                )
+                .unwrap();
+        }
+
+        // 5. Hermes SQLite: `status = 'included'` stays $0 AND `session_model_usage` deletes legacy row
+        let hermes_dir = home.join(".hermes");
+        fs::create_dir_all(&hermes_dir).unwrap();
+        {
+            let h_conn = Connection::open(hermes_dir.join("state.db")).unwrap();
+            h_conn
+                .execute_batch(
+                    "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, estimated_cost_usd REAL, cost_status TEXT, started_at INTEGER);
+                     CREATE TABLE session_model_usage (session_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, estimated_cost_usd REAL, cost_status TEXT);
+                     INSERT INTO sessions VALUES ('h-inc', 'Included', 'claude-sonnet-4', 1000, 100, 0, 0, 0.0, 'included', 1763201500);
+                     INSERT INTO session_model_usage VALUES ('h-inc', 'claude-sonnet-4', 1000, 100, 0, 0, 0.0, 'included');",
+                )
+                .unwrap();
+        }
+        {
+            let conn = db.connect().unwrap();
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, total_cost_usd, status_code, session_id, data_source, created_at)
+                 VALUES ('hermes_session:h-inc', '_hermes_session', 'hermes', 'claude-sonnet-4', 500, 50, '0.010000', 200, 'h-inc', 'hermes_session', 1763201500)",
+                [],
+            )
+            .unwrap();
+            // Seed uncached Claude backfill row (`input_tokens = 1000`, `cache_read = 5000`, `total_cost = 0`)
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_cost_usd, status_code, session_id, data_source, created_at)
+                 VALUES ('claude:backfill:test', '_claude_session', 'claude', 'claude-sonnet-4-5-20250929', 1000, 100, 5000, 0, '0.000000', 200, 's-bf', 'claude_session', 1763201600)",
+                [],
+            )
+            .unwrap();
+        }
+
+        // 6. DSH `prompt_cache_miss_tokens` -> fresh_input (not cache_creation)
+        let dsh_dir = home.join(".dsh").join("sessions").join("dsh-miss");
+        fs::create_dir_all(&dsh_dir).unwrap();
+        fs::write(
+            dsh_dir.join("session.jsonl"),
+            r#"{"type":"assistant/message","time":1763201700000,"data":{"message":{"source":{"model":"gpt-5"},"usage":{"prompt_cache_miss_tokens":420,"cached_tokens":180,"completion_tokens":35}}}}"#,
+        )
+        .unwrap();
+
+        let _ = db.sync_session_usage(&paths).unwrap();
+
+        // Codex: 500-200 + 300-100 = 500 fresh input, 300 cached, 80 output across 2 limit_ids
+        let codex_sum = db.get_usage_summary(None, None, Some("codex"), None, None).unwrap();
+        assert_eq!(codex_sum.total_requests, 2);
+        assert_eq!(codex_sum.total_input_tokens, 500);
+        assert_eq!(codex_sum.total_cache_read_tokens, 300);
+        assert_eq!(codex_sum.total_output_tokens, 80);
+
+        // Grok: only `updates.jsonl` counted (not unified.jsonl's 9999)
+        let grok_sum = db.get_usage_summary(None, None, Some("grok"), None, None).unwrap();
+        assert_eq!(grok_sum.total_requests, 1);
+        assert_eq!(grok_sum.total_input_tokens, 500);
+        assert_eq!(grok_sum.total_output_tokens, 40);
+
+        // Kimi: imported with outer envelope timestamp
+        let kimi_sum = db.get_usage_summary(None, None, Some("kimi"), None, None).unwrap();
+        assert_eq!(kimi_sum.total_requests, 1);
+        assert_eq!(kimi_sum.total_input_tokens, 250);
+
+        // OpenClaw: single event (`transcript_events` only), cost component-sum $0.003
+        let claw_sum = db.get_usage_summary(None, None, Some("openclaw"), None, None).unwrap();
+        assert_eq!(claw_sum.total_requests, 1);
+        let claw_cost: f64 = claw_sum.total_cost.parse().unwrap();
+        assert!((claw_cost - 0.003).abs() < 1e-6);
+
+        // Hermes: legacy row removed + `status = 'included'` kept at $0.000000
+        let hermes_sum = db.get_usage_summary(None, None, Some("hermes"), None, None).unwrap();
+        assert_eq!(hermes_sum.total_requests, 1);
+        assert_eq!(hermes_sum.total_cost, "0.000000");
+
+        // Claude backfill: 1000 fresh input ($3/M = $0.003) + 100 output ($15/M = $0.0015) + 5000 cache_read ($0.3/M = $0.0015) = $0.006
+        let claude_cost: f64 = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT CAST(total_cost_usd AS REAL) FROM proxy_request_logs WHERE request_id = 'claude:backfill:test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!((claude_cost - 0.006).abs() < 1e-4, "expected $0.006 Claude backfill cost, got {claude_cost}");
+
+        // DSH: `prompt_cache_miss_tokens` mapped to `input_tokens` and NOT `cache_creation_tokens`
+        let dsh_sum = db.get_usage_summary(None, None, Some("dsh"), None, None).unwrap();
+        assert_eq!(dsh_sum.total_input_tokens, 420);
+        assert_eq!(dsh_sum.total_cache_read_tokens, 180);
+        assert_eq!(dsh_sum.total_cache_creation_tokens, 0);
     }
 }

@@ -41,9 +41,7 @@ pub fn omp_root(paths: &Paths) -> PathBuf {
     if let Some(dir) = paths.tool_roots.get(&ToolId::OhMyPi) {
         return dir.clone();
     }
-    if let Ok(env) = std::env::var("PI_CODING_AGENT_DIR")
-        .or_else(|_| std::env::var("OH_MY_PI_HOME"))
-    {
+    if let Ok(env) = std::env::var("OH_MY_PI_HOME") {
         if !env.trim().is_empty() {
             return PathBuf::from(env);
         }

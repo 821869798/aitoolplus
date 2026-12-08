@@ -99,7 +99,15 @@ impl Paths {
             // opencode follows the XDG convention on all platforms
             ToolId::OpenCode => home.join(".config").join("opencode"),
             ToolId::OpenClaw => home.join(".openclaw"),
-            ToolId::Pi => home.join(".pi").join("agent"),
+            ToolId::Pi => {
+                if home_dir().as_deref() == Some(home.as_path())
+                    && let Ok(dir) = std::env::var("PI_CODING_AGENT_DIR")
+                    && !dir.trim().is_empty()
+                {
+                    return PathBuf::from(dir);
+                }
+                home.join(".pi").join("agent")
+            }
             ToolId::OhMyPi => crate::oh_my_pi::omp_root(self),
             ToolId::ClaudeDesktop => crate::claude_desktop::claude_desktop_root(self),
             ToolId::Hermes => crate::hermes::hermes_root(self),

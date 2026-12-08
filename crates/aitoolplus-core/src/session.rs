@@ -116,8 +116,18 @@ fn kimi_session_roots(paths: &Paths) -> Vec<PathBuf> {
         push_unique_dir(&mut roots, share_dir.join("sessions"));
     }
     push_unique_dir(&mut roots, paths.home.join(".kimi").join("sessions"));
+    push_unique_dir(&mut roots, paths.home.join(".kimi-code").join("sessions"));
     push_unique_dir(&mut roots, paths.tool_root(ToolId::Kimi).join("sessions"));
     roots
+}
+
+fn opencode_db_override(paths: &Paths) -> Option<PathBuf> {
+    if !is_default_home(&paths.home) {
+        return None;
+    }
+    std::env::var_os("OPENCODE_DB")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 fn opencode_data_roots(paths: &Paths) -> Vec<PathBuf> {
@@ -181,9 +191,9 @@ fn claude_desktop_session_roots(paths: &Paths) -> Vec<PathBuf> {
 pub fn session_root(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
     let home = &paths.home;
     Some(match tool {
-        ToolId::ClaudeCode => home.join(".claude").join("projects"),
-        ToolId::Codex => home.join(".codex").join("sessions"),
-        ToolId::Grok => home.join(".grok").join("sessions"),
+        ToolId::ClaudeCode => paths.tool_root(ToolId::ClaudeCode).join("projects"),
+        ToolId::Codex => paths.tool_root(ToolId::Codex).join("sessions"),
+        ToolId::Grok => paths.tool_root(ToolId::Grok).join("sessions"),
         ToolId::Kimi => {
             let roots = kimi_session_roots(paths);
             roots
@@ -209,7 +219,16 @@ pub fn session_root(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
                 if legacy.is_dir() { legacy } else { agents_dir }
             }
         }
-        ToolId::Pi => paths.tool_root(ToolId::Pi).join("sessions"),
+        ToolId::Pi => {
+            if is_default_home(&paths.home)
+                && let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            {
+                return Some(dir);
+            }
+            paths.tool_root(ToolId::Pi).join("sessions")
+        }
         ToolId::OhMyPi => paths.tool_root(ToolId::OhMyPi).join("sessions"),
         ToolId::Hermes => paths.tool_root(ToolId::Hermes),
         ToolId::Dsh => paths.tool_root(ToolId::Dsh).join("sessions"),
@@ -256,7 +275,7 @@ fn scan_sessions_with_limit(paths: &Paths, tool: ToolId, limit: usize) -> Vec<Se
             .map(|r| scan_claude_code(&r, limit))
             .unwrap_or_default(),
         ToolId::Kimi => scan_kimi_roots(&kimi_session_roots(paths), limit),
-        ToolId::OpenCode => scan_opencode(&opencode_data_roots(paths), limit),
+        ToolId::OpenCode => scan_opencode(paths, &opencode_data_roots(paths), limit),
         ToolId::OpenClaw => scan_openclaw(paths, limit),
         ToolId::Hermes => scan_hermes(&paths.tool_root(ToolId::Hermes), limit),
         ToolId::Dsh => session_root(paths, tool)
@@ -299,11 +318,24 @@ impl SessionScan {
     pub fn open(paths: &Paths, tool: ToolId) -> Self {
         match tool {
             ToolId::Grok => {
-                let Some(root) = session_root(paths, tool).filter(|r| r.is_dir()) else {
+                let mut dirs = session_root(paths, tool)
+                    .filter(|r| r.is_dir())
+                    .map(|r| collect_grok_dirs(&r))
+                    .unwrap_or_default();
+                if let Some(archived) = paths
+                    .tool_root(ToolId::Grok)
+                    .join("archived_sessions")
+                    .is_dir()
+                    .then(|| paths.tool_root(ToolId::Grok).join("archived_sessions"))
+                {
+                    dirs.extend(collect_grok_dirs(&archived));
+                    dirs.sort_by_key(|dir| std::cmp::Reverse(modified_ms(&dir.join("summary.json"))));
+                }
+                if dirs.is_empty() {
                     return Self { kind: ScanKind::Empty, cursor: 0 };
-                };
+                }
                 Self {
-                    kind: ScanKind::Grok { dirs: collect_grok_dirs(&root) },
+                    kind: ScanKind::Grok { dirs },
                     cursor: 0,
                 }
             }
@@ -313,6 +345,12 @@ impl SessionScan {
                 };
                 let mut files = Vec::new();
                 collect_jsonl(&root, &mut files);
+                if tool == ToolId::Codex
+                    && let Some(archived) = root.parent().map(|p| p.join("archived_sessions"))
+                    && archived.is_dir()
+                {
+                    collect_jsonl(&archived, &mut files);
+                }
                 files.sort_by_key(|path| std::cmp::Reverse(modified_ms(path)));
                 let names = if tool == ToolId::Codex {
                     read_codex_thread_names(&root)
@@ -404,11 +442,21 @@ fn collect_grok_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Codex: sessions in `~/.codex/sessions/**/*.jsonl` with optional thread_names
-/// from `~/.codex/session_index.jsonl`.
+/// Codex: sessions in `~/.codex/sessions/**/*.jsonl` (+ `archived_sessions/**/*.jsonl`)
+/// with optional thread_names from `~/.codex/session_index.jsonl`.
 fn scan_codex(root: &Path, limit: usize) -> Vec<SessionMeta> {
     let thread_names = read_codex_thread_names(root);
     let mut sessions = scan_jsonl_generic(root, ToolId::Codex, limit);
+    if let Some(archived) = root.parent().map(|p| p.join("archived_sessions"))
+        && archived.is_dir()
+    {
+        let mut seen: HashSet<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+        for s in scan_jsonl_generic(&archived, ToolId::Codex, limit) {
+            if seen.insert(s.session_id.clone()) {
+                sessions.push(s);
+            }
+        }
+    }
     for session in &mut sessions {
         if let Some(thread_name) = thread_names.get(&session.session_id) {
             session.title = Some(thread_name.clone());
@@ -443,28 +491,39 @@ fn read_codex_thread_names(root: &Path) -> HashMap<String, String> {
     map
 }
 
-/// Grok: `<root>/<encoded-cwd>/<session-id>/summary.json`.
+/// Grok: `<root>/<encoded-cwd>/<session-id>/summary.json` (plus sibling `archived_sessions`).
 fn scan_grok(root: &Path) -> Vec<SessionMeta> {
     let mut out = vec![];
-    let Ok(cwd_dirs) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for cwd_dir in cwd_dirs.filter_map(|e| e.ok()) {
-        let cwd_path = cwd_dir.path();
-        if !cwd_path.is_dir() {
-            continue;
-        }
-        let Ok(session_dirs) = std::fs::read_dir(&cwd_path) else {
+    let mut scan_roots = vec![root.to_path_buf()];
+    if let Some(archived) = root.parent().map(|p| p.join("archived_sessions"))
+        && archived.is_dir()
+    {
+        scan_roots.push(archived);
+    }
+    let mut seen_ids = HashSet::new();
+    for grok_root in scan_roots {
+        let Ok(cwd_dirs) = std::fs::read_dir(&grok_root) else {
             continue;
         };
-        for session_dir in session_dirs.filter_map(|e| e.ok()) {
-            let dir = session_dir.path();
-            let summary = dir.join("summary.json");
-            if !summary.is_file() {
+        for cwd_dir in cwd_dirs.filter_map(|e| e.ok()) {
+            let cwd_path = cwd_dir.path();
+            if !cwd_path.is_dir() {
                 continue;
             }
-            if let Some(meta) = parse_grok_summary(&dir, &summary) {
-                out.push(meta);
+            let Ok(session_dirs) = std::fs::read_dir(&cwd_path) else {
+                continue;
+            };
+            for session_dir in session_dirs.filter_map(|e| e.ok()) {
+                let dir = session_dir.path();
+                let summary = dir.join("summary.json");
+                if !summary.is_file() {
+                    continue;
+                }
+                if let Some(meta) = parse_grok_summary(&dir, &summary)
+                    && seen_ids.insert(meta.session_id.clone())
+                {
+                    out.push(meta);
+                }
             }
         }
     }
@@ -500,17 +559,11 @@ fn parse_grok_summary(session_dir: &Path, summary: &Path) -> Option<SessionMeta>
             .and_then(Value::as_str)
             .map(str::to_string),
         project_dir: project_dir.clone(),
-        created_at: value
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-            .map(|v| v.timestamp_millis()),
+        created_at: value.get("created_at").and_then(parse_ts_value),
         last_active_at: value
             .get("last_active_at")
             .or_else(|| value.get("updated_at"))
-            .and_then(Value::as_str)
-            .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-            .map(|v| v.timestamp_millis()),
+            .and_then(parse_ts_value),
         source_path: session_dir.to_string_lossy().to_string(),
         resume_command: Some(format!("grok --resume {session_id}")),
     })
@@ -713,6 +766,16 @@ fn scan_openclaw(paths: &Paths, limit: usize) -> Vec<SessionMeta> {
         .collect()
 }
 
+fn sqlite_table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
+    let Ok(mut info) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = info.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|name| name == col)
+}
+
 fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
@@ -723,9 +786,18 @@ fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
 }
 
 /// OpenCode: `opencode.db` (V2 `session_v2` / V1 `session`) + legacy `storage/session/**/*.json`.
-fn scan_opencode(roots: &[PathBuf], limit: usize) -> Vec<SessionMeta> {
+fn scan_opencode(paths: &Paths, roots: &[PathBuf], limit: usize) -> Vec<SessionMeta> {
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
+    if let Some(override_db) = opencode_db_override(paths)
+        && override_db.is_file()
+    {
+        for meta in scan_opencode_sqlite(&override_db, limit) {
+            if seen_ids.insert(meta.session_id.clone()) {
+                out.push(meta);
+            }
+        }
+    }
     for root in roots {
         let db_path = root.join("opencode.db");
         if db_path.is_file() {
@@ -831,26 +903,37 @@ fn scan_opencode_sqlite(db_path: &Path, limit: usize) -> Vec<SessionMeta> {
     ) else {
         return Vec::new();
     };
-    let is_v2 = sqlite_table_exists(&conn, "session_v2");
+    let is_v2 = sqlite_table_exists(&conn, "session_v2")
+        && sqlite_table_exists(&conn, "session_message");
     if !is_v2 && !sqlite_table_exists(&conn, "session") {
         return Vec::new();
     }
+    let has_parent_id = if is_v2 {
+        sqlite_table_has_column(&conn, "session_v2", "parent_id")
+    } else {
+        false
+    };
+    let v2_where = if has_parent_id {
+        "WHERE s.parent_id IS NULL "
+    } else {
+        ""
+    };
     let has_limit = limit != usize::MAX;
     let sql = match (is_v2, has_limit) {
-        (true, true) => {
-            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT ?1"
-        }
-        (true, false) => {
-            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC"
-        }
+        (true, true) => format!(
+            "SELECT s.id, COALESCE(s.title, ''), COALESCE(s.directory, ''), s.time_created, COALESCE((SELECT MAX(m.time_created) FROM session_message m WHERE m.session_id = s.id), s.time_updated) AS last_active FROM session_v2 s {v2_where}ORDER BY last_active DESC LIMIT ?1"
+        ),
+        (true, false) => format!(
+            "SELECT s.id, COALESCE(s.title, ''), COALESCE(s.directory, ''), s.time_created, COALESCE((SELECT MAX(m.time_created) FROM session_message m WHERE m.session_id = s.id), s.time_updated) AS last_active FROM session_v2 s {v2_where}ORDER BY last_active DESC"
+        ),
         (false, true) => {
-            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session ORDER BY time_updated DESC LIMIT ?1"
+            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session ORDER BY time_updated DESC LIMIT ?1".to_string()
         }
         (false, false) => {
-            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session ORDER BY time_updated DESC"
+            "SELECT id, COALESCE(title, ''), COALESCE(directory, ''), time_created, time_updated FROM session ORDER BY time_updated DESC".to_string()
         }
     };
-    let Ok(mut stmt) = conn.prepare(sql) else {
+    let Ok(mut stmt) = conn.prepare(&sql) else {
         return Vec::new();
     };
     let row_fn = |r: &rusqlite::Row<'_>| {
@@ -942,6 +1025,15 @@ fn scan_hermes(root: &Path, limit: usize) -> Vec<SessionMeta> {
                 out.push(meta);
             }
         }
+        let mut json_files = Vec::new();
+        collect_json_files(&sdir, &mut json_files);
+        for path in json_files {
+            if let Some(meta) = parse_hermes_json_session(&path)
+                && seen_ids.insert(meta.session_id.clone())
+            {
+                out.push(meta);
+            }
+        }
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.last_active_at));
     if limit != usize::MAX {
@@ -1013,6 +1105,8 @@ fn scan_hermes_sqlite(db_path: &Path) -> Vec<SessionMeta> {
     };
     let end_col = if has("ended_at") {
         "ended_at"
+    } else if has("last_activity_at") {
+        "last_activity_at"
     } else if has("updated_at") {
         "updated_at"
     } else {
@@ -1709,6 +1803,9 @@ fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<Session
 
         let entry_type = value.get("type").and_then(Value::as_str).unwrap_or("");
         if entry_type == "session" || entry_type == "session_meta" {
+            if tool == ToolId::Codex && value.pointer("/payload/source/subagent").is_some() {
+                return None;
+            }
             let id = value
                 .get("id")
                 .or_else(|| value.pointer("/payload/id"))
@@ -1740,6 +1837,24 @@ fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<Session
                     latest_session_name = Some(trimmed_name.to_string());
                 }
             }
+        } else if entry_type == "custom-title" {
+            if let Some(name) = value
+                .get("customTitle")
+                .or_else(|| value.get("title"))
+                .and_then(Value::as_str)
+            {
+                let trimmed_name = name.trim();
+                if !trimmed_name.is_empty() {
+                    latest_session_name = Some(trimmed_name.to_string());
+                }
+            }
+        }
+
+        if tool == ToolId::ClaudeCode
+            && (value.get("isSidechain").and_then(Value::as_bool) == Some(true)
+                || value.get("isMeta").and_then(Value::as_bool) == Some(true))
+        {
+            continue;
         }
 
         if let Some(slug) = value.get("slug").and_then(Value::as_str) {
@@ -1767,7 +1882,11 @@ fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<Session
             .or_else(|| value.get("role").and_then(Value::as_str))
             .or_else(|| value.pointer("/payload/role").and_then(Value::as_str))
             .or_else(|| {
-                if entry_type == "user" || entry_type == "assistant" {
+                if entry_type == "event_msg"
+                    && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
+                {
+                    Some("user")
+                } else if entry_type == "user" || entry_type == "assistant" {
                     Some(entry_type)
                 } else {
                     None
@@ -1795,9 +1914,20 @@ fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<Session
                 {
                     value
                         .pointer("/message/payload/user_input")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string()
+                        .map(content_text)
+                        .unwrap_or_default()
+                } else if entry_type == "event_msg"
+                    && value.pointer("/payload/type").and_then(Value::as_str) == Some("user_message")
+                {
+                    value
+                        .pointer("/payload/message")
+                        .map(content_text)
+                        .unwrap_or_default()
+                } else if entry_type == "response_item" {
+                    value
+                        .pointer("/payload/content")
+                        .map(content_text)
+                        .unwrap_or_default()
                 } else {
                     extract_text(&value)
                 };
@@ -1943,6 +2073,9 @@ pub fn load_messages(_paths: &Paths, meta: &SessionMeta) -> Result<Vec<SessionMe
     if meta.provider_id == "dsh" {
         return load_dsh_messages(&source);
     }
+    if meta.provider_id == "hermes" && source.extension().and_then(|e| e.to_str()) == Some("json") {
+        return load_hermes_json_messages(&source);
+    }
     if meta.provider_id == "opencode" && source.extension().and_then(|e| e.to_str()) == Some("json")
     {
         return load_opencode_json_messages(&source, &meta.session_id);
@@ -2050,6 +2183,9 @@ fn load_dsh_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                     blocks,
                     model: msg
                         .pointer("/source/model")
+                        .or_else(|| data.pointer("/source/model"))
+                        .or_else(|| data.get("model"))
+                        .or_else(|| msg.get("model"))
                         .and_then(Value::as_str)
                         .map(str::to_string),
                 });
@@ -2117,6 +2253,108 @@ fn load_dsh_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     Ok(out)
 }
 
+fn decode_hermes_content(raw: &str) -> String {
+    if let Some(json_str) = raw.strip_prefix('\0').and_then(|s| s.strip_prefix("json:")) {
+        if let Ok(val) = serde_json::from_str::<Value>(json_str) {
+            return match val {
+                Value::String(s) => s,
+                other => content_text(&other),
+            };
+        }
+    }
+    raw.to_string()
+}
+
+fn parse_hermes_json_session(path: &Path) -> Option<SessionMeta> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let session_id = val
+        .get("session_id")
+        .or_else(|| val.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))?;
+    let project_dir = val
+        .get("cwd")
+        .or_else(|| val.get("directory"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>())
+        .or_else(|| project_dir.as_deref().and_then(path_basename));
+    let created_at = val
+        .get("started_at")
+        .or_else(|| val.get("created_at"))
+        .and_then(parse_ts_value);
+    let last_active_at = val
+        .get("ended_at")
+        .or_else(|| val.get("last_activity_at"))
+        .or_else(|| val.get("updated_at"))
+        .and_then(parse_ts_value)
+        .or(created_at)
+        .or_else(|| Some(modified_ms(path)));
+    Some(SessionMeta {
+        provider_id: "hermes".into(),
+        session_id,
+        title: title.clone(),
+        summary: title,
+        project_dir,
+        created_at,
+        last_active_at,
+        source_path: path.to_string_lossy().to_string(),
+        resume_command: None,
+    })
+}
+
+fn load_hermes_json_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read Hermes session {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed to parse Hermes session {}: {e}", path.display()))?;
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("messages").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(role) = item.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        let ts = item
+            .get("timestamp")
+            .or_else(|| item.get("ts"))
+            .and_then(parse_ts_value);
+        let raw_content = item.get("content").map(content_text).unwrap_or_default();
+        let content = decode_hermes_content(&raw_content);
+        if content.trim().is_empty() {
+            continue;
+        }
+        out.push(SessionMessage {
+            role: role.to_string(),
+            content: content.clone(),
+            ts,
+            id: None,
+            message_type: Some("text".into()),
+            blocks: vec![SessionMessageBlock {
+                kind: "text".into(),
+                text: Some(content),
+                ..Default::default()
+            }],
+            model: item.get("model").and_then(Value::as_str).map(str::to_string),
+        });
+    }
+    Ok(out)
+}
+
 fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMessage>, String> {
     let (db_path, session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
@@ -2129,12 +2367,44 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
     )
     .map_err(|e| format!("Failed to open SQLite database {}: {e}", db_path.display()))?;
 
-    if provider_id == "hermes" || (sqlite_table_exists(&conn, "messages") && !sqlite_table_exists(&conn, "session_message")) {
+    if provider_id == "hermes"
+        || (sqlite_table_exists(&conn, "messages")
+            && !sqlite_table_exists(&conn, "session_message")
+            && !sqlite_table_exists(&conn, "message"))
+    {
         if !sqlite_table_exists(&conn, "messages") {
             return Ok(Vec::new());
         }
+        let mut cols = HashSet::new();
+        if let Ok(mut info) = conn.prepare("PRAGMA table_info(messages)")
+            && let Ok(rows) = info.query_map([], |r| r.get::<_, String>(1))
+        {
+            for c in rows.flatten() {
+                cols.insert(c);
+            }
+        }
+        let has = |c: &str| cols.contains(c);
+        let sel_tool_calls = if has("tool_calls") { "tool_calls" } else { "NULL" };
+        let sel_reasoning = if has("reasoning") { "reasoning" } else { "NULL" };
+        let sel_tool_call_id = if has("tool_call_id") { "tool_call_id" } else { "NULL" };
+        let sel_tool_name = if has("tool_name") { "tool_name" } else { "NULL" };
+        let sel_model = if has("model") { "model" } else { "NULL" };
+        let mut filters = vec!["session_id = ?1".to_string()];
+        if has("active") && has("compacted") {
+            filters.push("(active = 1 OR compacted = 1)".to_string());
+        } else if has("active") {
+            filters.push("active = 1".to_string());
+        }
+        if has("display_metadata") {
+            filters.push("COALESCE(display_metadata, '') != 'model_only'".to_string());
+        }
+        let order_col = if has("id") { "id ASC" } else { "timestamp ASC, rowid ASC" };
+        let sql = format!(
+            "SELECT role, content, timestamp, {sel_tool_calls}, {sel_reasoning}, {sel_tool_call_id}, {sel_tool_name}, {sel_model} FROM messages WHERE {} ORDER BY {order_col}",
+            filters.join(" AND ")
+        );
         let mut stmt = conn
-            .prepare("SELECT role, content, timestamp FROM messages WHERE session_id = ?1 ORDER BY timestamp ASC")
+            .prepare(&sql)
             .map_err(|e| format!("Failed to query Hermes messages: {e}"))?;
         let rows = stmt
             .query_map([session_id.as_str()], |r| {
@@ -2142,35 +2412,133 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                     sqlite_col_as_ts(r, 2),
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })
             .map_err(|e| format!("Failed to read Hermes messages: {e}"))?;
-        let mut out = Vec::new();
-        for (role, content, ts) in rows.flatten() {
-            if content.trim().is_empty() {
+        let mut out: Vec<SessionMessage> = Vec::new();
+        let mut pending_tools: HashMap<String, (usize, usize)> = HashMap::new();
+        for (role, raw_content, ts, tool_calls_json, reasoning, tool_call_id, tool_name, model) in rows.flatten() {
+            let content = decode_hermes_content(&raw_content);
+            if role == "tool"
+                && let Some(cid) = tool_call_id.as_deref().filter(|s| !s.is_empty())
+                && let Some(&(m_idx, b_idx)) = pending_tools.get(cid)
+                && let Some(blk) = out.get_mut(m_idx).and_then(|m| m.blocks.get_mut(b_idx))
+            {
+                blk.output = Some(content);
+                blk.status = Some("completed".into());
                 continue;
             }
+
+            let mut blocks = Vec::new();
+            if let Some(think) = reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
+                blocks.push(SessionMessageBlock {
+                    kind: "thinking".into(),
+                    text: Some(think.to_string()),
+                    title: Some("Thinking".into()),
+                    ..Default::default()
+                });
+            }
+            if !content.trim().is_empty() {
+                if role == "tool" {
+                    blocks.push(SessionMessageBlock {
+                        kind: "tool_result".into(),
+                        text: Some(content.clone()),
+                        output: Some(content.clone()),
+                        tool_name: tool_name.clone(),
+                        status: Some("completed".into()),
+                        ..Default::default()
+                    });
+                } else {
+                    blocks.push(SessionMessageBlock {
+                        kind: "text".into(),
+                        text: Some(content.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+            if let Some(tc_raw) = tool_calls_json.as_deref().filter(|s| !s.trim().is_empty())
+                && let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(tc_raw)
+            {
+                let msg_idx = out.len();
+                for tc in arr {
+                    let cid = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                    let name = tc
+                        .pointer("/function/name")
+                        .or_else(|| tc.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let args = tc
+                        .pointer("/function/arguments")
+                        .or_else(|| tc.get("arguments"))
+                        .map(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| v.to_string())
+                        })
+                        .unwrap_or_default();
+                    let blk_idx = blocks.len();
+                    if !cid.is_empty() {
+                        pending_tools.insert(cid.to_string(), (msg_idx, blk_idx));
+                    }
+                    blocks.push(SessionMessageBlock {
+                        kind: "tool_call".into(),
+                        tool_name: Some(name.to_string()),
+                        title: Some(format!("Call {name}")),
+                        text: Some(args),
+                        ..Default::default()
+                    });
+                }
+            }
+            if blocks.is_empty() {
+                continue;
+            }
+            let message_type = if blocks.iter().any(|b| b.kind == "tool_call" || b.kind == "tool_result") {
+                "tool_call"
+            } else if blocks.iter().all(|b| b.kind == "thinking") {
+                "thinking"
+            } else {
+                "text"
+            };
             out.push(SessionMessage {
                 role,
-                content: content.clone(),
+                content,
                 ts,
-                id: None,
-                message_type: Some("text".into()),
-                blocks: vec![SessionMessageBlock {
-                    kind: "text".into(),
-                    text: Some(content),
-                    ..Default::default()
-                }],
-                model: None,
+                id: tool_call_id,
+                message_type: Some(message_type.into()),
+                blocks,
+                model,
             });
         }
         return Ok(out);
     }
 
-    // OpenCode V2 (`session_message`) first, fallback V1 (`message` + `part`)
-    if sqlite_table_exists(&conn, "session_message") {
+    // OpenCode V2 (`session_message`) first (only when session belongs to `session_v2` or V1 table is absent), fallback V1 (`message` + `part`)
+    let use_v2 = sqlite_table_exists(&conn, "session_message")
+        && (!sqlite_table_exists(&conn, "session_v2")
+            || !sqlite_table_exists(&conn, "message")
+            || conn
+                .query_row(
+                    "SELECT 1 FROM session_v2 WHERE id = ?1 LIMIT 1",
+                    [session_id.as_str()],
+                    |_| Ok(()),
+                )
+                .is_ok());
+    if use_v2 {
+        let v2_order = if sqlite_table_has_column(&conn, "session_message", "seq") {
+            "ORDER BY seq ASC, time_created ASC, rowid ASC"
+        } else {
+            "ORDER BY time_created ASC, rowid ASC"
+        };
+        let v2_sql = format!(
+            "SELECT id, type, time_created, data FROM session_message WHERE session_id = ?1 {v2_order}"
+        );
         let mut stmt = conn
-            .prepare("SELECT id, type, time_created, data FROM session_message WHERE session_id = ?1 ORDER BY seq ASC")
+            .prepare(&v2_sql)
             .map_err(|e| format!("Failed to query OpenCode V2 messages: {e}"))?;
         let rows = stmt
             .query_map([session_id.as_str()], |r| {
@@ -2198,12 +2566,39 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
                             text: Some(txt.to_string()),
                             ..Default::default()
                         });
+                    } else if let Some(txt) = val.get("content").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        text_parts.push(txt.to_string());
+                        blocks.push(SessionMessageBlock {
+                            kind: "text".into(),
+                            text: Some(txt.to_string()),
+                            ..Default::default()
+                        });
+                    } else if let Some(parts) = val.get("content").and_then(Value::as_array) {
+                        for p in parts {
+                            if let Some(t) = p.get("text").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                                text_parts.push(t.to_string());
+                                blocks.push(SessionMessageBlock {
+                                    kind: "text".into(),
+                                    text: Some(t.to_string()),
+                                    ..Default::default()
+                                });
+                            }
+                        }
                     }
                     "user"
                 }
                 "assistant" => {
-                    if let Some(parts) = val.get("content").and_then(Value::as_array) {
+                    if let Some(parts) = val
+                        .get("content")
+                        .or_else(|| val.get("parts"))
+                        .and_then(Value::as_array)
+                    {
                         for p in parts {
+                            if p.get("synthetic").and_then(Value::as_bool) == Some(true)
+                                || p.get("ignored").and_then(Value::as_bool) == Some(true)
+                            {
+                                continue;
+                            }
                             let pt = p.get("type").and_then(Value::as_str).unwrap_or("");
                             match pt {
                                 "text" => {
@@ -2234,24 +2629,46 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
                                         .unwrap_or("tool");
                                     let inp = p
                                         .pointer("/state/input")
+                                        .or_else(|| p.get("input"))
                                         .map(|v| v.to_string())
                                         .unwrap_or_default();
-                                    let output = p
-                                        .pointer("/state/output")
+                                    let err = p
+                                        .pointer("/state/error")
                                         .and_then(Value::as_str)
                                         .map(str::to_string);
+                                    let status_str = p
+                                        .pointer("/state/status")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                    let is_err = err.is_some()
+                                        || status_str.as_deref() == Some("error");
+                                    let output = p
+                                        .pointer("/state/output")
+                                        .or_else(|| p.get("output"))
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string)
+                                        .or(err);
                                     blocks.push(SessionMessageBlock {
                                         kind: "tool_call".into(),
                                         tool_name: Some(name.to_string()),
                                         title: Some(format!("Call {name}")),
                                         text: Some(inp),
                                         output,
+                                        is_error: is_err.then_some(true),
+                                        status: status_str,
                                         ..Default::default()
                                     });
                                 }
                                 _ => {}
                             }
                         }
+                    } else if let Some(txt) = val.get("text").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        text_parts.push(txt.to_string());
+                        blocks.push(SessionMessageBlock {
+                            kind: "text".into(),
+                            text: Some(txt.to_string()),
+                            ..Default::default()
+                        });
                     }
                     "assistant"
                 }
@@ -2285,6 +2702,9 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
             }
             let model = val
                 .pointer("/model/id")
+                .or_else(|| val.pointer("/model/modelID"))
+                .or_else(|| val.get("modelID"))
+                .or_else(|| val.get("modelId"))
                 .or_else(|| val.get("model"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
@@ -2298,9 +2718,7 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
                 model,
             });
         }
-        if !out.is_empty() {
-            return Ok(out);
-        }
+        return Ok(out);
     }
 
     // OpenCode V1 (`message` + `part`)
@@ -2337,7 +2755,9 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
         };
         let role = val.get("role").and_then(Value::as_str).unwrap_or("unknown");
         let model = val
-            .get("modelID")
+            .pointer("/model/id")
+            .or_else(|| val.pointer("/model/modelID"))
+            .or_else(|| val.get("modelID"))
             .or_else(|| val.get("model"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -2345,6 +2765,11 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
         let mut text_parts = Vec::new();
         if let Some(parts) = parts_by_msg.get(&mid) {
             for p in parts {
+                if p.get("synthetic").and_then(Value::as_bool) == Some(true)
+                    || p.get("ignored").and_then(Value::as_bool) == Some(true)
+                {
+                    continue;
+                }
                 match p.get("type").and_then(Value::as_str).unwrap_or("") {
                     "text" => {
                         if let Some(t) = p.get("text").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
@@ -2535,37 +2960,56 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 
     let mut out: Vec<SessionMessage> = vec![];
     let mut tool_use_map: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut current_model: Option<String> = None;
 
     for value in values {
-
-        // 1. Filter out internal noise / meta events
+        // 1. Filter out internal noise / meta events (updating `current_model` from `turn_context`)
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true)
+            || value.get("isMeta").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
         if let Some(type_str) = value.get("type").and_then(Value::as_str) {
             match type_str {
+                "turn_context" => {
+                    if let Some(m) = value
+                        .pointer("/payload/model")
+                        .or_else(|| value.pointer("/payload/info/model"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        current_model = Some(m.to_string());
+                    }
+                    continue;
+                }
+                "event_msg" => {
+                    if let Some(m) = value
+                        .pointer("/payload/model")
+                        .or_else(|| value.pointer("/payload/info/model"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        current_model = Some(m.to_string());
+                    }
+                    continue;
+                }
                 "CHECKPOINT" | "mode" | "permission-mode" | "atis-latch" | "file-history-snapshot"
-                | "attachment" | "last-prompt" | "turn_context" | "session_meta"
-                | "session" | "session_info" => {
+                | "attachment" | "last-prompt" | "session_meta" | "session" | "session_info"
+                | "custom-title" | "summary" | "queue-operation" | "progress" => {
                     continue;
                 }
                 _ => {}
             }
         }
 
-        // 2. Extract timestamp
+        // 2. Extract timestamp (supports seconds/ms/float/RFC3339 and nested `/message/timestamp`)
         let ts = value
             .get("timestamp")
+            .or_else(|| value.pointer("/message/timestamp"))
             .or_else(|| value.get("ts"))
             .or_else(|| value.get("created_at"))
-            .and_then(|v| {
-                if let Some(num) = v.as_i64() {
-                    Some(num)
-                } else if let Some(s) = v.as_str() {
-                    chrono::DateTime::parse_from_rfc3339(s)
-                        .ok()
-                        .map(|dt| dt.timestamp_millis())
-                } else {
-                    None
-                }
-            });
+            .or_else(|| value.get("time"))
+            .and_then(parse_ts_value);
 
         // 2b. Antigravity USER_INPUT
         if value.get("type").and_then(Value::as_str) == Some("USER_INPUT") {
@@ -2714,7 +3158,11 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 let p_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
                 if p_type == "message" {
                     let role = payload.get("role").and_then(Value::as_str).unwrap_or("user");
-                    let model = payload.get("model").and_then(Value::as_str).map(String::from);
+                    let model = payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .or_else(|| (role == "assistant").then(|| current_model.clone()).flatten());
                     let mut blocks = vec![];
                     let mut content = String::new();
 
@@ -2749,7 +3197,10 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                                             ..Default::default()
                                         });
                                     }
-                                } else if item_type == "text" || item_type == "input_text" {
+                                } else if item_type == "text"
+                                    || item_type == "input_text"
+                                    || item_type == "output_text"
+                                {
                                     if let Some(t) = item.get("text").and_then(Value::as_str) {
                                         if !content.is_empty() {
                                             content.push('\n');
@@ -2783,10 +3234,14 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                         });
                     }
                     continue;
-                } else if p_type == "function_call" {
+                } else if p_type == "function_call" || p_type == "custom_tool_call" {
                     let fn_name = payload.get("name").and_then(Value::as_str).unwrap_or("tool");
                     let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
-                    let args = payload.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    let args = payload
+                        .get("arguments")
+                        .or_else(|| payload.get("input"))
+                        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                        .unwrap_or_default();
                     let is_cmd = fn_name.eq_ignore_ascii_case("bash")
                         || fn_name.eq_ignore_ascii_case("exec")
                         || fn_name.eq_ignore_ascii_case("shell")
@@ -2794,8 +3249,8 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 
                     let block = SessionMessageBlock {
                         kind: if is_cmd { "command".into() } else { "tool_call".into() },
-                        text: Some(args.to_string()),
-                        command: if is_cmd { Some(args.to_string()) } else { None },
+                        text: Some(args.clone()),
+                        command: if is_cmd { Some(args.clone()) } else { None },
                         tool_name: Some(fn_name.to_string()),
                         title: Some(format!("Call {fn_name}")),
                         ..Default::default()
@@ -2813,16 +3268,19 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                         id: if call_id.is_empty() { None } else { Some(call_id.to_string()) },
                         message_type: Some(if is_cmd { "command".into() } else { "tool_call".into() }),
                         blocks: vec![block],
-                        model: None,
+                        model: current_model.clone(),
                     });
                     continue;
-                } else if p_type == "function_call_output" {
+                } else if p_type == "function_call_output" || p_type == "custom_tool_call_output" {
                     let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
-                    let output = payload.get("output").and_then(Value::as_str).unwrap_or("");
+                    let output = payload
+                        .get("output")
+                        .map(content_text)
+                        .unwrap_or_default();
                     if let Some(&(m_idx, b_idx)) = tool_use_map.get(call_id) {
                         if let Some(msg) = out.get_mut(m_idx) {
                             if let Some(blk) = msg.blocks.get_mut(b_idx) {
-                                blk.output = Some(output.to_string());
+                                blk.output = Some(output);
                                 blk.status = Some("completed".into());
                                 continue;
                             }
@@ -2830,46 +3288,158 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                     }
                     out.push(SessionMessage {
                         role: "tool".to_string(),
-                        content: output.to_string(),
+                        content: output.clone(),
                         ts,
                         id: Some(call_id.to_string()),
                         message_type: Some("tool_call".into()),
                         blocks: vec![SessionMessageBlock {
                             kind: "tool_result".into(),
-                            text: Some(output.to_string()),
-                            output: Some(output.to_string()),
+                            text: Some(output.clone()),
+                            output: Some(output),
                             status: Some("completed".into()),
                             ..Default::default()
                         }],
                         model: None,
                     });
                     continue;
+                } else if p_type == "reasoning" {
+                    let mut think_text = payload
+                        .get("summary")
+                        .map(content_text)
+                        .unwrap_or_default();
+                    if think_text.trim().is_empty()
+                        && let Some(c) = payload.get("content")
+                    {
+                        think_text = content_text(c);
+                    }
+                    if !think_text.trim().is_empty() {
+                        out.push(SessionMessage {
+                            role: "assistant".into(),
+                            content: String::new(),
+                            ts,
+                            id: None,
+                            message_type: Some("thinking".into()),
+                            blocks: vec![SessionMessageBlock {
+                                kind: "thinking".into(),
+                                text: Some(think_text),
+                                title: Some("Thinking".into()),
+                                ..Default::default()
+                            }],
+                            model: current_model.clone(),
+                        });
+                    }
+                    continue;
+                } else if p_type == "local_shell_call" || p_type == "web_search_call" {
+                    let name = if p_type == "local_shell_call" { "shell" } else { "web_search" };
+                    let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
+                    let detail = payload
+                        .get("action")
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
+                    let is_cmd = p_type == "local_shell_call";
+                    let msg_idx = out.len();
+                    if !call_id.is_empty() {
+                        tool_use_map.insert(call_id.to_string(), (msg_idx, 0));
+                    }
+                    out.push(SessionMessage {
+                        role: "assistant".into(),
+                        content: format!("Called {name}: {detail}"),
+                        ts,
+                        id: (!call_id.is_empty()).then(|| call_id.to_string()),
+                        message_type: Some(if is_cmd { "command".into() } else { "tool_call".into() }),
+                        blocks: vec![SessionMessageBlock {
+                            kind: if is_cmd { "command".into() } else { "tool_call".into() },
+                            text: Some(detail.clone()),
+                            command: is_cmd.then_some(detail),
+                            tool_name: Some(name.into()),
+                            title: Some(format!("Call {name}")),
+                            ..Default::default()
+                        }],
+                        model: current_model.clone(),
+                    });
+                    continue;
                 }
             }
         }
 
-        // 3b. Kimi wire.jsonl wrapper (`{"message":{"type":"TurnBegin"|"ContentPart", ...}}`)
+        // 3b. Kimi wire.jsonl wrapper (`{"message":{"type":"TurnBegin"|"ContentPart"|"ToolCall"|"ToolResult", ...}}`)
         if let Some(wire_type) = value.pointer("/message/type").and_then(Value::as_str) {
             match wire_type {
                 "TurnBegin" => {
-                    if let Some(txt) = value
+                    let txt = value
                         .pointer("/message/payload/user_input")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
+                        .map(content_text)
+                        .unwrap_or_default();
+                    if !txt.trim().is_empty() {
                         out.push(SessionMessage {
                             role: "user".into(),
-                            content: txt.to_string(),
+                            content: txt.clone(),
                             ts,
                             id: None,
                             message_type: Some("text".into()),
                             blocks: vec![SessionMessageBlock {
                                 kind: "text".into(),
-                                text: Some(txt.to_string()),
+                                text: Some(txt),
                                 ..Default::default()
                             }],
                             model: None,
                         });
+                    }
+                    continue;
+                }
+                "ToolCall" => {
+                    let payload = value.pointer("/message/payload");
+                    let call_id = payload.and_then(|p| p.get("id")).and_then(Value::as_str).unwrap_or("");
+                    let name = payload
+                        .and_then(|p| p.pointer("/function/name").or_else(|| p.get("name")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let args = payload
+                        .and_then(|p| p.pointer("/function/arguments").or_else(|| p.get("arguments")))
+                        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                        .unwrap_or_default();
+                    let msg_idx = out.len();
+                    if !call_id.is_empty() {
+                        tool_use_map.insert(call_id.to_string(), (msg_idx, 0));
+                    }
+                    out.push(SessionMessage {
+                        role: "assistant".into(),
+                        content: format!("Called {name}: {args}"),
+                        ts,
+                        id: (!call_id.is_empty()).then(|| call_id.to_string()),
+                        message_type: Some("tool_call".into()),
+                        blocks: vec![SessionMessageBlock {
+                            kind: "tool_call".into(),
+                            tool_name: Some(name.to_string()),
+                            title: Some(format!("Call {name}")),
+                            text: Some(args),
+                            ..Default::default()
+                        }],
+                        model: None,
+                    });
+                    continue;
+                }
+                "ToolResult" => {
+                    let payload = value.pointer("/message/payload");
+                    let call_id = payload
+                        .and_then(|p| p.get("tool_call_id").or_else(|| p.get("id")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let output = payload
+                        .and_then(|p| p.pointer("/return_value/output").or_else(|| p.get("output")))
+                        .map(content_text)
+                        .unwrap_or_default();
+                    let is_err = payload
+                        .and_then(|p| p.pointer("/return_value/is_error"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !call_id.is_empty()
+                        && let Some(&(m_idx, b_idx)) = tool_use_map.get(call_id)
+                        && let Some(blk) = out.get_mut(m_idx).and_then(|m| m.blocks.get_mut(b_idx))
+                    {
+                        blk.output = Some(output);
+                        blk.is_error = Some(is_err);
+                        blk.status = Some(if is_err { "failed".into() } else { "completed".into() });
                     }
                     continue;
                 }
@@ -2907,20 +3477,37 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             }
         }
 
-        // 4. Claude Code / Pi / Generic JSONL parsing
+        // 4. Claude Code / Pi / OpenAI / Generic JSONL parsing
         let role = value
             .pointer("/message/role")
             .and_then(Value::as_str)
             .or_else(|| value.get("role").and_then(Value::as_str))
             .or_else(|| {
                 let t = value.get("type").and_then(Value::as_str)?;
-                if t == "user" || t == "assistant" || t == "tool" {
+                if t == "user" || t == "assistant" || t == "tool" || t == "system" {
                     Some(t)
                 } else {
                     None
                 }
             })
             .unwrap_or("");
+
+        if role.eq_ignore_ascii_case("tool") {
+            let tool_call_id = value
+                .get("tool_call_id")
+                .or_else(|| value.pointer("/message/tool_call_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let res_content = extract_text(&value);
+            if !tool_call_id.is_empty()
+                && let Some(&(m_idx, b_idx)) = tool_use_map.get(tool_call_id)
+                && let Some(blk) = out.get_mut(m_idx).and_then(|m| m.blocks.get_mut(b_idx))
+            {
+                blk.output = Some(res_content);
+                blk.status = Some("completed".into());
+                continue;
+            }
+        }
 
         // Handle Pi toolResult message
         if role.eq_ignore_ascii_case("toolResult") {
@@ -2996,12 +3583,32 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         let mut blocks: Vec<SessionMessageBlock> = vec![];
         let mut content = String::new();
 
+        if let Some(think) = value
+            .get("reasoning")
+            .or_else(|| value.get("reasoning_content"))
+            .or_else(|| value.pointer("/message/reasoning"))
+            .or_else(|| value.pointer("/message/reasoning_content"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            blocks.push(SessionMessageBlock {
+                kind: "thinking".into(),
+                text: Some(think.to_string()),
+                title: Some("Thinking".into()),
+                ..Default::default()
+            });
+        }
+
         let content_arr = value
             .pointer("/message/content")
             .or_else(|| value.get("content"))
             .and_then(Value::as_array);
 
         if let Some(items) = content_arr {
+            let result_count = items
+                .iter()
+                .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .count();
             let mut is_pure_tool_result = true;
             for item in items {
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
@@ -3085,8 +3692,16 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                         let res_content = extract_text(item);
                         let is_err = item.get("is_error").and_then(Value::as_bool).unwrap_or(false);
 
-                        let mut stdout = value.pointer("/toolUseResult/stdout").and_then(Value::as_str).map(String::from);
-                        let stderr = value.pointer("/toolUseResult/stderr").and_then(Value::as_str).map(String::from);
+                        let mut stdout = if result_count == 1 {
+                            value.pointer("/toolUseResult/stdout").and_then(Value::as_str).map(String::from)
+                        } else {
+                            None
+                        };
+                        let stderr = if result_count == 1 {
+                            value.pointer("/toolUseResult/stderr").and_then(Value::as_str).map(String::from)
+                        } else {
+                            None
+                        };
                         if stdout.is_none() && !res_content.is_empty() {
                             stdout = Some(res_content.clone());
                         }
@@ -3138,6 +3753,38 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             }
         }
 
+        if let Some(tool_calls) = value
+            .get("tool_calls")
+            .or_else(|| value.pointer("/message/tool_calls"))
+            .and_then(Value::as_array)
+        {
+            for tc in tool_calls {
+                let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                let fn_name = tc
+                    .pointer("/function/name")
+                    .or_else(|| tc.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let args = tc
+                    .pointer("/function/arguments")
+                    .or_else(|| tc.get("arguments"))
+                    .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default();
+                let msg_idx = out.len();
+                let blk_idx = blocks.len();
+                if !tc_id.is_empty() {
+                    tool_use_map.insert(tc_id.to_string(), (msg_idx, blk_idx));
+                }
+                blocks.push(SessionMessageBlock {
+                    kind: "tool_call".into(),
+                    text: Some(args),
+                    tool_name: Some(fn_name.to_string()),
+                    title: Some(format!("Call {fn_name}")),
+                    ..Default::default()
+                });
+            }
+        }
+
         if blocks.is_empty() && content.trim().is_empty() {
             continue;
         }
@@ -3152,18 +3799,18 @@ fn load_jsonl_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             "text"
         };
 
-        let final_role = if role == "assistant" {
+        let final_role = if role.eq_ignore_ascii_case("assistant") {
             "assistant"
-        } else if role == "user" {
+        } else if role.eq_ignore_ascii_case("user") {
             "user"
-        } else if role == "system" {
+        } else if role.eq_ignore_ascii_case("system") {
             "system"
-        } else if role == "tool" {
+        } else if role.eq_ignore_ascii_case("tool") {
             "tool"
         } else if blocks.iter().any(|b| b.kind == "command" || b.kind == "tool_call") {
             "assistant"
         } else {
-            "user"
+            continue;
         };
 
         out.push(SessionMessage {
@@ -3991,6 +4638,106 @@ mod tests {
         assert_eq!(scan.next_batch(10).unwrap().len(), 1);
         delete_session(&oc_sessions[0]).unwrap();
         assert!(scan_sessions(&paths, ToolId::OpenCode, 20).is_empty());
+    }
+
+    #[test]
+    fn test_cc_switch_parity_session_viewers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_data = tmp.path().join("appdata");
+        let paths = Paths::new(home.clone(), app_data);
+
+        // 1. OpenCode V2 without `parent_id` column + nested `model.id`
+        let oc_dir = home.join(".local").join("share").join("opencode");
+        std::fs::create_dir_all(&oc_dir).unwrap();
+        {
+            let conn = Connection::open(oc_dir.join("opencode.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, time_created INTEGER, data TEXT);
+                 INSERT INTO session_v2 VALUES ('ses_noparent', 'No Parent Col', '/work/oc2', 1760000001000, 1760000002000);
+                 INSERT INTO session_message VALUES ('m1', 'ses_noparent', 1, 'user', 1760000001000, '{\"text\":\"hello\"}');
+                 INSERT INTO session_message VALUES ('m2', 'ses_noparent', 2, 'assistant', 1760000009000, '{\"model\":{\"id\":\"gpt-6.2-astra\",\"providerID\":\"uuid\"},\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}');",
+            )
+            .unwrap();
+        }
+        let oc = scan_sessions(&paths, ToolId::OpenCode, 10);
+        assert_eq!(oc.len(), 1);
+        assert_eq!(oc[0].last_active_at, Some(1760000009000));
+        let oc_msgs = load_messages(&paths, &oc[0]).unwrap();
+        assert_eq!(oc_msgs[1].model.as_deref(), Some("gpt-6.2-astra"));
+
+        // 2. Codex: `output_text` + `turn_context.model` + `/payload/content` first_user + subagent skipped
+        let codex_dir = home.join(".codex").join("sessions").join("2026").join("11").join("15");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::write(
+            codex_dir.join("rollout-main.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-11-15T10:00:00Z","type":"session_meta","payload":{"id":"codex-main-1","cwd":"/work/codex"}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix codex viewer"}]}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixed codex"}]}}"#, "\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            codex_dir.join("rollout-sub.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-11-15T10:00:00Z","type":"session_meta","payload":{"id":"codex-sub-1","cwd":"/work/codex","source":{"subagent":{"thread_spawn":{"parent_thread_id":"codex-main-1"}}}}}"#, "\n",
+                r#"{"timestamp":"2026-11-15T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"subagent task"}]}}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let codex = scan_sessions(&paths, ToolId::Codex, 10);
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].title.as_deref(), Some("fix codex viewer"));
+        let codex_msgs = load_messages(&paths, &codex[0]).unwrap();
+        assert_eq!(codex_msgs.len(), 2);
+        assert_eq!(codex_msgs[1].content, "fixed codex");
+        assert_eq!(codex_msgs[1].model.as_deref(), Some("gpt-5.3-codex"));
+
+        // 3. Hermes SQLite: `\0json:`, `tool_calls`, `reasoning`, `display_metadata='model_only'` skipped
+        let hermes_dir = home.join(".hermes");
+        std::fs::create_dir_all(&hermes_dir).unwrap();
+        {
+            let conn = Connection::open(hermes_dir.join("state.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, started_at INTEGER, last_activity_at INTEGER);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp INTEGER, tool_calls TEXT, reasoning TEXT, tool_call_id TEXT, tool_name TEXT, active INTEGER, compacted INTEGER, display_metadata TEXT, model TEXT);
+                 INSERT INTO sessions VALUES ('h-rich', 'Hermes Rich', '/work/h', 1760000010, 1760000099);
+                 INSERT INTO messages VALUES (2, 'h-rich', 'assistant', 'calling', 1760000012, '[{\"id\":\"c1\",\"function\":{\"name\":\"bash\",\"arguments\":\"ls\"}}]', 'thinking step', NULL, NULL, 1, 0, NULL, 'claude-sonnet-4');
+                 INSERT INTO messages VALUES (3, 'h-rich', 'tool', 'file.rs', 1760000013, NULL, NULL, 'c1', 'bash', 1, 0, NULL, NULL);
+                 INSERT INTO messages VALUES (4, 'h-rich', 'assistant', 'hidden', 1760000014, NULL, NULL, NULL, NULL, 1, 0, 'model_only', NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages VALUES (1, 'h-rich', 'user', ?1, 1760000011, NULL, NULL, NULL, NULL, 1, 0, NULL, NULL)",
+                rusqlite::params!["\0json:\"decoded user text\""],
+            )
+            .unwrap();
+        }
+        let hermes = scan_sessions(&paths, ToolId::Hermes, 10);
+        assert_eq!(hermes[0].last_active_at, Some(1760000099000));
+        let h_msgs = load_messages(&paths, &hermes[0]).unwrap();
+        assert_eq!(h_msgs.len(), 2, "model_only skipped and tool output attached to tool_call");
+        assert_eq!(h_msgs[0].content, "decoded user text");
+        assert_eq!(h_msgs[1].blocks.iter().find(|b| b.kind == "tool_call").unwrap().output.as_deref(), Some("file.rs"));
+
+        // 4. OpenAI/Grok JSONL: `type: "system"` stays `"system"` and `tool_calls` attaches `"tool"` output
+        let jsonl_path = tmp.path().join("openai_chat.jsonl");
+        std::fs::write(
+            &jsonl_path,
+            concat!(
+                r#"{"type":"system","role":"system","content":"You are helpful"}"#, "\n",
+                r#"{"type":"assistant","role":"assistant","content":"","tool_calls":[{"id":"call_1","function":{"name":"read","arguments":"a.txt"}}]}"#, "\n",
+                r#"{"type":"tool","role":"tool","tool_call_id":"call_1","content":"hello file"}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let oai_msgs = load_jsonl_messages(&jsonl_path).unwrap();
+        assert_eq!(oai_msgs.len(), 2);
+        assert_eq!(oai_msgs[0].role, "system");
+        assert_eq!(oai_msgs[1].blocks[0].output.as_deref(), Some("hello file"));
     }
 }
 

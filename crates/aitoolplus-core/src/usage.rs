@@ -1975,7 +1975,13 @@ pub fn usage_app_types_for_visible_tools(visible_tools: &[String]) -> Vec<String
     for key in visible_tools {
         if let Some(app) = sidebar_key_to_usage_app_type(key) {
             push_unique(&mut out, app);
+            if app == "grok" {
+                push_unique(&mut out, "grokbuild");
+            }
         }
+    }
+    if visible_tools.is_empty() && out.iter().any(|a| a == "grok") {
+        push_unique(&mut out, "grokbuild");
     }
     out
 }
@@ -1990,24 +1996,41 @@ fn append_app_filter(
     match (selected, allowed_apps) {
         (Some(at), Some(allowed)) => {
             if allowed.iter().any(|a| a == at) {
-                conditions.push("app_type = ?".to_string());
-                params_vec.push(Box::new(at.to_string()));
+                if at == "grok" {
+                    conditions.push("app_type IN ('grok', 'grokbuild')".to_string());
+                } else {
+                    conditions.push("app_type = ?".to_string());
+                    params_vec.push(Box::new(at.to_string()));
+                }
             } else {
                 conditions.push("1 = 0".to_string());
             }
         }
         (Some(at), None) => {
-            conditions.push("app_type = ?".to_string());
-            params_vec.push(Box::new(at.to_string()));
+            if at == "grok" {
+                conditions.push("app_type IN ('grok', 'grokbuild')".to_string());
+            } else {
+                conditions.push("app_type = ?".to_string());
+                params_vec.push(Box::new(at.to_string()));
+            }
         }
         (None, Some(allowed)) => {
             if allowed.is_empty() {
                 conditions.push("1 = 0".to_string());
             } else {
-                let placeholders = vec!["?"; allowed.len()].join(", ");
-                conditions.push(format!("app_type IN ({placeholders})"));
+                let mut expanded: Vec<String> = Vec::with_capacity(allowed.len() + 1);
                 for app in allowed {
-                    params_vec.push(Box::new(app.clone()));
+                    if !expanded.contains(app) {
+                        expanded.push(app.clone());
+                    }
+                    if app == "grok" && !expanded.iter().any(|a| a == "grokbuild") {
+                        expanded.push("grokbuild".to_string());
+                    }
+                }
+                let placeholders = vec!["?"; expanded.len()].join(", ");
+                conditions.push(format!("app_type IN ({placeholders})"));
+                for app in expanded {
+                    params_vec.push(Box::new(app));
                 }
             }
         }
