@@ -12,7 +12,7 @@
 #endif
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.2.11"
+#define MyAppVersion "0.2.12"
 #endif
 
 #ifndef MyAppPublisher
