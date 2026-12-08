@@ -120,6 +120,7 @@ Download the package matching your architecture from the [GitHub Releases Page](
 
 ### 3. 📊 Token Usage Analytics & Cost Trend Curves
 - **CC-Switch Algorithm Parity**: Track Token consumption, request volume, and costs across daily, weekly, and monthly dimensions.
+- **Pi through Antigravity**: When both tools are visible, combined statistics use the native Antigravity steps for a mapped `pi-antigravity-bridge` turn instead of adding Pi's estimate. If no matching native usage is available, Pi's record is kept. Each tool's own view still shows its original records.
 - **Smooth Cubic Bézier Trend Line**: Hover and interact with data points to view detailed model breakdowns. Tooltips automatically vanish when the cursor leaves the chart boundary.
 - **Custom Model Pricing Multipliers**: Ships with official reference rates and allows customized price multipliers for third-party API proxy gateways.
 - **Seamless Data Import**: One-click import for legacy CC-Switch and TokenRouter databases.

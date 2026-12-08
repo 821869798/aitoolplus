@@ -354,6 +354,19 @@ impl UsageDb {
         )
         .map_err(|e| format!("创建 session_usage_dedup 失败: {e}"))?;
 
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS pi_agy_bindings (
+                pi_session TEXT NOT NULL, agy_session TEXT NOT NULL,
+                PRIMARY KEY (pi_session, agy_session)
+             );
+             CREATE TABLE IF NOT EXISTS pi_agy_turns (
+                request_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_agy_session_time ON proxy_request_logs(session_id, created_at)
+                WHERE app_type = 'agy' AND data_source IN ('agy_session', 'agy_db');",
+        )
+        .map_err(|e| format!("创建 Pi/Antigravity 用量索引失败: {e}"))?;
+
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_usage_dedup_semantic ON session_usage_dedup(data_source, semantic_id)",
             [],
@@ -2015,6 +2028,23 @@ fn build_usage_where(
         params_vec.push(Box::new(end));
     }
     append_app_filter(&mut conditions, &mut params_vec, app_type, allowed_apps);
+    // 总览以桥接回合内的原生推理为准；按工具查看时仍保留各自的原始记录
+    if app_type.is_none_or(|app| app == "all")
+        && allowed_apps.is_none_or(|apps| {
+            apps.iter().any(|app| app == "pi") && apps.iter().any(|app| app == "agy")
+        })
+    {
+        conditions.push(
+            "(data_source IS NOT 'pi_session' OR NOT EXISTS (
+                SELECT 1 FROM pi_agy_turns t
+                JOIN pi_agy_bindings b ON b.pi_session = proxy_request_logs.session_id
+                JOIN proxy_request_logs a ON a.session_id = b.agy_session
+                WHERE t.request_id = proxy_request_logs.request_id
+                  AND a.app_type = 'agy' AND a.data_source IN ('agy_session', 'agy_db')
+                  AND a.created_at BETWEEN t.started_at AND proxy_request_logs.created_at
+             ))".to_string(),
+        );
+    }
     if let Some(p) = provider_name {
         conditions.push("provider_id = ?".to_string());
         params_vec.push(Box::new(p.to_string()));
