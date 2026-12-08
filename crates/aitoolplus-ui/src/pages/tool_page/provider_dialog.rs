@@ -6426,16 +6426,56 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                             .get("input")
                             .and_then(Value::as_array)
                             .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("image")));
+                        let mut modalities_obj = m_entry
+                            .get("modalities")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut input_mods: Vec<String> = modalities_obj
+                            .get("input")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         if has_image {
-                            m_entry.insert(
-                                "modalities".into(),
-                                serde_json::json!({
-                                    "input": ["text", "image"],
-                                    "output": ["text"]
-                                }),
+                            if !input_mods.iter().any(|s| s == "text") {
+                                input_mods.insert(0, "text".to_string());
+                            }
+                            if !input_mods.iter().any(|s| s == "image") {
+                                input_mods.push("image".to_string());
+                            }
+                            modalities_obj.insert(
+                                "input".into(),
+                                Value::Array(input_mods.into_iter().map(Value::String).collect()),
                             );
+                            if !modalities_obj.contains_key("output") {
+                                modalities_obj.insert("output".into(), serde_json::json!(["text"]));
+                            }
+                            m_entry.insert("modalities".into(), Value::Object(modalities_obj));
                         } else {
-                            m_entry.remove("modalities");
+                            input_mods.retain(|s| s != "image");
+                            let has_extra_input = input_mods.iter().any(|s| s != "text");
+                            let has_extra_output = modalities_obj
+                                .get("output")
+                                .and_then(Value::as_array)
+                                .is_some_and(|arr| arr.iter().any(|v| v.as_str() != Some("text")));
+                            if has_extra_input || has_extra_output {
+                                if !input_mods.is_empty() {
+                                    modalities_obj.insert(
+                                        "input".into(),
+                                        Value::Array(input_mods.into_iter().map(Value::String).collect()),
+                                    );
+                                } else {
+                                    modalities_obj.remove("input");
+                                }
+                                m_entry.insert("modalities".into(), Value::Object(modalities_obj));
+                            } else {
+                                m_entry.remove("modalities");
+                            }
                         }
 
                         models_map.insert(m_id.to_string(), Value::Object(m_entry));
@@ -7860,6 +7900,70 @@ mod tests {
         let cleared = build_provider_settings(&form).unwrap();
         let cleared_v: Value = serde_json::from_str(&cleared).unwrap();
         assert!(cleared_v.get("reasoningEffort").is_none());
+    }
+
+    #[test]
+    fn opencode_preserves_extra_input_and_output_modalities_on_save() {
+        let raw = serde_json::json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": { "baseURL": "https://oc.example/v1", "apiKey": "sk-oc" },
+            "models": {
+                "omni-1": {
+                    "name": "Omni 1",
+                    "modalities": {
+                        "input": ["text", "image", "audio"],
+                        "output": ["text", "image"]
+                    }
+                }
+            }
+        })
+        .to_string();
+
+        // 1. With image checked: keeps existing "audio" input and "image" output modalities.
+        let mut form = empty_form(
+            ToolId::OpenCode,
+            "MyOC",
+            "https://oc.example/v1",
+            "sk-oc",
+            "",
+            &raw,
+        );
+        form.pi_api_format = "@ai-sdk/openai-compatible".into();
+        let models_with_img = vec![serde_json::json!({
+            "id": "omni-1",
+            "name": "Omni 1",
+            "input": ["text", "image"]
+        })];
+        form.pi_models = &models_with_img;
+        let built_1 = build_provider_settings(&form).unwrap();
+        let v1: Value = serde_json::from_str(&built_1).unwrap();
+        assert_eq!(
+            v1["models"]["omni-1"]["modalities"]["input"],
+            serde_json::json!(["text", "image", "audio"])
+        );
+        assert_eq!(
+            v1["models"]["omni-1"]["modalities"]["output"],
+            serde_json::json!(["text", "image"])
+        );
+
+        // 2. With image unchecked: removes input "image" while preserving input "audio" and output "image".
+        let models_without_img = vec![serde_json::json!({
+            "id": "omni-1",
+            "name": "Omni 1",
+            "input": ["text"]
+        })];
+        form.pi_models = &models_without_img;
+        form.raw_settings_json = &built_1;
+        let built_2 = build_provider_settings(&form).unwrap();
+        let v2: Value = serde_json::from_str(&built_2).unwrap();
+        assert_eq!(
+            v2["models"]["omni-1"]["modalities"]["input"],
+            serde_json::json!(["text", "audio"])
+        );
+        assert_eq!(
+            v2["models"]["omni-1"]["modalities"]["output"],
+            serde_json::json!(["text", "image"])
+        );
     }
 }
 

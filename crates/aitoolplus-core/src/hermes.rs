@@ -216,7 +216,21 @@ pub fn set_provider_enabled(
     if enabled {
         apply_provider(paths, provider)
     } else {
-        remove_provider(paths, &provider.id)
+        let settings_name = provider
+            .settings()
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let mut candidates: Vec<&str> = vec![&provider.id];
+        if !provider.name.trim().is_empty() {
+            candidates.push(provider.name.trim());
+        }
+        if let Some(ref sn) = settings_name {
+            candidates.push(sn.as_str());
+        }
+        remove_provider_by_candidates(paths, &candidates)
     }
 }
 
@@ -394,14 +408,32 @@ pub fn remove_provider(
     paths: &HermesRuntimePaths,
     provider_id: &str,
 ) -> Result<Vec<PathBuf>, String> {
-    let key = provider_id
-        .strip_prefix("hermes:")
-        .unwrap_or(provider_id);
-    let key_slug = slug_key(key);
+    remove_provider_by_candidates(paths, &[provider_id])
+}
+
+fn remove_provider_by_candidates(
+    paths: &HermesRuntimePaths,
+    raw_candidates: &[&str],
+) -> Result<Vec<PathBuf>, String> {
+    let candidates: Vec<(String, String)> = raw_candidates
+        .iter()
+        .map(|raw| raw.strip_prefix("hermes:").unwrap_or(raw).trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| (s.to_string(), slug_key(s)))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(vec![]);
+    }
+    let matches_any = |target: &str| {
+        let t_slug = slug_key(target);
+        candidates
+            .iter()
+            .any(|(raw, slug)| target == raw || (!slug.is_empty() && t_slug == *slug))
+    };
 
     let mut doc = read_config(paths)?;
     let mut changed = false;
-    let mut removed_names: Vec<String> = vec![key.to_string()];
+    let mut removed_names: Vec<String> = candidates.iter().map(|(raw, _)| raw.clone()).collect();
 
     if let Some(map) = doc.as_mapping_mut() {
         let custom_key = serde_yaml::Value::String("custom_providers".into());
@@ -413,7 +445,7 @@ pub fn remove_provider(
                         .get("name")
                         .and_then(|v| v.as_str())
                         .is_some_and(|n| {
-                            let match_flag = n == key || slug_key(n) == key_slug;
+                            let match_flag = matches_any(n);
                             if match_flag {
                                 removed_names.push(n.to_string());
                             }
@@ -426,8 +458,18 @@ pub fn remove_provider(
                 }
             }
             Some(serde_yaml::Value::Mapping(custom)) => {
-                if custom.remove(&serde_yaml::Value::String(key.into())).is_some() {
-                    changed = true;
+                let rm_keys: Vec<serde_yaml::Value> = custom
+                    .keys()
+                    .filter(|k| k.as_str().is_some_and(matches_any))
+                    .cloned()
+                    .collect();
+                for k in rm_keys {
+                    if let Some(ks) = k.as_str() {
+                        removed_names.push(ks.to_string());
+                    }
+                    if custom.remove(&k).is_some() {
+                        changed = true;
+                    }
                 }
             }
             _ => {}
@@ -439,7 +481,7 @@ pub fn remove_provider(
             if model
                 .get(&serde_yaml::Value::String("provider".into()))
                 .and_then(|v| v.as_str())
-                .is_some_and(|p| p == key || slug_key(p) == key_slug || removed_names.iter().any(|rn| rn == p))
+                .is_some_and(|p| matches_any(p) || removed_names.iter().any(|rn| rn == p))
             {
                 map.remove(&serde_yaml::Value::String("model".into()));
                 changed = true;
@@ -628,5 +670,34 @@ mod tests {
         assert!(!content.contains("Remove"));
         assert!(content.contains("Keep"));
         assert!(!content.contains("provider: Remove"));
+    }
+
+    #[test]
+    fn disable_provider_with_space_in_display_name_removes_entry_from_config() {
+        let (_dir, paths) = setup();
+        // UI builds ID `hermes:myrelay` (spaces stripped) while config entry name is `"My Relay"`.
+        let mut rec = ProviderRecord::new("My Relay", "custom");
+        rec.id = "hermes:myrelay".into();
+        rec.set_settings(&serde_json::json!({
+            "name": "My Relay",
+            "base_url": "https://relay.example/v1",
+            "api_key": "sk-relay",
+            "model": "gpt-5.4"
+        }));
+        apply_provider(&paths, &rec).unwrap();
+
+        let applied = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(applied.contains("My Relay"));
+
+        set_provider_enabled(&paths, &rec, false).unwrap();
+        let after = std::fs::read_to_string(&paths.config).unwrap();
+        assert!(
+            !after.contains("My Relay"),
+            "disabling My Relay with id hermes:myrelay must remove it from config.yaml:\n{after}"
+        );
+        assert!(
+            !after.contains("model:"),
+            "active model section referencing My Relay must be removed:\n{after}"
+        );
     }
 }

@@ -1318,8 +1318,8 @@ fn sync_usage_bridge_bindings(
     for adapter in USAGE_BRIDGE_ADAPTERS {
         let path = paths.tool_root(adapter.parent_tool).join(adapter.bindings_rel_path);
         let stamp = FileStamp::from_path(&path);
-        let key = path.to_string_lossy();
-        let cursor = cursors.get(key.as_ref());
+        let key = format!("bridge:{}:{}", adapter.name, path.to_string_lossy());
+        let cursor = cursors.get(&key);
         if stamp.byte_size == 0 || cursor.is_some_and(|c| stamp.matches(c)) {
             continue;
         }

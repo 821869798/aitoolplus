@@ -92,17 +92,38 @@ pub fn import_runtime(
         return Ok(0);
     };
 
-    let default_route = doc
-        .get("agent-default-model")
+    let default_block = doc.get("agent-default-model");
+    let default_route = default_block
         .and_then(|v| v.get("provider"))
         .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let default_model = default_block
+        .and_then(|v| v.get("model"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let default_reasoning_effort = default_block
+        .and_then(|v| v.get("reasoningEffort"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
 
     let mut added = 0;
     let mut next = providers.iter().map(|p| p.sort_index).max().unwrap_or(-1);
     for (key, value) in provider_map {
         let Some(key) = key.as_str() else { continue };
-        let json = yaml_to_json(value)?;
+        let mut json = yaml_to_json(value)?;
+        let is_applied = default_route.as_deref() == Some(key);
+        if is_applied && let Some(obj) = json.as_object_mut() {
+            if let Some(ref dm) = default_model {
+                obj.insert("defaultModel".into(), Value::String(dm.clone()));
+            }
+            if let Some(ref effort) = default_reasoning_effort {
+                obj.insert("reasoningEffort".into(), Value::String(effort.clone()));
+            }
+        }
         let name = json
             .get("name")
             .or_else(|| json.get("displayName"))
@@ -114,7 +135,7 @@ pub fn import_runtime(
         if let Some(record) = providers.iter_mut().find(|p| p.id == stable_id) {
             record.name = name;
             record.settings_config = serde_json::to_string_pretty(&json).unwrap_or_default();
-            record.is_applied = default_route.as_deref() == Some(key);
+            record.is_applied = is_applied;
             record.touch();
             continue;
         }
@@ -122,7 +143,7 @@ pub fn import_runtime(
         let mut record = ProviderRecord::new(name, "custom");
         record.id = stable_id;
         record.sort_index = next;
-        record.is_applied = default_route.as_deref() == Some(key);
+        record.is_applied = is_applied;
         record.settings_config = serde_json::to_string_pretty(&json).unwrap_or_default();
         providers.push(record);
         added += 1;
@@ -196,8 +217,9 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
     {
         options.insert("apiKey".into(), Value::String(k));
     }
-    if has_api_key_env && api_key.is_some() {
-        // When secret goes to `.credentials.yaml`, keep settings.yaml secret-free.
+    if has_api_key_env {
+        // When secret goes to `.credentials.yaml`, keep settings.yaml secret-free
+        // even when the UI placed the secret under `options.apiKey`.
         options.remove("apiKey");
     }
     if !options.is_empty() {
@@ -228,7 +250,7 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
     for strip_key in ["_providerKey", "baseUrl", "base_url", "api_key", "model"] {
         obj.remove(strip_key);
     }
-    if has_api_key_env && api_key.is_some() {
+    if has_api_key_env {
         obj.remove("apiKey");
     }
 
@@ -735,5 +757,80 @@ mod tests {
         assert!(p["models"]["deepseek-chat"].is_mapping());
         assert_eq!(parsed["agent-default-model"]["provider"].as_str(), Some("deepseek-proxy"));
         assert_eq!(parsed["agent-default-model"]["model"].as_str(), Some("deepseek-chat"));
+    }
+
+    #[test]
+    fn apply_with_api_key_env_and_options_api_key_keeps_settings_yaml_secret_free() {
+        let (_dir, paths) = setup();
+        let mut rec = ProviderRecord::new("Env Relay", "custom");
+        rec.id = "dsh:env-relay".into();
+        rec.set_settings(&serde_json::json!({
+            "api": "openai-completions",
+            "apiKeyEnv": "MY_DSH_KEY",
+            "options": {
+                "baseURL": "https://env.example/v1",
+                "apiKey": "sk-super-secret-env"
+            },
+            "defaultModel": "gpt-5.4",
+            "models": {
+                "gpt-5.4": { "name": "GPT 5.4" }
+            }
+        }));
+        apply_provider(&paths, &rec).unwrap();
+
+        let settings_txt = std::fs::read_to_string(&paths.settings).unwrap();
+        let creds_txt = std::fs::read_to_string(&paths.credentials).unwrap();
+        assert!(
+            !settings_txt.contains("sk-super-secret-env"),
+            "settings.yaml must not leak apiKey when apiKeyEnv is set:\n{settings_txt}"
+        );
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&settings_txt).unwrap();
+        assert!(
+            parsed["llm-pi-ai"]["providers"]["env-relay"]["options"]
+                .get("apiKey")
+                .is_none()
+        );
+        assert!(creds_txt.contains("MY_DSH_KEY: sk-super-secret-env"));
+    }
+
+    #[test]
+    fn import_runtime_preserves_default_model_and_reasoning_effort() {
+        let (_dir, paths) = setup();
+        let mut rec = ProviderRecord::new("Multi Model DSH", "custom");
+        rec.id = "dsh:multi".into();
+        rec.set_settings(&serde_json::json!({
+            "api": "openai-responses",
+            "options": {
+                "baseURL": "https://dsh.example/v1",
+                "apiKey": "sk-dsh-multi"
+            },
+            "defaultModel": "gpt-6.2-astra",
+            "reasoningEffort": "max",
+            "models": {
+                "alpha-first": { "name": "Alpha" },
+                "gpt-6.2-astra": { "name": "GPT-6.2 Astra" }
+            }
+        }));
+        apply_provider(&paths, &rec).unwrap();
+
+        let mut imported = Vec::new();
+        import_runtime(&paths, &mut imported).unwrap();
+        assert_eq!(imported.len(), 1);
+        let cfg: Value = serde_json::from_str(&imported[0].settings_config).unwrap();
+        assert_eq!(cfg["defaultModel"], "gpt-6.2-astra");
+        assert_eq!(cfg["reasoningEffort"], "max");
+
+        // Re-applying the imported record must keep defaultModel and reasoningEffort
+        apply_provider(&paths, &imported[0]).unwrap();
+        let settings_txt = std::fs::read_to_string(&paths.settings).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&settings_txt).unwrap();
+        assert_eq!(
+            parsed["agent-default-model"]["model"].as_str(),
+            Some("gpt-6.2-astra")
+        );
+        assert_eq!(
+            parsed["agent-default-model"]["reasoningEffort"].as_str(),
+            Some("max")
+        );
     }
 }
