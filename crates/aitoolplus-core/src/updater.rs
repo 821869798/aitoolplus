@@ -178,7 +178,97 @@ pub fn fallback_static_url(api: &str) -> Option<String> {
     }
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let lower = authority.to_ascii_lowercase();
+    lower == "127.0.0.1"
+        || lower.starts_with("127.0.0.1:")
+        || lower == "localhost"
+        || lower.starts_with("localhost:")
+        || lower == "[::1]"
+        || lower.starts_with("[::1]:")
+}
+
+fn build_updater_agent(
+    url: &str,
+    connect_timeout_secs: u64,
+    read_timeout_secs: u64,
+) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(connect_timeout_secs))
+        .timeout_read(std::time::Duration::from_secs(read_timeout_secs))
+        .try_proxy_from_env(!is_loopback_url(url))
+        .build()
+}
+
+fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |url: String| {
+        if !url.is_empty() && !candidates.contains(&url) {
+            candidates.push(url);
+        }
+    };
+
+    if let Some(static_url) = fallback_static_url(api) {
+        match mirror {
+            UpdateMirror::GhProxy => {
+                let mirrored = mirror.apply_url(&static_url, custom_prefix);
+                if mirrored.starts_with("https://") || mirrored.starts_with("http://") {
+                    push_unique(mirrored);
+                }
+                push_unique(api.to_string());
+                push_unique(static_url);
+            }
+            UpdateMirror::Official => {
+                push_unique(api.to_string());
+                push_unique(static_url.clone());
+                if static_url.starts_with("https://github.com/") {
+                    push_unique(format!("https://gh-proxy.com/{static_url}"));
+                }
+            }
+        }
+    } else {
+        push_unique(api.to_string());
+    }
+
+    candidates
+}
+
+/// Whether enough time has elapsed since `last_check_rfc3339` for a periodic auto-update check.
+pub fn is_auto_update_check_due(
+    last_check_rfc3339: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    interval_hours: i64,
+) -> bool {
+    let Some(raw) = last_check_rfc3339.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) else {
+        return true;
+    };
+    now.signed_duration_since(parsed.with_timezone(&chrono::Utc))
+        >= chrono::Duration::hours(interval_hours)
+}
+
+enum SingleCheckError {
+    RateLimited403,
+    Other(String),
+}
+
 pub fn check_latest(current_version: &str) -> Result<UpdateInfo, String> {
+    check_latest_with_mirror(current_version, UpdateMirror::Official, "")
+}
+
+pub fn check_latest_with_mirror(
+    current_version: &str,
+    mirror: UpdateMirror,
+    custom_prefix: &str,
+) -> Result<UpdateInfo, String> {
     let version = std::env::var("AITOOLPLUS_CURRENT_VERSION")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -188,29 +278,47 @@ pub fn check_latest(current_version: &str) -> Result<UpdateInfo, String> {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_RELEASES_API.into());
 
-    match check_latest_at(&api, &version) {
+    let mut last_err = None;
+    for candidate in build_check_candidates(&api, mirror, custom_prefix) {
+        match check_latest_at_single(&candidate, &version) {
+            Ok(info) => return Ok(info),
+            Err(SingleCheckError::RateLimited403) => {
+                last_err = Some(
+                    "GitHub API rate limit exceeded (HTTP 403), please try again later".to_string(),
+                );
+            }
+            Err(SingleCheckError::Other(err)) => {
+                last_err = Some(err);
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| "update check failed".to_string()))
+}
+
+pub fn check_latest_at(api: &str, current_version: &str) -> Result<UpdateInfo, String> {
+    match check_latest_at_single(api, current_version) {
         Ok(info) => Ok(info),
-        Err(err) => {
-            if let Some(static_url) = fallback_static_url(&api) {
-                if let Ok(info) = check_latest_at(&static_url, &version) {
+        Err(SingleCheckError::RateLimited403) => {
+            if let Some(static_url) = fallback_static_url(api) {
+                if let Ok(info) = check_latest_at_single(&static_url, current_version) {
                     return Ok(info);
                 }
                 if static_url.starts_with("https://github.com/") {
                     let mirror_url = format!("https://gh-proxy.com/{static_url}");
-                    if let Ok(info) = check_latest_at(&mirror_url, &version) {
+                    if let Ok(info) = check_latest_at_single(&mirror_url, current_version) {
                         return Ok(info);
                     }
                 }
             }
-            Err(err)
+            Err("GitHub API rate limit exceeded (HTTP 403), please try again later".to_string())
         }
+        Err(SingleCheckError::Other(err)) => Err(err),
     }
 }
 
-pub fn check_latest_at(api: &str, current_version: &str) -> Result<UpdateInfo, String> {
-    let mut req = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
+fn check_latest_at_single(api: &str, current_version: &str) -> Result<UpdateInfo, SingleCheckError> {
+    let mut req = build_updater_agent(api, 8, 10)
         .get(api)
         .set("Accept", "application/vnd.github+json, application/json")
         .set("User-Agent", "AIToolPlus-Updater");
@@ -238,32 +346,21 @@ pub fn check_latest_at(api: &str, current_version: &str) -> Result<UpdateInfo, S
             });
         }
         Err(ureq::Error::Status(403, _)) => {
-            if let Some(static_url) = fallback_static_url(api) {
-                if let Ok(info) = check_latest_at(&static_url, current_version) {
-                    return Ok(info);
-                }
-                if static_url.starts_with("https://github.com/") {
-                    let mirror_url = format!("https://gh-proxy.com/{static_url}");
-                    if let Ok(info) = check_latest_at(&mirror_url, current_version) {
-                        return Ok(info);
-                    }
-                }
-            }
-            return Err("GitHub API rate limit exceeded (HTTP 403), please try again later".to_string());
+            return Err(SingleCheckError::RateLimited403);
         }
-        Err(error) => return Err(format!("update check failed: {error}")),
+        Err(error) => return Err(SingleCheckError::Other(format!("update check failed: {error}"))),
     };
 
     let payload: ReleasePayload = response
         .into_json()
-        .map_err(|error| format!("update response parse failed: {error}"))?;
+        .map_err(|error| SingleCheckError::Other(format!("update response parse failed: {error}")))?;
 
     let current = normalize_version(current_version);
 
     match payload {
         ReleasePayload::Github(release) => {
             if release.draft || release.prerelease {
-                return Err("latest release is draft/prerelease".into());
+                return Err(SingleCheckError::Other("latest release is draft/prerelease".into()));
             }
             let latest = normalize_version(&release.tag_name);
             let assets = release
@@ -788,9 +885,7 @@ pub fn fetch_expected_sha256(
     let sha_asset_name = format!("{}.sha256", asset.name);
     let sha_asset = info.assets.iter().find(|a| a.name == sha_asset_name)?;
     let url = mirror.apply_url(&sha_asset.download_url, custom_prefix);
-    let resp = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
+    let resp = build_updater_agent(&url, 8, 10)
         .get(&url)
         .set("User-Agent", "AIToolPlus-Updater")
         .call()
@@ -823,10 +918,7 @@ where
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(180))
-        .build();
+    let agent = build_updater_agent(download_url, 15, 180);
 
     let response = agent
         .get(download_url)
@@ -2565,6 +2657,58 @@ mod tests {
         assert!(rpm_script.contains("pkexec rpm -Uvh --replacepkgs \"$TMP_PKG\""));
         assert!(rpm_script.contains("setsid -f \"$LAUNCH_EXE\""));
         assert!(rpm_script.contains("nohup \"$LAUNCH_EXE\" </dev/null"));
+    }
+
+    #[test]
+    fn test_is_loopback_url_and_candidate_ordering() {
+        assert!(is_loopback_url("http://127.0.0.1:8080/latest.json"));
+        assert!(is_loopback_url("http://localhost:3000/api"));
+        assert!(is_loopback_url("http://[::1]:9000/latest"));
+        assert!(!is_loopback_url("https://api.github.com/repos/821869798/aitoolplus/releases/latest"));
+        assert!(!is_loopback_url("https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json"));
+
+        let ghproxy_candidates =
+            build_check_candidates(DEFAULT_RELEASES_API, UpdateMirror::GhProxy, "");
+        assert_eq!(
+            ghproxy_candidates,
+            vec![
+                "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+                DEFAULT_RELEASES_API,
+                "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+            ]
+        );
+
+        let official_candidates =
+            build_check_candidates(DEFAULT_RELEASES_API, UpdateMirror::Official, "");
+        assert_eq!(
+            official_candidates,
+            vec![
+                DEFAULT_RELEASES_API,
+                "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+                "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
+            ]
+        );
+
+        let custom_candidates = build_check_candidates(
+            "https://example.com/custom-releases.json",
+            UpdateMirror::GhProxy,
+            "",
+        );
+        assert_eq!(custom_candidates, vec!["https://example.com/custom-releases.json"]);
+    }
+
+    #[test]
+    fn test_is_auto_update_check_due() {
+        let now = chrono::Utc::now();
+        assert!(is_auto_update_check_due(None, now, 4));
+        assert!(is_auto_update_check_due(Some(""), now, 4));
+        assert!(is_auto_update_check_due(Some("not-a-timestamp"), now, 4));
+
+        let two_hours_ago = (now - chrono::Duration::hours(2)).to_rfc3339();
+        assert!(!is_auto_update_check_due(Some(&two_hours_ago), now, 4));
+
+        let four_hours_ago = (now - chrono::Duration::hours(4)).to_rfc3339();
+        assert!(is_auto_update_check_due(Some(&four_hours_ago), now, 4));
     }
 }
 

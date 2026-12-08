@@ -661,38 +661,52 @@ impl Workspace {
             ws.open_codex_unify_dialog(next, cx);
         }
 
-        if ws.settings.auto_update_check_enabled {
-            let weak = cx.entity().downgrade();
-            let custom_api = ws.settings.custom_update_api_url.clone();
+        // Startup + periodic auto-update check: wait 5s after startup (allowing
+        // Wi-Fi / proxy clients to finish starting), retry up to 2 times on failure
+        // (60s, 300s), then wake every 30 minutes and check once every 4 hours.
+        {
+            let weak_upd = cx.entity().downgrade();
             cx.spawn(async move |_this, cx| {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(2500))
+                    .timer(std::time::Duration::from_secs(5))
                     .await;
-                let result = cx
-                    .background_spawn(async move {
-                        if !custom_api.trim().is_empty() {
-                            aitoolplus_core::updater::check_latest_at(
-                                &custom_api,
-                                env!("CARGO_PKG_VERSION"),
-                            )
-                        } else {
-                            aitoolplus_core::updater::check_latest(env!("CARGO_PKG_VERSION"))
+
+                let mut retries_left: u8 = 2;
+                let retry_delays_secs = [60u64, 300u64];
+                loop {
+                    match perform_background_update_check(&weak_upd, cx).await {
+                        Ok(true) => break,
+                        Ok(false) if retries_left > 0 => {
+                            let delay_idx = (2 - retries_left) as usize;
+                            retries_left -= 1;
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(retry_delays_secs[delay_idx]))
+                                .await;
                         }
-                    })
-                    .await;
-                if let Ok(info) = result {
-                    if info.update_available {
-                        let _ = weak.update(cx, |ws, cx| {
-                            ws.settings.last_update_check_time =
-                                Some(chrono::Utc::now().to_rfc3339());
-                            (ws.callbacks.save_settings)(&ws.settings);
-                            if ws.settings.dismissed_update_version.as_deref()
-                                != Some(&info.latest_version)
-                            {
-                                ws.ui.update_info = Some(info);
-                                cx.notify();
-                            }
-                        });
+                        Ok(false) => break,
+                        Err(()) => return,
+                    }
+                }
+
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30 * 60))
+                        .await;
+                    let Ok(should_check) = weak_upd.update(cx, |ws, _cx| {
+                        ws.settings.auto_update_check_enabled
+                            && !ws.ui.update_checking
+                            && aitoolplus_core::updater::is_auto_update_check_due(
+                                ws.settings.last_update_check_time.as_deref(),
+                                chrono::Utc::now(),
+                                4,
+                            )
+                    }) else {
+                        break;
+                    };
+                    if should_check {
+                        if perform_background_update_check(&weak_upd, cx).await.is_err() {
+                            break;
+                        }
                     }
                 }
             })
@@ -1728,6 +1742,68 @@ fn system_prefers_dark() -> bool {
         }
 
         false
+    }
+}
+
+/// Run one background update check obeying the user's mirror & custom API settings.
+/// Returns `Ok(true)` if handled (or disabled), `Ok(false)` on transient network failure,
+/// and `Err(())` if the `Workspace` entity was dropped.
+async fn perform_background_update_check(
+    weak_upd: &gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<bool, ()> {
+    let params = weak_upd
+        .update(cx, |ws, _cx| {
+            if !ws.settings.auto_update_check_enabled {
+                return None;
+            }
+            Some((
+                ws.settings.custom_update_api_url.clone(),
+                ws.settings.update_mirror,
+                ws.settings.custom_update_mirror_url.clone(),
+            ))
+        })
+        .map_err(|_| ())?;
+
+    let Some((custom_api, mirror, custom_prefix)) = params else {
+        return Ok(true);
+    };
+
+    let result = cx
+        .background_spawn(async move {
+            if !custom_api.trim().is_empty() {
+                aitoolplus_core::updater::check_latest_at(
+                    &custom_api,
+                    env!("CARGO_PKG_VERSION"),
+                )
+            } else {
+                aitoolplus_core::updater::check_latest_with_mirror(
+                    env!("CARGO_PKG_VERSION"),
+                    mirror,
+                    &custom_prefix,
+                )
+            }
+        })
+        .await;
+
+    match result {
+        Ok(info) => {
+            weak_upd
+                .update(cx, |ws, cx| {
+                    ws.settings.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
+                    (ws.callbacks.save_settings)(&ws.settings);
+                    if info.update_available
+                        && ws.settings.dismissed_update_version.as_deref()
+                            != Some(&info.latest_version)
+                    {
+                        ws.ui.update_info = Some(info);
+                        cx.notify();
+                    }
+                })
+                .map_err(|_| ())?;
+            Ok(true)
+        }
+        Err(_) => Ok(false),
     }
 }
 

@@ -326,6 +326,8 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                     ws.ui.update_checking = true;
                     ws.ui.update_error = None;
                     let custom_api = ws.settings.custom_update_api_url.clone();
+                    let mirror = ws.settings.update_mirror;
+                    let custom_prefix = ws.settings.custom_update_mirror_url.clone();
                     let weak = cx.entity().downgrade();
                     cx.spawn(async move |_this, cx| {
                         let result = cx
@@ -336,8 +338,10 @@ pub(super) fn about_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                                         env!("CARGO_PKG_VERSION"),
                                     )
                                 } else {
-                                    aitoolplus_core::updater::check_latest(
+                                    aitoolplus_core::updater::check_latest_with_mirror(
                                         env!("CARGO_PKG_VERSION"),
+                                        mirror,
+                                        &custom_prefix,
                                     )
                                 }
                             })
