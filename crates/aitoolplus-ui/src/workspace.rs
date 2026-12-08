@@ -661,54 +661,16 @@ impl Workspace {
             ws.open_codex_unify_dialog(next, cx);
         }
 
-        // Startup + periodic auto-update check: wait 5s after startup (allowing
-        // Wi-Fi / proxy clients to finish starting), retry up to 2 times on failure
-        // (60s, 300s), then wake every 30 minutes and check once every 4 hours.
+        // Startup + periodic auto-update check driven by `updater::drive_auto_update_loop`.
         {
             let weak_upd = cx.entity().downgrade();
             cx.spawn(async move |_this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(5))
-                    .await;
-
-                let mut retries_left: u8 = 2;
-                let retry_delays_secs = [60u64, 300u64];
-                loop {
-                    match perform_background_update_check(&weak_upd, cx).await {
-                        Ok(true) => break,
-                        Ok(false) if retries_left > 0 => {
-                            let delay_idx = (2 - retries_left) as usize;
-                            retries_left -= 1;
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_secs(retry_delays_secs[delay_idx]))
-                                .await;
-                        }
-                        Ok(false) => break,
-                        Err(()) => return,
-                    }
-                }
-
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(30 * 60))
-                        .await;
-                    let Ok(should_check) = weak_upd.update(cx, |ws, _cx| {
-                        ws.settings.auto_update_check_enabled
-                            && !ws.ui.update_checking
-                            && aitoolplus_core::updater::is_auto_update_check_due(
-                                ws.settings.last_update_check_time.as_deref(),
-                                chrono::Utc::now(),
-                                4,
-                            )
-                    }) else {
-                        break;
-                    };
-                    if should_check {
-                        if perform_background_update_check(&weak_upd, cx).await.is_err() {
-                            break;
-                        }
-                    }
-                }
+                let mut host = WorkspaceUpdateHost { weak: weak_upd, cx };
+                aitoolplus_core::updater::drive_auto_update_loop(
+                    aitoolplus_core::updater::AutoUpdateSchedule::production(),
+                    &mut host,
+                )
+                .await;
             })
             .detach();
         }
@@ -1742,6 +1704,39 @@ fn system_prefers_dark() -> bool {
         }
 
         false
+    }
+}
+
+struct WorkspaceUpdateHost<'a> {
+    weak: gpui::WeakEntity<Workspace>,
+    cx: &'a mut gpui::AsyncApp,
+}
+
+impl aitoolplus_core::updater::AutoUpdateHost for WorkspaceUpdateHost<'_> {
+    fn sleep(&mut self, duration: std::time::Duration) -> impl std::future::Future<Output = ()> {
+        self.cx.background_executor().timer(duration)
+    }
+
+    async fn run_check(&mut self) -> aitoolplus_core::updater::AutoUpdateStep {
+        match perform_background_update_check(&self.weak, self.cx).await {
+            Ok(true) => aitoolplus_core::updater::AutoUpdateStep::Handled,
+            Ok(false) => aitoolplus_core::updater::AutoUpdateStep::RetryableFailure,
+            Err(()) => aitoolplus_core::updater::AutoUpdateStep::Stop,
+        }
+    }
+
+    async fn should_poll(&mut self, check_interval: chrono::Duration) -> Option<bool> {
+        self.weak
+            .update(self.cx, |ws, _cx| {
+                ws.settings.auto_update_check_enabled
+                    && !ws.ui.update_checking
+                    && aitoolplus_core::updater::is_auto_update_check_due_duration(
+                        ws.settings.last_update_check_time.as_deref(),
+                        chrono::Utc::now(),
+                        check_interval,
+                    )
+            })
+            .ok()
     }
 }
 

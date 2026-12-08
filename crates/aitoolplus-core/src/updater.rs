@@ -244,10 +244,10 @@ fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) 
 }
 
 /// Whether enough time has elapsed since `last_check_rfc3339` for a periodic auto-update check.
-pub fn is_auto_update_check_due(
+pub fn is_auto_update_check_due_duration(
     last_check_rfc3339: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
-    interval_hours: i64,
+    interval: chrono::Duration,
 ) -> bool {
     let Some(raw) = last_check_rfc3339.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
@@ -255,8 +255,97 @@ pub fn is_auto_update_check_due(
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) else {
         return true;
     };
-    now.signed_duration_since(parsed.with_timezone(&chrono::Utc))
-        >= chrono::Duration::hours(interval_hours)
+    now.signed_duration_since(parsed.with_timezone(&chrono::Utc)) >= interval
+}
+
+/// Whether enough hours have elapsed since `last_check_rfc3339` for a periodic auto-update check.
+pub fn is_auto_update_check_due(
+    last_check_rfc3339: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    interval_hours: i64,
+) -> bool {
+    is_auto_update_check_due_duration(
+        last_check_rfc3339,
+        now,
+        chrono::Duration::hours(interval_hours),
+    )
+}
+
+/// Timing schedule for startup retry and periodic background update checks.
+#[derive(Debug, Clone)]
+pub struct AutoUpdateSchedule {
+    pub initial_delay: std::time::Duration,
+    pub retry_delays: Vec<std::time::Duration>,
+    pub poll_interval: std::time::Duration,
+    pub check_interval: chrono::Duration,
+}
+
+impl AutoUpdateSchedule {
+    pub fn production() -> Self {
+        Self {
+            initial_delay: std::time::Duration::from_secs(5),
+            retry_delays: vec![
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(300),
+            ],
+            poll_interval: std::time::Duration::from_secs(30 * 60),
+            check_interval: chrono::Duration::hours(4),
+        }
+    }
+}
+
+/// Outcome of a single background update-check attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoUpdateStep {
+    Handled,
+    RetryableFailure,
+    Stop,
+}
+
+/// Runtime host callbacks for [`drive_auto_update_loop`].
+pub trait AutoUpdateHost {
+    fn sleep(&mut self, duration: std::time::Duration) -> impl std::future::Future<Output = ()>;
+    fn run_check(&mut self) -> impl std::future::Future<Output = AutoUpdateStep>;
+    /// Returns `Some(true)` if due, `Some(false)` to skip this tick, or `None` to stop the loop.
+    fn should_poll(
+        &mut self,
+        check_interval: chrono::Duration,
+    ) -> impl std::future::Future<Output = Option<bool>>;
+}
+
+/// Drive startup retry backoff and periodic update checks until the host stops.
+pub async fn drive_auto_update_loop<H: AutoUpdateHost>(
+    schedule: AutoUpdateSchedule,
+    host: &mut H,
+) {
+    host.sleep(schedule.initial_delay).await;
+
+    let mut step = host.run_check().await;
+    if step == AutoUpdateStep::RetryableFailure {
+        for delay in schedule.retry_delays {
+            host.sleep(delay).await;
+            step = host.run_check().await;
+            if step != AutoUpdateStep::RetryableFailure {
+                break;
+            }
+        }
+    }
+    if step == AutoUpdateStep::Stop {
+        return;
+    }
+
+    loop {
+        host.sleep(schedule.poll_interval).await;
+        match host.should_poll(schedule.check_interval).await {
+            None => break,
+            Some(true) => {
+                if host.run_check().await == AutoUpdateStep::Stop {
+                    break;
+                }
+            }
+            Some(false) => {}
+        }
+    }
 }
 
 enum SingleCheckError {
@@ -2756,6 +2845,209 @@ mod tests {
 
         let four_hours_ago = (now - chrono::Duration::hours(4)).to_rfc3339();
         assert!(is_auto_update_check_due(Some(&four_hours_ago), now, 4));
+    }
+
+    #[test]
+    fn test_periodic_auto_update_loop_retries_then_detects_new_release_e2e() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let serve_new_release = Arc::new(AtomicBool::new(false));
+        let req_count_srv = request_count.clone();
+        let new_rel_srv = serve_new_release.clone();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let n = req_count_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    let body = "temporary failure";
+                    let resp = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    let tag = if new_rel_srv.load(Ordering::SeqCst) {
+                        "v9.9.9"
+                    } else {
+                        "v0.2.9"
+                    };
+                    let json = serde_json::json!({
+                        "tag_name": tag,
+                        "html_url": format!("https://example.com/releases/{tag}"),
+                        "body": "Release notes",
+                        "assets": []
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                        json.len()
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        struct MockPeriodicHost {
+            api_url: String,
+            enabled: bool,
+            last_check: Option<String>,
+            detected_version: Option<String>,
+            serve_new_release: Arc<AtomicBool>,
+            skipped_polls: usize,
+            total_polls: usize,
+        }
+
+        impl AutoUpdateHost for MockPeriodicHost {
+            async fn sleep(&mut self, duration: std::time::Duration) {
+                tokio::time::sleep(duration).await;
+            }
+
+            async fn run_check(&mut self) -> AutoUpdateStep {
+                if !self.enabled {
+                    return AutoUpdateStep::Handled;
+                }
+                match check_latest_at(&self.api_url, "0.2.9") {
+                    Ok(info) => {
+                        self.last_check = Some(chrono::Utc::now().to_rfc3339());
+                        if info.update_available {
+                            self.detected_version = Some(info.latest_version);
+                        } else {
+                            // Publish v9.9.9 only after the initial check completes with v0.2.9.
+                            self.serve_new_release.store(true, Ordering::SeqCst);
+                        }
+                        AutoUpdateStep::Handled
+                    }
+                    Err(_) => AutoUpdateStep::RetryableFailure,
+                }
+            }
+
+            async fn should_poll(&mut self, check_interval: chrono::Duration) -> Option<bool> {
+                if self.detected_version.is_some() || self.total_polls >= 40 {
+                    return None;
+                }
+                self.total_polls += 1;
+                let due = is_auto_update_check_due_duration(
+                    self.last_check.as_deref(),
+                    chrono::Utc::now(),
+                    check_interval,
+                );
+                if !due {
+                    self.skipped_polls += 1;
+                }
+                Some(due)
+            }
+        }
+
+        let schedule = AutoUpdateSchedule {
+            initial_delay: std::time::Duration::from_millis(2),
+            retry_delays: vec![
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(5),
+            ],
+            poll_interval: std::time::Duration::from_millis(12),
+            check_interval: chrono::Duration::milliseconds(45),
+        };
+
+        let mut host = MockPeriodicHost {
+            api_url: format!("http://{address}/api/latest"),
+            enabled: true,
+            last_check: None,
+            detected_version: None,
+            serve_new_release,
+            skipped_polls: 0,
+            total_polls: 0,
+        };
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(drive_auto_update_loop(schedule, &mut host));
+        server.join().unwrap();
+
+        assert_eq!(request_count.load(Ordering::SeqCst), 3);
+        assert!(host.skipped_polls >= 1, "expected at least one early poll skip before check_interval elapsed");
+        assert_eq!(host.detected_version.as_deref(), Some("9.9.9"));
+    }
+
+    #[test]
+    fn test_periodic_auto_update_loop_respects_disabled_flag() {
+        struct DisabledHost {
+            checks_executed: usize,
+            polls_seen: usize,
+        }
+
+        impl AutoUpdateHost for DisabledHost {
+            async fn sleep(&mut self, duration: std::time::Duration) {
+                tokio::time::sleep(duration).await;
+            }
+
+            async fn run_check(&mut self) -> AutoUpdateStep {
+                self.checks_executed += 1;
+                AutoUpdateStep::Handled
+            }
+
+            async fn should_poll(&mut self, _check_interval: chrono::Duration) -> Option<bool> {
+                self.polls_seen += 1;
+                if self.polls_seen >= 2 {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+        }
+
+        let schedule = AutoUpdateSchedule {
+            initial_delay: std::time::Duration::from_millis(1),
+            retry_delays: vec![std::time::Duration::from_millis(1)],
+            poll_interval: std::time::Duration::from_millis(1),
+            check_interval: chrono::Duration::hours(4),
+        };
+        let mut host = DisabledHost {
+            checks_executed: 0,
+            polls_seen: 0,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(drive_auto_update_loop(schedule, &mut host));
+
+        assert_eq!(host.checks_executed, 1);
+        assert_eq!(host.polls_seen, 2);
+    }
+
+    #[test]
+    fn test_live_gh_proxy_com_and_org_mirror_checks() {
+        match check_latest_with_mirror("0.0.1", UpdateMirror::GhProxy, "") {
+            Ok(info) => {
+                assert!(info.update_available);
+                assert!(best_asset_for_target(&info, true, "windows", "x86_64").is_some());
+                assert!(best_asset_for_target(&info, false, "macos", "aarch64").is_some());
+                assert!(best_asset_for_target(&info, false, "linux", "x86_64").is_some());
+            }
+            Err(e) => {
+                eprintln!("Skipping live gh-proxy.com test due to network error: {e}");
+            }
+        }
+
+        let org_url = "https://gh-proxy.org/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json";
+        match check_latest_at(org_url, "0.0.1") {
+            Ok(info) => {
+                assert!(info.update_available);
+                assert!(!info.assets.is_empty());
+            }
+            Err(e) => {
+                eprintln!("Skipping live gh-proxy.org test due to network error: {e}");
+            }
+        }
     }
 }
 
