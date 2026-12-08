@@ -27,7 +27,7 @@
   <p><img src="docs/screenshots/banner-en.png" alt="AIToolPlus Overview Banner" width="860" /></p>
 </div>
 
-`AIToolPlus` is a **native, ultra-fast desktop workbench designed for developers using AI coding assistants**. It addresses fragmented configurations across multiple AI CLI tools (Claude Code, Codex, Gemini CLI, Pi, Grok, OpenCode, etc.), tedious endpoint switching, lack of real-time Token and cost monitoring, and quota exhaustion issues in multi-account environments.
+`AIToolPlus` is a **native, ultra-fast desktop workbench designed for developers using AI coding assistants**. It addresses fragmented configurations across multiple AI CLI tools (Claude Code, Codex, Pi, Grok, OpenCode, etc.), tedious endpoint switching, lack of real-time Token and cost monitoring, and quota exhaustion issues in multi-account environments.
 
 Built with **pure Rust** and powered by the **GPUI Kit** framework (the same engine backing the Zed editor), AIToolPlus delivers instant UI responsiveness, GPU hardware-accelerated rendering, and a fraction of the system memory footprint compared to Electron or WebView-based alternatives.
 
@@ -41,7 +41,6 @@ Built with **pure Rust** and powered by the **GPUI Kit** framework (the same eng
 | :--- | :--- |
 | **Claude Code** | Provider presets, endpoint switching, model mappings, prompt injection, plugin lifecycle, rich session parsing |
 | **Codex** | TOML config management, model redirection, plugin manager, and MCP interoperability |
-| **Gemini CLI** | Google AI provider configuration, environment variables, latency testing |
 | **Grok** | Dedicated provider management, endpoint routing, session tree navigation, and cache clearing |
 | **Kimi** | Kimi assistant configuration sync and endpoint management |
 | **OpenCode / OpenClaw** | Provider hierarchy, local add-on bridging, and preset application |

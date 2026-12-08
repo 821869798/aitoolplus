@@ -433,7 +433,7 @@ pub(super) fn agent_sessions_section(
             items,
             hits_arc,
             !query.is_empty(),
-            tool,
+            Some(tool),
             ws.ui.agent_session_scroll.clone(),
             cx.entity(),
             &t,
@@ -450,7 +450,7 @@ pub(crate) fn session_list_viewport(
     items: Arc<Vec<SessionMeta>>,
     content_hits: Arc<HashMap<String, ContentHit>>,
     search_active: bool,
-    tool: ToolId,
+    tool: Option<ToolId>,
     scroll: gpui::UniformListScrollHandle,
     ws_entity: gpui::Entity<Workspace>,
     t: &Theme,
@@ -534,7 +534,7 @@ pub(crate) fn render_virtual_agent_session_card(
     s: &SessionMeta,
     content_hit: Option<&ContentHit>,
     search_active: bool,
-    tool: ToolId,
+    tool: Option<ToolId>,
     ws_entity: &gpui::Entity<Workspace>,
     t: &Theme,
     i: &I18n,
@@ -580,7 +580,7 @@ pub(crate) fn render_virtual_agent_session_card(
             let _ = ws_entity_click.update(cx, |ws, cx| {
                 if opened.provider_id.starts_with("antigravity:") {
                     ws.ui.antigravity_open_session = Some(antigravity_meta(&opened));
-                } else {
+                } else if let Some(tool) = tool {
                     ws.ui.open_session = Some((tool, sid_c));
                 }
                 cx.notify();
@@ -832,7 +832,7 @@ pub(crate) fn render_virtual_agent_session_card(
                                 message: msg,
                                 action: crate::pages::ConfirmAction::DeleteAntigravitySession { session },
                             });
-                        } else {
+                        } else if let Some(tool) = tool {
                             ws.ui.confirm = Some(crate::pages::ConfirmState {
                                 title: ws.i18n.t("tool_sessions.delete_session").to_string(),
                                 message: ws
@@ -998,7 +998,7 @@ pub(super) fn render_agent_session_detail(
     ws: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> gpui::AnyElement {
-    crate::pages::session_detail::render_session_detail(tool, meta, ws, cx)
+    crate::pages::session_detail::render_session_detail(Some(tool), meta, ws, cx)
 }
 
 #[derive(Clone, Debug)]

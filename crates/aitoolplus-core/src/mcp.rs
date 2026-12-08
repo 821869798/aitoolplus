@@ -527,8 +527,6 @@ pub enum McpFormat {
     JsonStandard { field: &'static str },
     /// OpenCode: JSON `mcp` with local/remote types and command arrays.
     OpenCode,
-    /// Gemini CLI: JSON `mcpServers` with httpUrl/url split.
-    GeminiLike,
     /// Codex: TOML `[mcp_servers.<name>]` with type/command/http_headers.
     Toml { field: &'static str },
     /// Grok: TOML with its own schema (no type field, `enabled` flag).
@@ -545,7 +543,6 @@ pub fn mcp_format(tool: ToolId) -> Option<McpFormat> {
         ToolId::Codex => McpFormat::Toml {
             field: "mcp_servers",
         },
-        ToolId::GeminiCli => McpFormat::GeminiLike,
         ToolId::OpenCode => McpFormat::OpenCode,
         ToolId::Grok => McpFormat::GrokToml,
         ToolId::Kimi => McpFormat::KimiToml,
@@ -568,7 +565,6 @@ pub fn mcp_config_path(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
         // Claude Code: default root keeps mcpServers in ~/.claude.json
         ToolId::ClaudeCode => paths.home.join(".claude.json"),
         ToolId::Codex => paths.tool_root(tool).join("config.toml"),
-        ToolId::GeminiCli => paths.tool_root(tool).join("settings.json"),
         ToolId::OpenCode => {
             // .jsonc takes precedence when present (upstream opencode_path)
             let dir = paths.tool_root(tool);
@@ -609,10 +605,6 @@ pub fn sync_server_to_tool(paths: &Paths, server: &McpServer, tool: ToolId) -> R
             let entry = opencode_entry(server, should_wrap)?;
             upsert_json_server(&path, "mcp", &server.name, &entry)
         }
-        McpFormat::GeminiLike => {
-            let entry = gemini_entry(server)?;
-            upsert_json_server(&path, "mcpServers", &server.name, &entry)
-        }
         McpFormat::Toml { field } => {
             let table = codex_toml_table(server, should_wrap)?;
             upsert_toml_server(&path, field, &server.name, table)
@@ -641,11 +633,10 @@ pub fn remove_server_from_tool(
     let field = match format {
         McpFormat::JsonStandard { field } => field,
         McpFormat::OpenCode => "mcp",
-        McpFormat::GeminiLike => "mcpServers",
         McpFormat::Toml { .. } | McpFormat::KimiToml | McpFormat::GrokToml => "mcp_servers",
     };
     match format {
-        McpFormat::JsonStandard { .. } | McpFormat::OpenCode | McpFormat::GeminiLike => {
+        McpFormat::JsonStandard { .. } | McpFormat::OpenCode => {
             remove_json_server(&path, field, server_name)
         }
         McpFormat::Toml { .. } | McpFormat::KimiToml | McpFormat::GrokToml => {
@@ -826,38 +817,7 @@ fn opencode_entry(server: &McpServer, should_wrap: bool) -> Result<Value, String
     }
 }
 
-/// Gemini CLI: http -> httpUrl, sse -> url, stdio plain.
-fn gemini_entry(server: &McpServer) -> Result<Value, String> {
-    match server.server_type {
-        McpServerType::Stdio => {
-            let mut config = server.server_config.clone();
-            if let Some(obj) = config.as_object_mut() {
-                obj.remove("type");
-            }
-            Ok(config)
-        }
-        McpServerType::Http => {
-            let url = server
-                .server_config
-                .get("url")
-                .and_then(Value::as_str)
-                .ok_or("http server requires 'url'")?;
-            let mut obj = serde_json::Map::new();
-            obj.insert("httpUrl".into(), Value::String(url.into()));
-            Ok(Value::Object(obj))
-        }
-        McpServerType::Sse => {
-            let url = server
-                .server_config
-                .get("url")
-                .and_then(Value::as_str)
-                .ok_or("sse server requires 'url'")?;
-            let mut obj = serde_json::Map::new();
-            obj.insert("url".into(), Value::String(url.into()));
-            Ok(Value::Object(obj))
-        }
-    }
-}
+/// Codex/Kimi: stdio preserves command/args/env; remote uses `url` + optional bearer_token_env_var.
 
 /// Codex-style TOML table: type/command/args/env or type/url/http_headers.
 fn codex_toml_table(server: &McpServer, should_wrap: bool) -> Result<toml_edit::Table, String> {
@@ -1231,13 +1191,6 @@ pub fn scan_tool_configs(paths: &Paths) -> Vec<(ToolId, String, McpServerType, V
             McpFormat::JsonStandard { field } => {
                 let Ok(v) = parse_jsonc(&raw) else { continue };
                 v.get(field)
-                    .and_then(Value::as_object)
-                    .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                    .unwrap_or_default()
-            }
-            McpFormat::GeminiLike => {
-                let Ok(v) = parse_jsonc(&raw) else { continue };
-                v.get("mcpServers")
                     .and_then(Value::as_object)
                     .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default()
@@ -1659,30 +1612,6 @@ mod tests {
         .unwrap();
         assert_eq!(v["mcp"]["api"]["type"], "remote");
         assert_eq!(v["mcp"]["api"]["url"], "https://mcp.example/fetch");
-    }
-
-    #[test]
-    fn gemini_httpurl_split() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = paths_with(dir.path());
-        let http = McpServer::new(
-            "h",
-            McpServerType::Http,
-            serde_json::json!({"url": "https://x/h"}),
-        );
-        let sse = McpServer::new(
-            "s",
-            McpServerType::Sse,
-            serde_json::json!({"url": "https://x/s"}),
-        );
-        sync_server_to_tool(&paths, &http, ToolId::GeminiCli).unwrap();
-        sync_server_to_tool(&paths, &sse, ToolId::GeminiCli).unwrap();
-        let v: Value = serde_json::from_str(
-            &std::fs::read_to_string(paths.home.join(".gemini").join("settings.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(v["mcpServers"]["h"]["httpUrl"], "https://x/h");
-        assert_eq!(v["mcpServers"]["s"]["url"], "https://x/s");
     }
 
     #[test]

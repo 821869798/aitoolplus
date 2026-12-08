@@ -463,6 +463,320 @@ fn extract_provider_api_key(record_settings: &str, provider_toml: &str) -> Optio
     None
 }
 
+/// Canonical reasoning effort levels Codex CLI understands, with the same
+/// descriptions the official Codex catalog templates use. `none` disables thinking.
+pub const CODEX_REASONING_LEVEL_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("none", "Disable Thinking"),
+    ("minimal", "Minimal reasoning"),
+    ("low", "Fast responses with lighter reasoning"),
+    (
+        "medium",
+        "Balances speed and reasoning depth for everyday tasks",
+    ),
+    ("high", "Greater reasoning depth for complex problems"),
+    ("xhigh", "Extra high reasoning depth for complex problems"),
+    ("max", "Maximum reasoning depth for the hardest problems"),
+    ("ultra", "Ultra reasoning depth"),
+];
+
+pub fn codex_reasoning_level_description(effort: &str) -> Option<&'static str> {
+    CODEX_REASONING_LEVEL_DESCRIPTIONS
+        .iter()
+        .find(|(candidate, _)| *candidate == effort)
+        .map(|(_, description)| *description)
+}
+
+/// User-declared levels normalized to the canonical efforts Codex understands,
+/// in canonical (lowest -> highest) order regardless of declaration order.
+pub fn codex_canonical_efforts(levels: &[String]) -> Vec<&'static str> {
+    let normalized: Vec<String> = levels
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    CODEX_REASONING_LEVEL_DESCRIPTIONS
+        .iter()
+        .filter(|(effort, _)| normalized.iter().any(|candidate| candidate == effort))
+        .map(|(effort, _)| *effort)
+        .collect()
+}
+
+fn codex_supported_reasoning_levels(efforts: &[&str]) -> Value {
+    let entries: Vec<Value> = efforts
+        .iter()
+        .map(|effort| {
+            let description = codex_reasoning_level_description(effort)
+                .expect("canonical effort always has a description");
+            serde_json::json!({ "effort": effort, "description": description })
+        })
+        .collect();
+    Value::Array(entries)
+}
+
+fn default_codex_efforts_for_model(slug: &str) -> Vec<&'static str> {
+    let id = slug.trim().to_ascii_lowercase();
+    if id.contains("gpt-5.6")
+        || id.contains("gpt-5-6")
+        || id.contains("gpt-6")
+    {
+        vec!["low", "medium", "high", "xhigh", "max"]
+    } else if id.contains("gpt-5.2")
+        || id.contains("gpt-5-2")
+        || id.contains("gpt-5.3")
+        || id.contains("gpt-5-3")
+        || id.contains("gpt-5.4")
+        || id.contains("gpt-5-4")
+        || id.contains("gpt-5.5")
+        || id.contains("gpt-5-5")
+        || id == "o3"
+        || id.starts_with("o3-")
+        || id == "o4-mini"
+        || id.starts_with("o4-mini-")
+    {
+        vec!["none", "low", "medium", "high", "xhigh"]
+    } else {
+        vec!["low", "medium", "high"]
+    }
+}
+
+fn extract_raw_reasoning_levels(entry: &Value) -> Vec<String> {
+    let raw = entry
+        .get("reasoningLevels")
+        .or_else(|| entry.get("reasoning_levels"));
+    match raw {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Build a Codex-CLI-compatible `model_catalog.json` document from UI `modelCatalog.models`
+/// entries, matching `cc-switch`'s `codex_catalog_model_entry` + DeepSeek catalog template.
+pub fn build_codex_catalog_json(ui_models: &[Value]) -> Option<Value> {
+    let mut entries = Vec::new();
+    for (idx, m) in ui_models.iter().enumerate() {
+        let Some(obj) = m.as_object() else {
+            continue;
+        };
+        let has_full_cli_entry = obj
+            .get("slug")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            && obj
+                .get("base_instructions")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            && obj
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+
+        if has_full_cli_entry {
+            let mut full = obj.clone();
+            let raw_levels = extract_raw_reasoning_levels(m);
+            let canonical = codex_canonical_efforts(&raw_levels);
+            if !canonical.is_empty() {
+                full.insert(
+                    "supported_reasoning_levels".into(),
+                    codex_supported_reasoning_levels(&canonical),
+                );
+                let explicit_default = obj
+                    .get("defaultReasoningLevel")
+                    .or_else(|| obj.get("default_reasoning_level"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase);
+                let resolved_default = explicit_default
+                    .as_deref()
+                    .filter(|d| canonical.contains(d))
+                    .or_else(|| canonical.iter().copied().find(|&e| e == "high"))
+                    .or_else(|| canonical.iter().copied().find(|&e| e == "medium"))
+                    .or_else(|| canonical.last().copied());
+                if let Some(def) = resolved_default {
+                    full.insert("default_reasoning_level".into(), Value::String(def.into()));
+                }
+            }
+            entries.push(Value::Object(full));
+            continue;
+        }
+
+        let slug = obj
+            .get("model")
+            .or_else(|| obj.get("slug"))
+            .or_else(|| obj.get("id"))
+            .or_else(|| obj.get("displayName"))
+            .or_else(|| obj.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(slug) = slug else {
+            continue;
+        };
+
+        let display_name = obj
+            .get("displayName")
+            .or_else(|| obj.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(slug);
+
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("Custom model {display_name}"));
+
+        let parsed_cw = obj
+            .get("contextWindow")
+            .or_else(|| obj.get("context_window"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .filter(|&n| n > 0);
+        let context_window = parsed_cw.unwrap_or_else(|| {
+            let low = slug.to_ascii_lowercase();
+            if low.contains("gpt-5") || low.contains("gpt-6") {
+                272_000
+            } else {
+                128_000
+            }
+        });
+
+        let raw_levels = extract_raw_reasoning_levels(m);
+        let canonical = codex_canonical_efforts(&raw_levels);
+        let efforts = if canonical.is_empty() {
+            default_codex_efforts_for_model(slug)
+        } else {
+            canonical
+        };
+
+        let explicit_default = obj
+            .get("defaultReasoningLevel")
+            .or_else(|| obj.get("default_reasoning_level"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_ascii_lowercase);
+        let default_level = explicit_default
+            .as_deref()
+            .filter(|d| efforts.contains(d))
+            .or_else(|| efforts.iter().copied().find(|&e| e == "high"))
+            .or_else(|| efforts.iter().copied().find(|&e| e == "medium"))
+            .or_else(|| efforts.last().copied())
+            .unwrap_or("high");
+
+        let base_instructions = obj
+            .get("base_instructions")
+            .or_else(|| obj.get("baseInstructions"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("You are Codex, an agentic coding assistant.");
+
+        entries.push(serde_json::json!({
+            "slug": slug,
+            "display_name": display_name,
+            "description": description,
+            "default_reasoning_level": default_level,
+            "supported_reasoning_levels": codex_supported_reasoning_levels(&efforts),
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.144.0",
+            "supported_in_api": true,
+            "availability_nux": Value::Null,
+            "upgrade": Value::Null,
+            "priority": 1000 + idx as i64,
+            "base_instructions": base_instructions,
+            "model_messages": {
+                "instructions_template": base_instructions,
+                "instructions_variables": {
+                    "personality_default": "",
+                    "personality_friendly": "",
+                    "personality_pragmatic": ""
+                },
+                "approvals": Value::Null
+            },
+            "experimental_supported_tools": [],
+            "supports_search_tool": false,
+            "default_service_tier": Value::Null,
+            "supports_reasoning_summaries": true,
+            "reasoning_summary_format": "experimental",
+            "default_reasoning_summary": "none",
+            "support_verbosity": false,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text",
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+                "mode": "tokens",
+                "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": Value::Null,
+            "multi_agent_version": "v2",
+            "use_responses_lite": false,
+            "include_skills_usage_instructions": false,
+            "auto_review_model_override": Value::Null,
+            "context_window": context_window,
+            "max_context_window": context_window,
+            "effective_context_window_percent": 95,
+            "auto_compact_token_limit": Value::Null,
+            "input_modalities": ["text", "image"],
+            "prefer_websockets": false
+        }));
+    }
+
+    if entries.is_empty() {
+        None
+    } else {
+        Some(serde_json::json!({ "models": entries }))
+    }
+}
+
+/// Set or clear top-level `model_catalog_json` on Codex `config.toml` without
+/// corrupting `[table]` sections or clobbering a user's non-managed catalog path.
+fn set_or_clear_root_model_catalog_json(toml_text: &str, catalog_path: Option<&str>) -> String {
+    let has_schema_prefix = toml_text.trim_start().starts_with("#:schema");
+    let Ok(mut doc) = parse_toml_document(toml_text, "config.toml") else {
+        return toml_text.to_string();
+    };
+    match catalog_path {
+        Some(path_str) => {
+            doc.as_table_mut()
+                .insert("model_catalog_json", toml_edit::value(path_str));
+        }
+        None => {
+            let is_managed = doc
+                .get("model_catalog_json")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("cc-switch-model-catalog.json"));
+            if is_managed {
+                doc.as_table_mut().remove("model_catalog_json");
+            }
+        }
+    }
+    let content = doc.to_string();
+    if has_schema_prefix && !content.trim_start().starts_with("#:schema") {
+        format!("#:schema none\n{content}")
+    } else {
+        content
+    }
+}
+
 impl ToolAdapter for CodexAdapter {
     fn tool(&self) -> ToolId {
         ToolId::Codex
@@ -519,9 +833,8 @@ impl ToolAdapter for CodexAdapter {
                 .and_then(|mc| mc.get("models"))
                 .and_then(Value::as_array)
             {
-                if !models.is_empty() {
+                if let Some(cat_val) = build_codex_catalog_json(models) {
                     let cat_path = root.join("cc-switch-model-catalog.json");
-                    let cat_val = serde_json::json!({ "models": models });
                     let cat_text = serde_json::to_string_pretty(&cat_val).unwrap_or_default();
                     write_atomic(&cat_path, &cat_text)?;
                     files.push(cat_path.clone());
@@ -547,12 +860,8 @@ impl ToolAdapter for CodexAdapter {
             final_toml = ensure_custom_provider_bearer_token(&final_toml, api_key);
         }
 
-        if let Some(cat_path) = catalog_file_opt {
-            let cat_str = cat_path.to_string_lossy().replace('\\', "/");
-            if !final_toml.contains("model_catalog_json") {
-                final_toml = format!("{final_toml}\nmodel_catalog_json = \"{cat_str}\"\n");
-            }
-        }
+        let cat_str_opt = catalog_file_opt.map(|p| p.to_string_lossy().replace('\\', "/"));
+        final_toml = set_or_clear_root_model_catalog_json(&final_toml, cat_str_opt.as_deref());
 
         write_atomic(&cfg, &final_toml)?;
         files.push(cfg);
@@ -794,6 +1103,181 @@ mod tests {
         assert!(
             doc["model_providers"]["custom"].get("api_key").is_none(),
             "non-standard api_key should migrate to experimental_bearer_token: {written}"
+        );
+    }
+
+    #[test]
+    fn codex_model_catalog_writes_valid_cli_schema_and_root_toml_key() {
+        let (_dir, paths) = setup();
+        let cfg = paths.home.join(".codex").join("config.toml");
+        let cat_path = paths.home.join(".codex").join("cc-switch-model-catalog.json");
+
+        let mut p = ProviderRecord::new("GPT-6 Provider", "custom");
+        p.settings_config = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-test" },
+            "config": "model = \"gpt-6.2-astra\"\nmodel_reasoning_effort = \"max\"\nmodel_provider = \"custom\"\n\n[model_providers.custom]\nname = \"GPT-6 Provider\"\nbase_url = \"https://api.example.com/v1\"\nwire_api = \"responses\"\n",
+            "modelCatalog": {
+                "models": [
+                    {
+                        "displayName": "GPT-6.2 Astra",
+                        "model": "gpt-6.2-astra",
+                        "contextWindow": "272000",
+                        "reasoningLevels": ["max", "low", "bogus", "xhigh", "medium", "high"]
+                    },
+                    {
+                        "displayName": "Minimal Only",
+                        "model": "no-think-model",
+                        "contextWindow": 64000,
+                        "reasoningLevels": ["none"]
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        CodexAdapter.apply(&ctx(&paths, &p)).unwrap();
+
+        let written_toml = std::fs::read_to_string(&cfg).unwrap();
+        let doc = parse_toml_document(&written_toml, "written").unwrap();
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("max"));
+        // Root `model_catalog_json` must live at TOML root, NOT nested under [model_providers.custom].
+        let root_cat = doc
+            .get("model_catalog_json")
+            .and_then(|v| v.as_str())
+            .expect("model_catalog_json must be a top-level string key");
+        assert!(root_cat.ends_with("cc-switch-model-catalog.json"));
+        assert!(
+            doc["model_providers"]["custom"].get("model_catalog_json").is_none(),
+            "model_catalog_json leaked into [model_providers.custom]: {written_toml}"
+        );
+
+        let catalog_v: Value = serde_json::from_str(&std::fs::read_to_string(&cat_path).unwrap()).unwrap();
+        let models = catalog_v["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+
+        let m0 = &models[0];
+        assert_eq!(m0["slug"], "gpt-6.2-astra");
+        assert_eq!(m0["display_name"], "GPT-6.2 Astra");
+        assert_eq!(m0["context_window"], 272_000);
+        assert_eq!(m0["max_context_window"], 272_000);
+        assert!(m0["base_instructions"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(m0["experimental_supported_tools"], serde_json::json!([]));
+        assert_eq!(m0["minimal_client_version"], "0.144.0");
+        assert_eq!(
+            m0["model_messages"]["instructions_template"],
+            m0["base_instructions"]
+        );
+        assert_eq!(m0["shell_type"], "shell_command");
+        assert_eq!(m0["visibility"], "list");
+        assert_eq!(m0["default_reasoning_level"], "high");
+        let efforts: Vec<&str> = m0["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["effort"].as_str().unwrap())
+            .collect();
+        // Canonical order preserved & unknown efforts dropped.
+        assert_eq!(efforts, vec!["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(
+            m0["supported_reasoning_levels"][4]["description"],
+            "Maximum reasoning depth for the hardest problems"
+        );
+
+        let m1 = &models[1];
+        assert_eq!(m1["slug"], "no-think-model");
+        assert_eq!(m1["context_window"], 64_000);
+        assert_eq!(m1["default_reasoning_level"], "none");
+        assert_eq!(m1["supported_reasoning_levels"][0]["effort"], "none");
+        assert_eq!(m1["supported_reasoning_levels"][0]["description"], "Disable Thinking");
+    }
+
+    #[test]
+    fn codex_switching_away_clears_managed_catalog_and_preserves_custom_catalog() {
+        let (_dir, paths) = setup();
+        let cfg = paths.home.join(".codex").join("config.toml");
+
+        let mut p_cat = ProviderRecord::new("With Catalog", "custom");
+        p_cat.settings_config = serde_json::json!({
+            "config": "model = \"gpt-6.2-astra\"\nmodel_provider = \"custom\"\n\n[model_providers.custom]\nname = \"With Catalog\"\nbase_url = \"https://api.example.com/v1\"\nwire_api = \"responses\"\n",
+            "modelCatalog": {
+                "models": [{ "displayName": "GPT-6.2", "model": "gpt-6.2-astra" }]
+            }
+        })
+        .to_string();
+        CodexAdapter.apply(&ctx(&paths, &p_cat)).unwrap();
+        let toml_1 = std::fs::read_to_string(&cfg).unwrap();
+        assert!(
+            parse_toml_document(&toml_1, "toml_1")
+                .unwrap()
+                .get("model_catalog_json")
+                .is_some()
+        );
+
+        // Switching to a provider without modelCatalog clears managed model_catalog_json.
+        let mut p_plain = ProviderRecord::new("OpenAI Official", "official");
+        p_plain.id = "codex-official".into();
+        p_plain.settings_config = "model_provider = \"openai\"\n\n[model_providers.openai]\nname = \"OpenAI\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n".into();
+        CodexAdapter.apply(&ctx(&paths, &p_plain)).unwrap();
+        let toml_2 = std::fs::read_to_string(&cfg).unwrap();
+        assert!(
+            parse_toml_document(&toml_2, "toml_2")
+                .unwrap()
+                .get("model_catalog_json")
+                .is_none(),
+            "managed model_catalog_json should be removed when switching to provider without catalog: {toml_2}"
+        );
+
+        // User's own external model_catalog_json path is preserved.
+        let existing_custom = "#:schema none\nmodel_catalog_json = \"C:/custom/my-catalog.json\"\n";
+        std::fs::write(&cfg, existing_custom).unwrap();
+        CodexAdapter.apply(&ctx(&paths, &p_plain)).unwrap();
+        let toml_3 = std::fs::read_to_string(&cfg).unwrap();
+        assert_eq!(
+            parse_toml_document(&toml_3, "toml_3")
+                .unwrap()
+                .get("model_catalog_json")
+                .and_then(|v| v.as_str()),
+            Some("C:/custom/my-catalog.json")
+        );
+    }
+
+    #[test]
+    fn codex_adapter_output_loads_cleanly_in_installed_codex_cli() {
+        let (_dir, paths) = setup();
+        let codex_home = paths.tool_root(ToolId::Codex);
+        let mut p = ProviderRecord::new("GPT-6 Live Check", "custom");
+        p.settings_config = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-test-cli" },
+            "config": "model = \"gpt-6.2-astra\"\nmodel_reasoning_effort = \"max\"\nmodel_provider = \"custom\"\n\n[model_providers.custom]\nname = \"GPT-6 Live Check\"\nbase_url = \"https://example.invalid/v1\"\nwire_api = \"responses\"\n",
+            "modelCatalog": {
+                "models": [
+                    {
+                        "displayName": "GPT-6.2 Astra",
+                        "model": "gpt-6.2-astra",
+                        "contextWindow": "272000",
+                        "reasoningLevels": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        CodexAdapter.apply(&ctx(&paths, &p)).unwrap();
+
+        let probe = std::process::Command::new("codex")
+            .args(["features", "list"])
+            .env("CODEX_HOME", &codex_home)
+            .output();
+
+        let Ok(out) = probe else {
+            // Gracefully skip if codex CLI binary is not installed in the test environment.
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "installed codex CLI rejected generated config.toml / cc-switch-model-catalog.json:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

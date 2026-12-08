@@ -255,45 +255,6 @@ pub fn import_codex_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) 
     )
 }
 
-/// Gemini CLI: `.env` managed keys.
-pub fn import_gemini_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> bool {
-    let root = paths.tool_root(ToolId::GeminiCli);
-    let env_path = root.join(".env");
-    if !env_path.exists() {
-        return false;
-    }
-    let env = crate::adapters::gemini_cli::parse_env_content(
-        &std::fs::read_to_string(&env_path).unwrap_or_default(),
-    );
-
-    let has_key = env.contains_key("GEMINI_API_KEY") || env.contains_key("GOOGLE_API_KEY");
-    if !has_key {
-        return false;
-    }
-    let mut settings_env = Map::new();
-    for (k, v) in &env {
-        if crate::adapters::gemini_cli::MANAGED_ENV_KEYS.contains(&k.as_str()) {
-            settings_env.insert(k.clone(), Value::String(v.clone()));
-        }
-    }
-    let base_url = settings_env
-        .get("GOOGLE_GEMINI_BASE_URL")
-        .and_then(Value::as_str)
-        .map(String::from);
-    let name = base_url
-        .as_deref()
-        .and_then(host_of)
-        .unwrap_or_else(|| "Gemini API Key".into());
-    let mut settings = serde_json::json!({
-        "env": Value::Object(settings_env),
-        "security": {"auth": {"selectedType": "gemini-api-key"}},
-    });
-    if let Some(url) = base_url {
-        settings["env"]["GOOGLE_GEMINI_BASE_URL"] = Value::String(url);
-    }
-    upsert_live(providers, ToolId::GeminiCli, name, "custom", settings)
-}
-
 /// OpenCode: `opencode.json(c)` top-level provider block.
 pub fn import_opencode_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> bool {
     let cfg = match crate::adapters::opencode::OpenCodeAdapter.read_current(paths) {
@@ -507,28 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn gemini_live_import() {
-        let (_dir, paths) = setup();
-        let root = paths.tool_root(ToolId::GeminiCli);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join(".env"),
-            "# keep\nGEMINI_API_KEY=k-1\nGOOGLE_GEMINI_BASE_URL=https://relay.example.com\nOTHER=1\n",
-        )
-        .unwrap();
-        let mut providers = vec![];
-        assert!(import_gemini_current(&paths, &mut providers));
-        let p = &providers[0];
-        assert_eq!(p.name, "relay.example.com");
-        assert_eq!(p.settings()["env"]["GEMINI_API_KEY"], "k-1");
-        assert_eq!(
-            p.settings()["security"]["auth"]["selectedType"],
-            "gemini-api-key"
-        );
-        assert!(p.settings()["env"].get("OTHER").is_none());
-    }
-
-    #[test]
     fn opencode_live_import_jsonc() {
         let (_dir, paths) = setup();
         let root = paths.tool_root(ToolId::OpenCode);
@@ -639,7 +578,6 @@ mod tests {
         let mut providers = vec![];
         assert!(!import_claude_current(&paths, &mut providers));
         assert!(!import_codex_current(&paths, &mut providers));
-        assert!(!import_gemini_current(&paths, &mut providers));
         assert!(!import_opencode_current(&paths, &mut providers));
         assert!(!import_grok_current(&paths, &mut providers));
         assert!(providers.is_empty());

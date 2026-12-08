@@ -84,12 +84,18 @@ pub fn infer_pi_thinking_profile(
     let is_anthropic = api_format.is_empty()
         || api_format == "anthropic-messages"
         || api_format == "anyrouter-claude"
-        || api_format == "bedrock-converse-stream";
+        || api_format == "bedrock-converse-stream"
+        || api_format == "@ai-sdk/anthropic"
+        || api_format == "@ai-sdk/amazon-bedrock";
     let is_openai = api_format.is_empty()
         || api_format == "openai-completions"
         || api_format == "openai-responses"
-        || api_format == "anyrouter-codex";
-    let is_gemini = api_format.is_empty() || api_format == "google-generative-ai";
+        || api_format == "anyrouter-codex"
+        || api_format == "@ai-sdk/openai-compatible"
+        || api_format == "@ai-sdk/openai";
+    let is_gemini = api_format.is_empty()
+        || api_format == "google-generative-ai"
+        || api_format == "@ai-sdk/google";
 
     let mut map = serde_json::Map::new();
     if is_anthropic {
@@ -162,7 +168,7 @@ pub fn infer_pi_thinking_profile(
             map.insert("max".into(), Value::String("max".into()));
             return Some((map, false));
         }
-        if id.contains("gpt-6-astra") {
+        if id.contains("gpt-6-astra") || id.contains("gpt-6.") || id.contains("gpt-6-") {
             map.insert("off".into(), Value::Null);
             map.insert("minimal".into(), Value::Null);
             map.insert("low".into(), Value::String("low".into()));
@@ -240,6 +246,74 @@ pub fn infer_pi_thinking_profile(
     None
 }
 
+pub const CODEX_CATALOG_EFFORTS: &[&str] =
+    &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+pub fn parse_codex_reasoning_levels(raw: &str) -> Vec<String> {
+    let selected: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    CODEX_CATALOG_EFFORTS
+        .iter()
+        .filter(|&&eff| selected.iter().any(|s| s == eff))
+        .map(|&eff| eff.to_string())
+        .collect()
+}
+
+pub fn toggle_codex_reasoning_level(raw: &str, level: &str) -> String {
+    let target = level.trim().to_ascii_lowercase();
+    let mut selected = parse_codex_reasoning_levels(raw);
+    if let Some(pos) = selected.iter().position(|s| s == &target) {
+        selected.remove(pos);
+    } else if CODEX_CATALOG_EFFORTS.contains(&target.as_str()) {
+        selected.push(target);
+    }
+    CODEX_CATALOG_EFFORTS
+        .iter()
+        .filter(|&&eff| selected.iter().any(|s| s == eff))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn merge_codex_reasoning_levels(raw: &str, add_levels: &[&str]) -> String {
+    let mut selected = parse_codex_reasoning_levels(raw);
+    for &lvl in add_levels {
+        if CODEX_CATALOG_EFFORTS.contains(&lvl) && !selected.iter().any(|s| s == lvl) {
+            selected.push(lvl.to_string());
+        }
+    }
+    CODEX_CATALOG_EFFORTS
+        .iter()
+        .filter(|&&eff| selected.iter().any(|s| s == eff))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn infer_codex_reasoning_levels(model_id: &str) -> String {
+    let Some((map, _)) = infer_pi_thinking_profile(model_id, "openai-responses") else {
+        return String::new();
+    };
+    let mut levels = Vec::new();
+    for (k, v) in map {
+        let Some(val_str) = v.as_str() else {
+            continue;
+        };
+        let norm = match k.as_str() {
+            "off" => "none",
+            _ => val_str,
+        };
+        let lower = norm.trim().to_ascii_lowercase();
+        if CODEX_CATALOG_EFFORTS.contains(&lower.as_str()) && !levels.contains(&lower) {
+            levels.push(lower);
+        }
+    }
+    parse_codex_reasoning_levels(&levels.join(",")).join(",")
+}
+
 pub(super) struct ExtractedProviderConfig {
     base_url: String,
     api_key: String,
@@ -269,8 +343,7 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
     let default_api_format = match tool {
         ToolId::ClaudeCode | ToolId::ClaudeDesktop => "anthropic",
         ToolId::Codex => "openai_responses",
-        ToolId::OpenCode => "openai",
-        ToolId::GeminiCli => "gemini",
+        ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh => "openai",
         ToolId::Pi | ToolId::OhMyPi => "openai-completions",
         _ => "openai",
     };
@@ -300,16 +373,41 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
 
     match tool {
         ToolId::ClaudeCode | ToolId::ClaudeDesktop => {
-            if let Some(env) = val.get("env").and_then(Value::as_object) {
-                if let Some(v) = env.get("ANTHROPIC_BASE_URL").and_then(Value::as_str) {
+            if tool == ToolId::ClaudeDesktop {
+                if let Some(v) = val.get("inferenceGatewayBaseUrl").and_then(Value::as_str) {
                     cfg.base_url = v.to_string();
                 }
-                if let Some(v) = env.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str) {
-                    cfg.api_key = v.to_string();
-                } else if let Some(v) = env.get("ANTHROPIC_API_KEY").and_then(Value::as_str) {
+                if let Some(v) = val.get("inferenceGatewayApiKey").and_then(Value::as_str) {
                     cfg.api_key = v.to_string();
                 }
-                if let Some(v) = env.get("ANTHROPIC_MODEL").and_then(Value::as_str) {
+                if let Some(first) = val
+                    .get("inferenceModels")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                {
+                    if let Some(s) = first.as_str() {
+                        cfg.model = s.to_string();
+                    } else if let Some(name) = first.get("name").and_then(Value::as_str) {
+                        cfg.model = name.to_string();
+                    }
+                }
+            }
+            if let Some(env) = val.get("env").and_then(Value::as_object) {
+                if cfg.base_url.is_empty()
+                    && let Some(v) = env.get("ANTHROPIC_BASE_URL").and_then(Value::as_str)
+                {
+                    cfg.base_url = v.to_string();
+                }
+                if cfg.api_key.is_empty() {
+                    if let Some(v) = env.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str) {
+                        cfg.api_key = v.to_string();
+                    } else if let Some(v) = env.get("ANTHROPIC_API_KEY").and_then(Value::as_str) {
+                        cfg.api_key = v.to_string();
+                    }
+                }
+                if cfg.model.is_empty()
+                    && let Some(v) = env.get("ANTHROPIC_MODEL").and_then(Value::as_str)
+                {
                     cfg.model = v.to_string();
                 }
                 if let Some(v) = env.get("ANTHROPIC_DEFAULT_SONNET_MODEL").and_then(Value::as_str) {
@@ -428,37 +526,6 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
                 }
             }
         }
-        ToolId::GeminiCli => {
-            if let Some(env) = val.get("env").and_then(Value::as_object) {
-                if let Some(v) = env
-                    .get("GEMINI_API_KEY")
-                    .or_else(|| env.get("GOOGLE_API_KEY"))
-                    .and_then(Value::as_str)
-                {
-                    cfg.api_key = v.to_string();
-                }
-                if let Some(v) = env
-                    .get("GOOGLE_GEMINI_BASE_URL")
-                    .or_else(|| env.get("GEMINI_BASE_URL"))
-                    .and_then(Value::as_str)
-                {
-                    cfg.base_url = v.to_string();
-                }
-                if let Some(v) = env.get("GEMINI_MODEL").and_then(Value::as_str) {
-                    cfg.model = v.to_string();
-                }
-            }
-            if cfg.api_key.is_empty() {
-                if let Some(v) = val.get("apiKey").or_else(|| val.get("api_key")).and_then(Value::as_str) {
-                    cfg.api_key = v.to_string();
-                }
-            }
-            if cfg.base_url.is_empty() {
-                if let Some(v) = val.get("baseUrl").or_else(|| val.get("base_url")).and_then(Value::as_str) {
-                    cfg.base_url = v.to_string();
-                }
-            }
-        }
         ToolId::Grok => {
             if let Some(toml_str) = val
                 .get("config")
@@ -514,6 +581,106 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
                 {
                     cfg.model = first_m.to_string();
                 }
+            }
+        }
+        ToolId::OpenCode => {
+            if let Some(opt) = val.get("options") {
+                if let Some(u) = opt.get("baseURL").or_else(|| opt.get("baseUrl")).and_then(Value::as_str) {
+                    cfg.base_url = u.to_string();
+                }
+                if let Some(k) = opt.get("apiKey").or_else(|| opt.get("api_key")).and_then(Value::as_str) {
+                    cfg.api_key = k.to_string();
+                }
+            }
+            if cfg.base_url.is_empty() {
+                if let Some(v) = val.get("baseUrl").or_else(|| val.get("base_url")).and_then(Value::as_str) {
+                    cfg.base_url = v.to_string();
+                }
+            }
+            if cfg.api_key.is_empty() {
+                if let Some(v) = val.get("apiKey").or_else(|| val.get("api_key")).and_then(Value::as_str) {
+                    cfg.api_key = v.to_string();
+                }
+            }
+            if let Some(npm) = val.get("npm").and_then(Value::as_str) {
+                cfg.api_format = match npm {
+                    "@ai-sdk/anthropic" => "anthropic".to_string(),
+                    "@ai-sdk/google" => "gemini".to_string(),
+                    "@ai-sdk/openai" => "openai_responses".to_string(),
+                    _ => "openai".to_string(),
+                };
+            }
+            if let Some(first_m) = val
+                .get("models")
+                .and_then(Value::as_object)
+                .and_then(|ms| ms.keys().next())
+            {
+                cfg.model = first_m.clone();
+            } else if let Some(v) = val.get("model").and_then(Value::as_str) {
+                cfg.model = v.to_string();
+            }
+        }
+        ToolId::Hermes => {
+            if let Some(v) = val.get("base_url").or_else(|| val.get("baseUrl")).and_then(Value::as_str) {
+                cfg.base_url = v.to_string();
+            }
+            if let Some(v) = val.get("api_key").or_else(|| val.get("apiKey")).and_then(Value::as_str) {
+                cfg.api_key = v.to_string();
+            }
+            if let Some(mode) = val.get("api_mode").and_then(Value::as_str) {
+                cfg.api_format = match mode {
+                    "anthropic_messages" => "anthropic".to_string(),
+                    "codex_responses" => "openai_responses".to_string(),
+                    _ => "openai".to_string(),
+                };
+            }
+            if let Some(first_m) = val.get("models").and_then(Value::as_object).and_then(|ms| ms.keys().next()) {
+                cfg.model = first_m.clone();
+            } else if let Some(v) = val.get("model").and_then(Value::as_str) {
+                cfg.model = v.to_string();
+            }
+        }
+        ToolId::Dsh => {
+            if let Some(opt) = val.get("options") {
+                if let Some(u) = opt.get("baseURL").or_else(|| opt.get("base_url")).and_then(Value::as_str) {
+                    cfg.base_url = u.to_string();
+                }
+                if let Some(k) = opt.get("apiKey").or_else(|| opt.get("api_key")).and_then(Value::as_str) {
+                    cfg.api_key = k.to_string();
+                }
+            }
+            if cfg.base_url.is_empty()
+                && let Some(v) = val.get("baseUrl").or_else(|| val.get("base_url")).and_then(Value::as_str)
+            {
+                cfg.base_url = v.to_string();
+            }
+            if cfg.api_key.is_empty()
+                && let Some(v) = val.get("apiKey").or_else(|| val.get("api_key")).and_then(Value::as_str)
+            {
+                cfg.api_key = v.to_string();
+            }
+            if let Some(api) = val.get("api").and_then(Value::as_str) {
+                cfg.api_format = match api {
+                    "anthropic-messages" => "anthropic".to_string(),
+                    "openai-responses" => "openai_responses".to_string(),
+                    "google-generative-ai" => "gemini".to_string(),
+                    _ => "openai".to_string(),
+                };
+            }
+            if let Some(v) = val.get("defaultModel").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                cfg.model = v.to_string();
+            } else if let Some(first_m) = val.get("models").and_then(Value::as_object).and_then(|ms| ms.keys().next()) {
+                cfg.model = first_m.clone();
+            } else if let Some(v) = val.get("model").and_then(Value::as_str) {
+                cfg.model = v.to_string();
+            }
+            if let Some(v) = val
+                .get("reasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                cfg.codex_reasoning_effort = v.to_string();
             }
         }
         _ => {
@@ -588,6 +755,214 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
         cfg.model = dummy.resolve_model(tool);
     }
     cfg
+}
+
+fn parse_opencode_variant_entry(raw_k: &str, v: &Value) -> (String, Value) {
+    let lvl = if raw_k == "none" {
+        "off".to_string()
+    } else {
+        raw_k.to_string()
+    };
+    let mapped = v
+        .get("reasoningEffort")
+        .or_else(|| v.get("effort"))
+        .or_else(|| v.pointer("/thinkingConfig/thinkingLevel"))
+        .or_else(|| v.pointer("/settings/reasoningEffort"))
+        .or_else(|| v.pointer("/settings/effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if v.pointer("/thinkingConfig/thinkingBudget")
+                .and_then(Value::as_i64)
+                == Some(0)
+                || raw_k == "none"
+            {
+                "none".to_string()
+            } else {
+                raw_k.to_string()
+            }
+        });
+    (lvl, Value::String(mapped))
+}
+
+fn parse_opencode_variants_to_thinking_map(
+    item: &Value,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut map = serde_json::Map::new();
+    if let Some(obj) = item.get("variants").and_then(Value::as_object) {
+        for (raw_k, v) in obj {
+            let (lvl, val) = parse_opencode_variant_entry(raw_k, v);
+            map.insert(lvl, val);
+        }
+    } else if let Some(arr) = item.get("variants").and_then(Value::as_array) {
+        for v in arr {
+            if let Some(raw_k) = v
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (lvl, val) = parse_opencode_variant_entry(raw_k, v);
+                map.insert(lvl, val);
+            }
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+fn opencode_variant_entry(
+    npm_pkg: &str,
+    lvl: &str,
+    mapped: &str,
+    prev_entry: Option<&serde_json::Map<String, Value>>,
+) -> (String, Value) {
+    let variant_key = if lvl == "off" && mapped == "none" && !npm_pkg.contains("google") {
+        "none".to_string()
+    } else {
+        lvl.to_string()
+    };
+    let mut entry = prev_entry.cloned().unwrap_or_default();
+    if npm_pkg == "@ai-sdk/google" {
+        if lvl == "off" || mapped == "none" {
+            entry.insert(
+                "thinkingConfig".into(),
+                serde_json::json!({ "thinkingBudget": 0 }),
+            );
+        } else {
+            entry.insert(
+                "thinkingConfig".into(),
+                serde_json::json!({ "includeThoughts": true, "thinkingLevel": mapped }),
+            );
+        }
+    } else if npm_pkg == "@ai-sdk/anthropic" || npm_pkg == "@ai-sdk/amazon-bedrock" {
+        entry.insert("effort".into(), Value::String(mapped.to_string()));
+    } else if npm_pkg == "@ai-sdk/openai" {
+        entry.insert("reasoningEffort".into(), Value::String(mapped.to_string()));
+        entry
+            .entry("reasoningSummary".to_string())
+            .or_insert_with(|| Value::String("auto".into()));
+        entry
+            .entry("textVerbosity".to_string())
+            .or_insert_with(|| Value::String("medium".into()));
+    } else {
+        entry.insert("reasoningEffort".into(), Value::String(mapped.to_string()));
+    }
+    (variant_key, Value::Object(entry))
+}
+
+fn build_opencode_variants(
+    npm_pkg: &str,
+    thinking_map: &serde_json::Map<String, Value>,
+    prev_variants: Option<&serde_json::Map<String, Value>>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for &(lvl, _, _) in PI_THINKING_LEVEL_DEFS {
+        if let Some(Value::String(mapped)) = thinking_map.get(lvl) {
+            let m = mapped.trim();
+            if !m.is_empty() {
+                let prev = prev_variants
+                    .and_then(|pv| pv.get(lvl).or_else(|| (lvl == "off").then(|| pv.get("none")).flatten()))
+                    .and_then(Value::as_object);
+                let (k, v) = opencode_variant_entry(npm_pkg, lvl, m, prev);
+                out.insert(k, v);
+            }
+        }
+    }
+    for (lvl, val) in thinking_map {
+        if PI_THINKING_LEVEL_DEFS.iter().any(|&(k, _, _)| k == lvl) {
+            continue;
+        }
+        if let Value::String(mapped) = val {
+            let m = mapped.trim();
+            if !m.is_empty() {
+                let prev = prev_variants.and_then(|pv| pv.get(lvl)).and_then(Value::as_object);
+                let (k, v) = opencode_variant_entry(npm_pkg, lvl, m, prev);
+                out.insert(k, v);
+            }
+        }
+    }
+    out
+}
+
+fn parse_opencode_models_drafts(
+    raw_val: &Value,
+    model_id_ph: &str,
+    model_name_ph: &str,
+    cw_ph: &str,
+    mt_ph: &str,
+    cx: &mut Context<Workspace>,
+) -> Vec<crate::pages::PiModelDraft> {
+    let mut drafts = Vec::new();
+    let Some(models_obj) = raw_val.get("models").and_then(Value::as_object) else {
+        return drafts;
+    };
+    for (idx, (m_id, item)) in models_obj.iter().enumerate() {
+        let m_name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(m_id)
+            .to_string();
+        let raw_thinking_level_map = parse_opencode_variants_to_thinking_map(item);
+        let reasoning = item.get("reasoning").and_then(Value::as_bool).unwrap_or(false)
+            || raw_thinking_level_map.is_some();
+        let image_input = item
+            .get("modalities")
+            .and_then(|m| m.get("input"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("image")));
+        let cw_str = item
+            .get("limit")
+            .and_then(|l| l.get("context"))
+            .or_else(|| item.get("context_length"))
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let mt_str = item
+            .get("limit")
+            .and_then(|l| l.get("output"))
+            .or_else(|| item.get("max_tokens"))
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+
+        let id_ent = cx.new(|cx| {
+            let mut inp = TextInput::new(model_id_ph.to_string(), cx);
+            inp.set_text_silent(m_id.clone(), cx);
+            inp
+        });
+        let name_ent = cx.new(|cx| {
+            let mut inp = TextInput::new(model_name_ph.to_string(), cx);
+            inp.set_text_silent(m_name, cx);
+            inp
+        });
+        let cw_ent = cx.new(|cx| {
+            let mut inp = TextInput::new(cw_ph.to_string(), cx);
+            inp.set_text_silent(cw_str, cx);
+            inp
+        });
+        let mt_ent = cx.new(|cx| {
+            let mut inp = TextInput::new(mt_ph.to_string(), cx);
+            inp.set_text_silent(mt_str, cx);
+            inp
+        });
+        let thinking_level_inputs = build_pi_thinking_level_inputs(raw_thinking_level_map.as_ref(), cx);
+        drafts.push(crate::pages::PiModelDraft {
+            key: format!("opencode_model_{idx}"),
+            id: id_ent,
+            name: name_ent,
+            reasoning,
+            image_input,
+            force_adaptive_thinking: false,
+            raw_compat: None,
+            raw_thinking_level_map,
+            thinking_level_inputs,
+            is_thinking_map_expanded: false,
+            context_window: cw_ent,
+            max_tokens: mt_ent,
+            is_expanded: false,
+        });
+    }
+    drafts
 }
 
 pub fn open_provider_dialog(
@@ -762,7 +1137,15 @@ pub fn open_provider_dialog(
         let v: Value = serde_json::from_str(&raw_config).unwrap_or(Value::Object(Default::default()));
         if let Some(pk) = v.get("_providerKey").and_then(Value::as_str) {
             pk.to_string()
-        } else if let Some(stripped) = p.id.strip_prefix("pi:").or_else(|| p.id.strip_prefix("omp:")) {
+        } else if let Some(stripped) = p
+            .id
+            .strip_prefix("pi:")
+            .or_else(|| p.id.strip_prefix("omp:"))
+            .or_else(|| p.id.strip_prefix("opencode:"))
+            .or_else(|| p.id.strip_prefix("openclaw:"))
+            .or_else(|| p.id.strip_prefix("hermes:"))
+            .or_else(|| p.id.strip_prefix("dsh:"))
+        {
             stripped.to_string()
         } else {
             p.id.clone()
@@ -781,14 +1164,98 @@ pub fn open_provider_dialog(
     });
 
     let raw_val: Value = serde_json::from_str(&raw_config).unwrap_or(Value::Object(Default::default()));
-    let pi_api_format = raw_val
-        .get("api")
-        .and_then(Value::as_str)
-        .unwrap_or("openai-completions")
-        .to_string();
+    let pi_api_format = if tool == ToolId::OpenCode {
+        raw_val
+            .get("npm")
+            .and_then(Value::as_str)
+            .unwrap_or("@ai-sdk/openai-compatible")
+            .to_string()
+    } else if tool == ToolId::Hermes {
+        raw_val
+            .get("api_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("chat_completions")
+            .to_string()
+    } else {
+        raw_val
+            .get("api")
+            .and_then(Value::as_str)
+            .unwrap_or("openai-completions")
+            .to_string()
+    };
 
     let mut pi_models: Vec<crate::pages::PiModelDraft> = Vec::new();
-    if let Some(models_arr) = raw_val.get("models").and_then(Value::as_array) {
+    if matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh) {
+        let oc_opt_ph = i.raw("可选，留空自动", "Optional (auto)").to_string();
+        pi_models = parse_opencode_models_drafts(
+            &raw_val,
+            &i.t("tool_dialog.model_id_2"),
+            &i.t("tool_dialog.display_name_2"),
+            &oc_opt_ph,
+            &oc_opt_ph,
+            cx,
+        );
+        if pi_models.is_empty() {
+            if let Some(legacy_m) = raw_val
+                .get("defaultModel")
+                .or_else(|| raw_val.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let id_ent = cx.new(|cx| {
+                    let mut inp = TextInput::new(i.t("tool_dialog.model_id_2"), cx);
+                    inp.set_text_silent(legacy_m.to_string(), cx);
+                    inp
+                });
+                let name_ent = cx.new(|cx| {
+                    let mut inp = TextInput::new(i.t("tool_dialog.display_name_2"), cx);
+                    inp.set_text_silent(legacy_m.to_string(), cx);
+                    inp
+                });
+                let cw_ent = cx.new(|cx| TextInput::new(oc_opt_ph.clone(), cx));
+                let mt_ent = cx.new(|cx| TextInput::new(oc_opt_ph.clone(), cx));
+                let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
+                pi_models.push(crate::pages::PiModelDraft {
+                    key: "opencode_model_0".to_string(),
+                    id: id_ent,
+                    name: name_ent,
+                    reasoning: false,
+                    image_input: false,
+                    force_adaptive_thinking: false,
+                    raw_compat: None,
+                    raw_thinking_level_map: None,
+                    thinking_level_inputs,
+                    is_thinking_map_expanded: false,
+                    context_window: cw_ent,
+                    max_tokens: mt_ent,
+                    is_expanded: false,
+                });
+            }
+        }
+        if pi_models.is_empty() {
+            let id_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.model_id_2"), cx));
+            let name_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.display_name_2"), cx));
+            let cw_ent = cx.new(|cx| TextInput::new(oc_opt_ph.clone(), cx));
+            let mt_ent = cx.new(|cx| TextInput::new(oc_opt_ph.clone(), cx));
+            let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
+            pi_models.push(crate::pages::PiModelDraft {
+                key: "opencode_model_0".to_string(),
+                id: id_ent,
+                name: name_ent,
+                reasoning: false,
+                image_input: false,
+                force_adaptive_thinking: false,
+                raw_compat: None,
+                raw_thinking_level_map: None,
+                thinking_level_inputs,
+                is_thinking_map_expanded: false,
+                context_window: cw_ent,
+                max_tokens: mt_ent,
+                is_expanded: false,
+            });
+        }
+    } else if let Some(models_arr) = raw_val.get("models").and_then(Value::as_array) {
         for (idx, item) in models_arr.iter().enumerate() {
             let m_id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let m_name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -846,35 +1313,76 @@ pub fn open_provider_dialog(
             });
         }
     }
-    if pi_models.is_empty() && matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
-        let id_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.model_id_2"), cx));
-        let name_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.display_name_2"), cx));
-        let cw_ent = cx.new(|cx| {
-            let mut inp = TextInput::new(i.t("tool_dialog.context_window_2"), cx);
-            inp.set_text_silent("1000000", cx);
-            inp
-        });
-        let mt_ent = cx.new(|cx| {
-            let mut inp = TextInput::new(i.t("tool_dialog.max_tokens"), cx);
-            inp.set_text_silent("128000", cx);
-            inp
-        });
-        let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
-        pi_models.push(crate::pages::PiModelDraft {
-            key: "pi_model_0".to_string(),
-            id: id_ent,
-            name: name_ent,
-            reasoning: false,
-            image_input: false,
-            force_adaptive_thinking: false,
-            raw_compat: None,
-            raw_thinking_level_map: None,
-            thinking_level_inputs,
-            is_thinking_map_expanded: false,
-            context_window: cw_ent,
-            max_tokens: mt_ent,
-            is_expanded: true,
-        });
+    if pi_models.is_empty() && matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw) {
+        if tool == ToolId::OpenClaw
+            && let Some(legacy_m) = raw_val
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let id_ent = cx.new(|cx| {
+                let mut inp = TextInput::new(i.t("tool_dialog.model_id_2"), cx);
+                inp.set_text_silent(legacy_m.to_string(), cx);
+                inp
+            });
+            let name_ent = cx.new(|cx| {
+                let mut inp = TextInput::new(i.t("tool_dialog.display_name_2"), cx);
+                inp.set_text_silent(legacy_m.to_string(), cx);
+                inp
+            });
+            let cw_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.context_window_2"), cx));
+            let mt_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.max_tokens"), cx));
+            let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
+            pi_models.push(crate::pages::PiModelDraft {
+                key: "pi_model_0".to_string(),
+                id: id_ent,
+                name: name_ent,
+                reasoning: false,
+                image_input: false,
+                force_adaptive_thinking: false,
+                raw_compat: None,
+                raw_thinking_level_map: None,
+                thinking_level_inputs,
+                is_thinking_map_expanded: false,
+                context_window: cw_ent,
+                max_tokens: mt_ent,
+                is_expanded: false,
+            });
+        } else {
+            let id_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.model_id_2"), cx));
+            let name_ent = cx.new(|cx| TextInput::new(i.t("tool_dialog.display_name_2"), cx));
+            let cw_ent = cx.new(|cx| {
+                let mut inp = TextInput::new(i.t("tool_dialog.context_window_2"), cx);
+                if tool != ToolId::OpenClaw {
+                    inp.set_text_silent("1000000", cx);
+                }
+                inp
+            });
+            let mt_ent = cx.new(|cx| {
+                let mut inp = TextInput::new(i.t("tool_dialog.max_tokens"), cx);
+                if tool != ToolId::OpenClaw {
+                    inp.set_text_silent("128000", cx);
+                }
+                inp
+            });
+            let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
+            pi_models.push(crate::pages::PiModelDraft {
+                key: "pi_model_0".to_string(),
+                id: id_ent,
+                name: name_ent,
+                reasoning: false,
+                image_input: false,
+                force_adaptive_thinking: false,
+                raw_compat: None,
+                raw_thinking_level_map: None,
+                thinking_level_inputs,
+                is_thinking_map_expanded: false,
+                context_window: cw_ent,
+                max_tokens: mt_ent,
+                is_expanded: tool != ToolId::OpenClaw,
+            });
+        }
     }
 
     let model_search = cx.new(|cx| {
@@ -917,8 +1425,12 @@ pub fn open_provider_dialog(
     let mut initial_custom_ua = meta.custom_user_agent.clone();
     let mut initial_headers = meta.custom_headers.clone().unwrap_or_default();
 
-    // If meta did not store custom User-Agent or custom headers, inspect raw_val.headers (e.g. from models.json or raw config)
-    if let Some(headers_obj) = raw_val.get("headers").and_then(Value::as_object) {
+    // If meta did not store custom User-Agent or custom headers, inspect raw_val.headers or raw_val.options.headers
+    let raw_headers_obj = raw_val
+        .get("headers")
+        .and_then(Value::as_object)
+        .or_else(|| raw_val.get("options").and_then(|o| o.get("headers")).and_then(Value::as_object));
+    if let Some(headers_obj) = raw_headers_obj {
         if initial_custom_ua.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true) {
             if let Some(ua) = headers_obj.get("User-Agent").or_else(|| headers_obj.get("user-agent")).and_then(Value::as_str) {
                 if !ua.trim().is_empty() {
@@ -1123,7 +1635,7 @@ pub fn fetch_upstream_models_for_dialog(ws: &mut Workspace, cx: &mut Context<Wor
     let base_url = dialog.base_url.read(cx).text().trim().to_string();
     let api_key = dialog.api_key.read(cx).text().trim().to_string();
     let api_format = match dialog.tool {
-        ToolId::Pi | ToolId::OhMyPi => {
+        ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh => {
             match dialog.pi_api_format.as_str() {
                 "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),
                 "anyrouter-codex" | "openai-responses" => "openai_responses".to_string(),
@@ -1132,6 +1644,11 @@ pub fn fetch_upstream_models_for_dialog(ws: &mut Workspace, cx: &mut Context<Wor
                 _ => dialog.pi_api_format.clone(),
             }
         }
+        ToolId::Hermes => match dialog.pi_api_format.as_str() {
+            "anthropic_messages" => "anthropic".to_string(),
+            "codex_responses" => "openai_responses".to_string(),
+            _ => "openai".to_string(),
+        },
         ToolId::Codex => {
             match dialog.codex_wire_api.as_str() {
                 "responses" => "openai_responses".to_string(),
@@ -1140,6 +1657,12 @@ pub fn fetch_upstream_models_for_dialog(ws: &mut Workspace, cx: &mut Context<Wor
             }
         }
         ToolId::ClaudeCode | ToolId::ClaudeDesktop => "anthropic".to_string(),
+        ToolId::OpenCode => match dialog.pi_api_format.as_str() {
+            "@ai-sdk/anthropic" => "anthropic".to_string(),
+            "@ai-sdk/google" => "gemini".to_string(),
+            "@ai-sdk/openai" => "openai_responses".to_string(),
+            _ => "openai".to_string(),
+        },
         _ => dialog.api_format.clone(),
     };
     let custom_headers_raw = dialog.custom_headers.read(cx).text().trim().to_string();
@@ -1484,7 +2007,35 @@ pub fn render_provider_dialog(
                                             );
                                         });
 
-                                        if matches!(dialog.tool, ToolId::Pi | ToolId::OhMyPi) {
+                                        if dialog.tool == ToolId::OpenCode {
+                                            if dialog.editing_id.is_none() {
+                                                let pk_default = preset.settings.get("_providerKey")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_string)
+                                                    .unwrap_or_else(|| preset.name.to_lowercase().replace(' ', "-"));
+                                                dialog.pi_provider_key.update(cx, |inp, cx| inp.set_text_silent(&pk_default, cx));
+                                            }
+                                            if let Some(npm) = preset.settings.get("npm").and_then(Value::as_str) {
+                                                dialog.pi_api_format = npm.to_string();
+                                                dialog.api_format = match npm {
+                                                    "@ai-sdk/anthropic" => "anthropic".to_string(),
+                                                    "@ai-sdk/google" => "gemini".to_string(),
+                                                    "@ai-sdk/openai" => "openai_responses".to_string(),
+                                                    _ => "openai".to_string(),
+                                                };
+                                            }
+                                            if preset.settings.get("models").is_some_and(Value::is_object) {
+                                                let oc_opt_ph = ws.i18n.raw("可选，留空自动", "Optional (auto)").to_string();
+                                                dialog.pi_models = parse_opencode_models_drafts(
+                                                    &preset.settings,
+                                                    "模型 ID",
+                                                    "显示名称",
+                                                    &oc_opt_ph,
+                                                    &oc_opt_ph,
+                                                    cx,
+                                                );
+                                            }
+                                        } else if matches!(dialog.tool, ToolId::Pi | ToolId::OhMyPi) {
                                             if dialog.editing_id.is_none() {
                                                 if let Some(pk) = preset.settings.get("_providerKey").and_then(Value::as_str) {
                                                     dialog.pi_provider_key.update(cx, |inp, cx| inp.set_text_silent(pk, cx));
@@ -1630,7 +2181,16 @@ pub fn render_provider_dialog(
     }
 
     // 2. Section: 基础信息 (Basic Info)
-    let is_pi_tool = matches!(tool, ToolId::Pi | ToolId::OhMyPi);
+    let is_pi_tool = matches!(
+        tool,
+        ToolId::Pi
+            | ToolId::OhMyPi
+            | ToolId::OpenCode
+            | ToolId::OpenClaw
+            | ToolId::Hermes
+            | ToolId::Dsh
+    );
+    let is_optional_limits_tool = matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh);
     let category_picker = {
         let mut category_row = div().flex().gap(px(4.0)).flex_wrap();
         for cat in CATEGORIES {
@@ -1895,8 +2455,8 @@ pub fn render_provider_dialog(
                 ),
         );
 
-        // API Format (for Pi / Oh My Pi)
-        if matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
+        // API Format (for Pi / Oh My Pi / OpenClaw / Dsh)
+        if matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh) {
             let is_anyrouter_claude = pi_api_format == "anyrouter-claude";
             let is_anyrouter_codex = pi_api_format == "anyrouter-codex";
             connection_section = connection_section.child(
@@ -2003,6 +2563,100 @@ pub fn render_provider_dialog(
                     }),
             );
         }
+        if tool == ToolId::Hermes {
+            connection_section = connection_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(field_label(i.raw("接口模式 (api_mode)", "API Mode (api_mode)")))
+                    .child({
+                        let modes = [
+                            ("chat_completions", "Chat Completions"),
+                            ("anthropic_messages", "Anthropic Messages"),
+                            ("codex_responses", "Codex Responses"),
+                            ("bedrock_converse", "Amazon Bedrock"),
+                        ];
+                        let mut fmt_row = div().flex().gap(px(6.0)).flex_wrap();
+                        for (mode_val, mode_lbl) in modes {
+                            let is_curr = pi_api_format == mode_val
+                                || (pi_api_format.is_empty() && mode_val == "chat_completions");
+                            let mode_val2 = mode_val.to_string();
+                            fmt_row = fmt_row.child(button_l(
+                                gpui::SharedString::from(format!("hermes-mode-{mode_val}")),
+                                mode_lbl,
+                                if is_curr {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                &t,
+                                cx,
+                                move |ws, _ev, _w, cx| {
+                                    if let Some(dialog) = ws.ui.provider_dialog.as_mut() {
+                                        dialog.pi_api_format = mode_val2.clone();
+                                        dialog.api_format = match mode_val2.as_str() {
+                                            "anthropic_messages" => "anthropic".to_string(),
+                                            "codex_responses" => "openai_responses".to_string(),
+                                            _ => "openai".to_string(),
+                                        };
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        fmt_row
+                    }),
+            );
+        }
+        if tool == ToolId::OpenCode {
+            connection_section = connection_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(field_label(i.raw("接口格式 (AI SDK Package)", "API Format (AI SDK Package)")))
+                    .child({
+                        let packages = [
+                            ("@ai-sdk/openai-compatible", "OpenAI Compatible"),
+                            ("@ai-sdk/openai", "OpenAI Responses"),
+                            ("@ai-sdk/anthropic", "Anthropic"),
+                            ("@ai-sdk/google", "Google (Gemini)"),
+                            ("@ai-sdk/amazon-bedrock", "Amazon Bedrock"),
+                        ];
+                        let mut fmt_row = div().flex().gap(px(6.0)).flex_wrap();
+                        for (pkg_val, pkg_lbl) in packages {
+                            let is_curr = pi_api_format == pkg_val
+                                || (pi_api_format.is_empty() && pkg_val == "@ai-sdk/openai-compatible");
+                            let pkg_val2 = pkg_val.to_string();
+                            fmt_row = fmt_row.child(button_l(
+                                gpui::SharedString::from(format!("oc-npm-{pkg_val}")),
+                                pkg_lbl,
+                                if is_curr {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                &t,
+                                cx,
+                                move |ws, _ev, _w, cx| {
+                                    if let Some(dialog) = ws.ui.provider_dialog.as_mut() {
+                                        dialog.pi_api_format = pkg_val2.clone();
+                                        dialog.api_format = match pkg_val2.as_str() {
+                                            "@ai-sdk/anthropic" => "anthropic".to_string(),
+                                            "@ai-sdk/google" => "gemini".to_string(),
+                                            "@ai-sdk/openai" => "openai_responses".to_string(),
+                                            _ => "openai".to_string(),
+                                        };
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        fmt_row
+                    }),
+            );
+        }
         if tool == ToolId::Codex && category != "official" {
             connection_section = connection_section.child(
                 div()
@@ -2056,10 +2710,12 @@ pub fn render_provider_dialog(
                         let efforts = [
                             ("default", "默认 (Default)"),
                             ("none", "none"),
+                            ("minimal", "minimal"),
                             ("low", "low"),
                             ("medium", "medium"),
                             ("high", "high"),
                             ("xhigh", "xhigh"),
+                            ("max", "max"),
                         ];
                         let mut eff_row = div().flex().gap(px(6.0)).flex_wrap();
                         for (e_val, e_lbl) in efforts {
@@ -2071,6 +2727,54 @@ pub fn render_provider_dialog(
                             let e_val2 = e_val.to_string();
                             eff_row = eff_row.child(button_l(
                                 gpui::SharedString::from(format!("codex-eff-{e_val}")),
+                                e_lbl,
+                                if is_curr {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                &t,
+                                cx,
+                                move |ws, _ev, _w, cx| {
+                                    if let Some(dialog) = ws.ui.provider_dialog.as_mut() {
+                                        dialog.codex_reasoning_effort = e_val2.clone();
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        eff_row
+                    }),
+            );
+        }
+        if tool == ToolId::Dsh {
+            connection_section = connection_section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(field_label(i.raw("推理深度 (reasoningEffort)", "Reasoning Effort")))
+                    .child({
+                        let efforts = [
+                            ("default", "默认 (Default)"),
+                            ("none", "none"),
+                            ("minimal", "minimal"),
+                            ("low", "low"),
+                            ("medium", "medium"),
+                            ("high", "high"),
+                            ("xhigh", "xhigh"),
+                            ("max", "max"),
+                        ];
+                        let mut eff_row = div().flex().gap(px(6.0)).flex_wrap();
+                        for (e_val, e_lbl) in efforts {
+                            let is_curr = if codex_reasoning_effort.is_empty() {
+                                e_val == "default"
+                            } else {
+                                codex_reasoning_effort == e_val
+                            };
+                            let e_val2 = e_val.to_string();
+                            eff_row = eff_row.child(button_l(
+                                gpui::SharedString::from(format!("dsh-eff-{e_val}")),
                                 e_lbl,
                                 if is_curr {
                                     ButtonVariant::Primary
@@ -2492,7 +3196,15 @@ pub fn render_provider_dialog(
             }
         };
 
-        if matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
+        if matches!(
+            tool,
+            ToolId::Pi
+                | ToolId::OhMyPi
+                | ToolId::OpenCode
+                | ToolId::OpenClaw
+                | ToolId::Hermes
+                | ToolId::Dsh
+        ) {
             let mut pi_sec = div()
                 .p(px(12.0))
                 .rounded(px(8.0))
@@ -2586,15 +3298,31 @@ pub fn render_provider_dialog(
                                                         inp.set_text_silent(fm.display_name.clone().unwrap_or_else(|| fm.id.clone()), cx);
                                                         inp
                                                     });
-                                                    let cw_str = fm.context_length.map(|l| l.to_string()).unwrap_or_else(|| "1000000".into());
+                                                    let cw_str = if is_optional_limits_tool {
+                                                        fm.context_length.map(|l| l.to_string()).unwrap_or_default()
+                                                    } else {
+                                                        fm.context_length.map(|l| l.to_string()).unwrap_or_else(|| "1000000".into())
+                                                    };
+                                                    let limit_ph: gpui::SharedString = if is_optional_limits_tool {
+                                                        ws.i18n.raw("可选，留空自动", "Optional (auto)")
+                                                    } else {
+                                                        "例如 1000000".into()
+                                                    };
+                                                    let max_ph: gpui::SharedString = if is_optional_limits_tool {
+                                                        ws.i18n.raw("可选，留空自动", "Optional (auto)")
+                                                    } else {
+                                                        "例如 128000".into()
+                                                    };
                                                     let ctx_ent = cx.new(|cx| {
-                                                        let mut inp = TextInput::new("例如 1000000", cx);
+                                                        let mut inp = TextInput::new(limit_ph, cx);
                                                         inp.set_text_silent(cw_str, cx);
                                                         inp
                                                     });
                                                     let max_ent = cx.new(|cx| {
-                                                        let mut inp = TextInput::new("例如 128000", cx);
-                                                        inp.set_text_silent("128000".to_string(), cx);
+                                                        let mut inp = TextInput::new(max_ph, cx);
+                                                        if !is_optional_limits_tool {
+                                                            inp.set_text_silent("128000", cx);
+                                                        }
                                                         inp
                                                     });
                                                     let inferred = infer_pi_thinking_profile(&fm.id, &d.pi_api_format);
@@ -2604,10 +3332,19 @@ pub fn render_provider_dialog(
                                                         || fm.id.contains("claude")
                                                         || fm.id.contains("o1")
                                                         || fm.id.contains("o3");
-                                                    let is_anthropic = d.pi_api_format == "anthropic-messages" || d.pi_api_format == "bedrock-converse-stream";
-                                                    let force_adaptive_thinking = inferred.as_ref().map(|(_, f)| *f).unwrap_or(false)
-                                                        || (is_anthropic && (fm.id.contains("opus-5") || fm.id.contains("sonnet-5") || fm.id.contains("haiku-5")));
-                                                    let raw_thinking_level_map = inferred.map(|(m, _)| m);
+                                                    let is_anthropic = d.pi_api_format == "anthropic-messages"
+                                                        || d.pi_api_format == "bedrock-converse-stream"
+                                                        || d.pi_api_format == "@ai-sdk/anthropic"
+                                                        || d.pi_api_format == "@ai-sdk/amazon-bedrock";
+                                                    let force_adaptive_thinking = tool != ToolId::OpenCode
+                                                        && (inferred.as_ref().map(|(_, f)| *f).unwrap_or(false)
+                                                            || (is_anthropic && (fm.id.contains("opus-5") || fm.id.contains("sonnet-5") || fm.id.contains("haiku-5"))));
+                                                    let raw_thinking_level_map = inferred.map(|(mut m, _)| {
+                                                        if tool == ToolId::OpenCode {
+                                                            m.retain(|_, v| !v.is_null());
+                                                        }
+                                                        m
+                                                    }).filter(|m| !m.is_empty());
                                                     let thinking_level_inputs = build_pi_thinking_level_inputs(raw_thinking_level_map.as_ref(), cx);
                                                     let key = format!("pi_model_{}", d.pi_models.len());
                                                     d.pi_models.push(crate::pages::PiModelDraft {
@@ -2650,14 +3387,28 @@ pub fn render_provider_dialog(
                                             let key = format!("pi_model_{}", d.pi_models.len());
                                             let id_ent = cx.new(|cx| TextInput::new("模型 ID，如 deepseek-chat", cx));
                                             let name_ent = cx.new(|cx| TextInput::new("显示名称，如 DeepSeek-V3", cx));
+                                            let cw_ph: gpui::SharedString = if is_optional_limits_tool {
+                                                ws.i18n.raw("可选，留空自动", "Optional (auto)")
+                                            } else {
+                                                "上下文窗口".into()
+                                            };
+                                            let mt_ph: gpui::SharedString = if is_optional_limits_tool {
+                                                ws.i18n.raw("可选，留空自动", "Optional (auto)")
+                                            } else {
+                                                "最大输出".into()
+                                            };
                                             let cw_ent = cx.new(|cx| {
-                                                let mut inp = TextInput::new("上下文窗口", cx);
-                                                inp.set_text_silent("1000000", cx);
+                                                let mut inp = TextInput::new(cw_ph, cx);
+                                                if !is_optional_limits_tool {
+                                                    inp.set_text_silent("1000000", cx);
+                                                }
                                                 inp
                                             });
                                             let mt_ent = cx.new(|cx| {
-                                                let mut inp = TextInput::new("最大输出", cx);
-                                                inp.set_text_silent("128000", cx);
+                                                let mut inp = TextInput::new(mt_ph, cx);
+                                                if !is_optional_limits_tool {
+                                                    inp.set_text_silent("128000", cx);
+                                                }
                                                 inp
                                             });
                                             let thinking_level_inputs = build_pi_thinking_level_inputs(None, cx);
@@ -2674,7 +3425,7 @@ pub fn render_provider_dialog(
                                                 is_thinking_map_expanded: false,
                                                 context_window: cw_ent,
                                                 max_tokens: mt_ent,
-                                                is_expanded: true,
+                                                is_expanded: !is_optional_limits_tool,
                                             });
                                             let msg = ws.i18n.t("tool_dialog.model_row_added").to_string();
                                             ws.ui.toast(msg, false);
@@ -2749,8 +3500,9 @@ pub fn render_provider_dialog(
                     let is_reasoning = draft.reasoning;
                     let has_image = draft.image_input;
                     let is_adaptive = draft.force_adaptive_thinking;
+                    let is_pi_only = matches!(tool, ToolId::Pi | ToolId::OhMyPi);
                     let is_anthropic_api = pi_api_format == "anthropic-messages" || pi_api_format == "anyrouter-claude" || pi_api_format == "bedrock-converse-stream";
-                    let show_adaptive_toggle = is_anthropic_api || draft.force_adaptive_thinking;
+                    let show_adaptive_toggle = is_pi_only && (is_anthropic_api || draft.force_adaptive_thinking);
                     let t2 = t.clone();
 
                     let mut row_card = div()
@@ -2813,7 +3565,9 @@ pub fn render_provider_dialog(
                         cx,
                         move |ws, _ev, _w, cx| {
                             if let Some(d) = ws.ui.provider_dialog.as_mut() {
-                                if d.pi_models.len() > 1 {
+                                if matches!(d.tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh)
+                                    || d.pi_models.len() > 1
+                                {
                                     d.pi_models.remove(idx);
                                     let msg = ws.i18n.t("tool_dialog.model_removed").to_string();
                                     ws.ui.toast(msg, false);
@@ -2884,10 +3638,13 @@ pub fn render_provider_dialog(
                                                     m.reasoning = !m.reasoning;
                                                     if m.reasoning && m.raw_thinking_level_map.is_none() {
                                                         let cur_id = m.id.read(cx).text().trim().to_string();
-                                                        if let Some((inferred_map, adaptive)) = infer_pi_thinking_profile(&cur_id, &api_fmt) {
+                                                        if let Some((mut inferred_map, adaptive)) = infer_pi_thinking_profile(&cur_id, &api_fmt) {
+                                                            if d.tool == ToolId::OpenCode {
+                                                                inferred_map.retain(|_, v| !v.is_null());
+                                                            }
                                                             sync_pi_thinking_level_inputs(&m.thinking_level_inputs, Some(&inferred_map), cx);
-                                                            m.raw_thinking_level_map = Some(inferred_map);
-                                                            if adaptive {
+                                                            m.raw_thinking_level_map = (!inferred_map.is_empty()).then_some(inferred_map);
+                                                            if adaptive && d.tool != ToolId::OpenCode {
                                                                 m.force_adaptive_thinking = true;
                                                             }
                                                         }
@@ -3020,13 +3777,18 @@ pub fn render_provider_dialog(
                             );
                         }
 
-                        // 3.5. Thinking Level Map (思考档位) when Reasoning is enabled
-                        if is_reasoning {
+                        // 3.5. Thinking Level Map (Pi / OpenCode) when Reasoning is enabled
+                        let is_opencode_models = tool == ToolId::OpenCode;
+                        if (is_pi_only || is_opencode_models) && is_reasoning {
                             let is_tm_expanded = draft.is_thinking_map_expanded;
                             let cur_map = draft.raw_thinking_level_map.clone().unwrap_or_default();
                             let has_custom_levels = !cur_map.is_empty();
                             let summary_text = if !has_custom_levels {
-                                "跟随 Pi 默认".to_string()
+                                if is_opencode_models {
+                                    "跟随 OpenCode 默认".to_string()
+                                } else {
+                                    "跟随 Pi 默认".to_string()
+                                }
                             } else {
                                 let mut parts = Vec::new();
                                 for &(lvl, label, _) in PI_THINKING_LEVEL_DEFS {
@@ -3047,7 +3809,11 @@ pub fn render_provider_dialog(
                                     }
                                 }
                                 if parts.is_empty() {
-                                    "跟随 Pi 默认".to_string()
+                                    if is_opencode_models {
+                                        "跟随 OpenCode 默认".to_string()
+                                    } else {
+                                        "跟随 Pi 默认".to_string()
+                                    }
                                 } else {
                                     parts.join(" · ")
                                 }
@@ -3138,6 +3904,12 @@ pub fn render_provider_dialog(
                                                         sync_pi_thinking_level_inputs(&m.thinking_level_inputs, Some(&map), cx);
                                                         m.raw_thinking_level_map = if map.is_empty() { None } else { Some(map) };
                                                     } else {
+                                                        if d.tool == ToolId::OpenCode {
+                                                            for base_lvl in ["low", "medium", "high"] {
+                                                                map.entry(base_lvl.to_string())
+                                                                    .or_insert_with(|| Value::String(base_lvl.into()));
+                                                            }
+                                                        }
                                                         map.insert("xhigh".into(), Value::String("xhigh".into()));
                                                         map.insert("max".into(), Value::String("max".into()));
                                                         sync_pi_thinking_level_inputs(&m.thinking_level_inputs, Some(&map), cx);
@@ -3211,7 +3983,11 @@ pub fn render_provider_dialog(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(t2.text_muted)
-                                            .child("配置 Pi 各思考档位向上游传递的参数值（如开启 xhigh / max），或将模型不支持的档位设为不可用。")
+                                            .child(if is_opencode_models {
+                                                "配置 OpenCode 模型的 variants 思考档位（如 low / medium / high / xhigh / max），开启后会在 OpenCode / Rune 中显示为可选思考等级。"
+                                            } else {
+                                                "配置 Pi 各思考档位向上游传递的参数值（如开启 xhigh / max），或将模型不支持的档位设为不可用。"
+                                            })
                                     );
 
                                 for &(lvl, label, default_val) in PI_THINKING_LEVEL_DEFS {
@@ -3270,7 +4046,7 @@ pub fn render_provider_dialog(
                                                 .bg(if is_sel { t_m.accent.opacity(0.15) } else { t_m.input_bg.opacity(0.4) })
                                                 .text_size(px(10.5))
                                                 .text_color(if is_sel { t_m.accent } else { t_m.text_secondary })
-                                                .child("Pi 默认")
+                                                .child(if is_opencode_models { "不启用" } else { "Pi 默认" })
                                                 .on_click(cx.listener(move |ws, _ev, _w, cx| {
                                                     if let Some(d) = ws.ui.provider_dialog.as_mut() {
                                                         if let Some(m) = d.pi_models.get_mut(idx) {
@@ -3305,7 +4081,7 @@ pub fn render_provider_dialog(
                                                 .bg(if is_sel { t_m.accent.opacity(0.15) } else { t_m.input_bg.opacity(0.4) })
                                                 .text_size(px(10.5))
                                                 .text_color(if is_sel { t_m.accent } else { t_m.text_secondary })
-                                                .child("映射为")
+                                                .child(if is_opencode_models { "启用并映射" } else { "映射为" })
                                                 .on_click(cx.listener(move |ws, _ev, _w, cx| {
                                                     if let Some(d) = ws.ui.provider_dialog.as_mut() {
                                                         if let Some(m) = d.pi_models.get_mut(idx) {
@@ -3329,8 +4105,8 @@ pub fn render_provider_dialog(
                                         );
                                     }
 
-                                    // Mode 2: 不可用
-                                    {
+                                    // Mode 2: 不可用 (Pi only; OpenCode omits inactive variants)
+                                    if !is_opencode_models {
                                         let is_sel = mode == 2;
                                         let t_m = t2.clone();
                                         let lvl_str = lvl.to_string();
@@ -3381,32 +4157,66 @@ pub fn render_provider_dialog(
                         }
 
                         // 4. Numeric parameters row (Context Window & Max Tokens)
+                        let cw_label: gpui::SharedString = if is_optional_limits_tool {
+                            i.raw("上下文窗口 (可选):", "Context (Optional):")
+                        } else {
+                            "上下文窗口:".into()
+                        };
+                        let mt_label: gpui::SharedString = if is_optional_limits_tool {
+                            i.raw("最大输出 (可选):", "Output (Optional):")
+                        } else {
+                            "最大输出:".into()
+                        };
                         exp_panel = exp_panel.child(
                             div()
                                 .flex()
-                                .gap(px(8.0))
-                                .items_center()
+                                .flex_col()
+                                .gap(px(4.0))
                                 .pt(px(2.0))
-                                // Context Window
                                 .child(
                                     div()
-                                        .flex_1()
                                         .flex()
+                                        .gap(px(8.0))
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .child(div().text_size(px(11.0)).text_color(t2.text_muted).child("上下文窗口:"))
-                                        .child(div().flex_1().child(input_container(&t2, draft.context_window.clone())))
+                                        // Context Window
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(div().text_size(px(11.0)).text_color(t2.text_muted).child(cw_label))
+                                                .child(div().flex_1().child(input_container(&t2, draft.context_window.clone())))
+                                        )
+                                        // Max Tokens
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(div().text_size(px(11.0)).text_color(t2.text_muted).child(mt_label))
+                                                .child(div().flex_1().child(input_container(&t2, draft.max_tokens.clone())))
+                                        )
                                 )
-                                // Max Tokens
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(div().text_size(px(11.0)).text_color(t2.text_muted).child("最大输出:"))
-                                        .child(div().flex_1().child(input_container(&t2, draft.max_tokens.clone())))
-                                )
+                                .when(is_optional_limits_tool, |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(t2.text_muted)
+                                            .child(if tool == ToolId::OpenCode {
+                                                i.raw(
+                                                    "留空时不写入 limit 字段，由 OpenCode 自动匹配模型上限",
+                                                    "Leave blank to omit limit and let OpenCode auto-resolve limits",
+                                                )
+                                            } else {
+                                                i.raw(
+                                                    "留空时不写入默认上限，由运行工具自动匹配",
+                                                    "Leave blank to omit explicit limits and use auto-resolution",
+                                                )
+                                            }),
+                                    )
+                                }),
                         );
                         row_card = row_card.child(exp_panel);
                     }
@@ -3633,23 +4443,17 @@ pub fn render_provider_dialog(
                         .child(div().w(px(160.0)).child(i.t("tool_dialog.menu_display_name")))
                         .child(div().flex_1().child(i.t("tool_dialog.actual_request_model")))
                         .child(div().w(px(100.0)).child(i.t("tool_dialog.context_window")))
-                        .child(div().w(px(90.0)).child(i.t("tool_dialog.reasoning_levels")))
                         .child(div().w(px(28.0))),
                 );
 
                 for (idx, draft) in codex_catalog_models.iter().enumerate() {
                     let t2 = t.clone();
-                    let current_reasoning = draft.reasoning_levels.clone();
+                    let active_levels = parse_codex_reasoning_levels(&draft.reasoning_levels);
 
-                    let row_div = div()
+                    let top_row = div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .p(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(t2.card_bg)
-                        .border_1()
-                        .border_color(t2.card_border)
                         .child(div().w(px(160.0)).child(input_container(&t2, draft.display_name.clone())))
                         .child(div().flex_1().child(render_model_input_with_fetch(
                             format!("codex_row_{idx}"),
@@ -3658,35 +4462,6 @@ pub fn render_provider_dialog(
                             cx,
                         )))
                         .child(div().w(px(100.0)).child(input_container(&t2, draft.context_window.clone())))
-                        .child({
-                            let label = if current_reasoning.is_empty() {
-                                i.t("tool_dialog.not_set").to_string()
-                            } else {
-                                current_reasoning.clone()
-                            };
-                            button_l(
-                                gpui::SharedString::from(format!("btn-codex-row-eff-{idx}")),
-                                gpui::SharedString::from(label),
-                                ButtonVariant::Secondary,
-                                &t2,
-                                cx,
-                                move |ws, _ev, _w, cx| {
-                                    if let Some(d) = ws.ui.provider_dialog.as_mut() {
-                                        if let Some(m) = d.codex_catalog_models.get_mut(idx) {
-                                            m.reasoning_levels = match m.reasoning_levels.as_str() {
-                                                "" => "none".to_string(),
-                                                "none" => "low".to_string(),
-                                                "low" => "medium".to_string(),
-                                                "medium" => "high".to_string(),
-                                                "high" => "xhigh".to_string(),
-                                                _ => String::new(),
-                                            };
-                                        }
-                                    }
-                                    cx.notify();
-                                },
-                            )
-                        })
                         .child(crate::components::icon_button_svg(
                             format!("btn-del-codex-model-{idx}"),
                             crate::icons::TRASH_SVG,
@@ -3703,6 +4478,92 @@ pub fn render_provider_dialog(
                                 cx.notify();
                             },
                         ));
+
+                    let mut effort_row = div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t2.text_muted)
+                                .mr(px(4.0))
+                                .child(i.t("tool_dialog.reasoning_levels")),
+                        );
+
+                    for &eff in CODEX_CATALOG_EFFORTS {
+                        let is_active = active_levels.iter().any(|s| s == eff);
+                        effort_row = effort_row.child(button_l(
+                            gpui::SharedString::from(format!("btn-codex-row-eff-{idx}-{eff}")),
+                            eff,
+                            if is_active {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            &t2,
+                            cx,
+                            move |ws, _ev, _w, cx| {
+                                if let Some(d) = ws.ui.provider_dialog.as_mut() {
+                                    if let Some(m) = d.codex_catalog_models.get_mut(idx) {
+                                        m.reasoning_levels =
+                                            toggle_codex_reasoning_level(&m.reasoning_levels, eff);
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ));
+                    }
+
+                    effort_row = effort_row.child(button_l(
+                        gpui::SharedString::from(format!("btn-codex-row-eff-xhigh-max-{idx}")),
+                        i.raw("开启 XHigh & Max", "Enable XHigh & Max"),
+                        ButtonVariant::Secondary,
+                        &t2,
+                        cx,
+                        move |ws, _ev, _w, cx| {
+                            if let Some(d) = ws.ui.provider_dialog.as_mut() {
+                                if let Some(m) = d.codex_catalog_models.get_mut(idx) {
+                                    m.reasoning_levels = merge_codex_reasoning_levels(
+                                        &m.reasoning_levels,
+                                        &["low", "medium", "high", "xhigh", "max"],
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ));
+
+                    if !active_levels.is_empty() {
+                        effort_row = effort_row.child(button_l(
+                            gpui::SharedString::from(format!("btn-codex-row-eff-clear-{idx}")),
+                            i.raw("清空", "Clear"),
+                            ButtonVariant::Ghost,
+                            &t2,
+                            cx,
+                            move |ws, _ev, _w, cx| {
+                                if let Some(d) = ws.ui.provider_dialog.as_mut() {
+                                    if let Some(m) = d.codex_catalog_models.get_mut(idx) {
+                                        m.reasoning_levels.clear();
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ));
+                    }
+
+                    let row_div = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(t2.card_bg)
+                        .border_1()
+                        .border_color(t2.card_border)
+                        .child(top_row)
+                        .child(effort_row);
 
                     map_card = map_card.child(row_div);
                 }
@@ -4096,10 +4957,14 @@ pub fn render_provider_dialog(
             // Codex specific fields
             if tool == ToolId::Codex {
                 let reasoning_levels = [
-                    ("default", i.t("tool_dialog.default")),
-                    ("low", i.t("tool_dialog.low")),
-                    ("medium", i.t("tool_dialog.medium")),
-                    ("high", i.t("tool_dialog.high")),
+                    ("default", "default"),
+                    ("none", "none"),
+                    ("minimal", "minimal"),
+                    ("low", "low"),
+                    ("medium", "medium"),
+                    ("high", "high"),
+                    ("xhigh", "xhigh"),
+                    ("max", "max"),
                 ];
                 let mut r_row = div().flex().gap(px(6.0)).flex_wrap();
                 for (r_val, r_lbl) in reasoning_levels {
@@ -5107,9 +5972,46 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 if let Some(obj) = val.as_object_mut() {
                     if !base_url.trim().is_empty() {
                         obj.insert("inferenceGatewayBaseUrl".into(), Value::String(base_url.trim().into()));
+                    } else {
+                        obj.remove("inferenceGatewayBaseUrl");
                     }
-                    if !model.trim().is_empty() {
-                        obj.insert("inferenceModels".into(), Value::Array(vec![Value::String(model.trim().into())]));
+                    if !api_key.trim().is_empty() {
+                        obj.insert("inferenceGatewayApiKey".into(), Value::String(api_key.trim().into()));
+                    } else {
+                        obj.remove("inferenceGatewayApiKey");
+                    }
+                    let mut inf_models: Vec<Value> = Vec::new();
+                    let mut seen_ids = std::collections::HashSet::new();
+                    let role_specs = [
+                        (model.trim(), "", false),
+                        (sonnet_model.trim(), sonnet_name.trim(), sonnet_1m),
+                        (opus_model.trim(), opus_name.trim(), opus_1m),
+                        (haiku_model.trim(), haiku_name.trim(), haiku_1m),
+                        (fable_model.trim(), fable_name.trim(), fable_1m),
+                        (subagent_model.trim(), "", subagent_1m),
+                    ];
+                    for (m_id, label, s1m) in role_specs {
+                        if m_id.is_empty() || !seen_ids.insert(m_id.to_string()) {
+                            continue;
+                        }
+                        if label.is_empty() && !s1m {
+                            inf_models.push(Value::String(m_id.to_string()));
+                        } else {
+                            let mut entry = serde_json::Map::new();
+                            entry.insert("name".into(), Value::String(m_id.to_string()));
+                            if !label.is_empty() {
+                                entry.insert("labelOverride".into(), Value::String(label.to_string()));
+                            }
+                            if s1m {
+                                entry.insert("supports1m".into(), Value::Bool(true));
+                            }
+                            inf_models.push(Value::Object(entry));
+                        }
+                    }
+                    if !inf_models.is_empty() {
+                        obj.insert("inferenceModels".into(), Value::Array(inf_models));
+                    } else {
+                        obj.remove("inferenceModels");
                     }
                 }
             }
@@ -5258,6 +6160,8 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
             }
             if codex_reasoning_effort != "default" && !codex_reasoning_effort.trim().is_empty() {
                 doc.insert("model_reasoning_effort", toml_edit::value(codex_reasoning_effort.trim()));
+            } else {
+                doc.remove("model_reasoning_effort");
             }
             let wire = if !codex_wire_api.trim().is_empty() {
                 codex_wire_api.trim()
@@ -5351,29 +6255,6 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
             }
             Ok(serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default())
         }
-        ToolId::GeminiCli => {
-            let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({ "env": {} }));
-            if !val.is_object() {
-                val = serde_json::json!({ "env": {} });
-            }
-            if val.get("env").and_then(Value::as_object).is_none() {
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("env".into(), serde_json::json!({}));
-                }
-            }
-            if let Some(env) = val.get_mut("env").and_then(Value::as_object_mut) {
-                if !api_key.trim().is_empty() {
-                    env.insert("GEMINI_API_KEY".into(), Value::String(api_key.trim().into()));
-                }
-                if !base_url.trim().is_empty() {
-                    env.insert("GOOGLE_GEMINI_BASE_URL".into(), Value::String(base_url.trim().into()));
-                }
-                if !model.trim().is_empty() {
-                    env.insert("GEMINI_MODEL".into(), Value::String(model.trim().into()));
-                }
-            }
-            Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
-        }
         ToolId::Pi | ToolId::OhMyPi => {
             let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({}));
             if !val.is_object() {
@@ -5425,25 +6306,148 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 val = serde_json::json!({});
             }
             if let Some(obj) = val.as_object_mut() {
-                if !obj.contains_key("npm") {
-                    obj.insert("npm".into(), Value::String("@ai-sdk/openai-compatible".into()));
+                // Remove legacy/flat fields that caused OpenCodeAdapter to deep-merge into root
+                if obj.get("provider").is_some_and(|v| !v.is_object()) {
+                    obj.remove("provider");
                 }
-                if !base_url.trim().is_empty() {
-                    obj.insert("baseUrl".into(), Value::String(base_url.trim().into()));
-                    let options = obj.entry("options").or_insert_with(|| serde_json::json!({}));
-                    if let Some(opt_obj) = options.as_object_mut() {
+                for legacy_key in ["base_url", "api_key", "baseUrl", "apiKey", "model", "headers"] {
+                    obj.remove(legacy_key);
+                }
+
+                let npm_pkg = if !pi_api_format.trim().is_empty() && pi_api_format.starts_with("@ai-sdk/") {
+                    pi_api_format.trim().to_string()
+                } else if let Some(existing_npm) = obj.get("npm").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    existing_npm.to_string()
+                } else {
+                    "@ai-sdk/openai-compatible".to_string()
+                };
+                obj.insert("npm".into(), Value::String(npm_pkg));
+
+                if !name.trim().is_empty() {
+                    obj.insert("name".into(), Value::String(name.trim().into()));
+                }
+
+                // Update `options` while preserving extra SDK options such as `timeout`
+                let options_val = obj.entry("options").or_insert_with(|| serde_json::json!({}));
+                if !options_val.is_object() {
+                    *options_val = serde_json::json!({});
+                }
+                if let Some(opt_obj) = options_val.as_object_mut() {
+                    if !base_url.trim().is_empty() {
                         opt_obj.insert("baseURL".into(), Value::String(base_url.trim().into()));
+                    } else {
+                        opt_obj.remove("baseURL");
                     }
-                }
-                if !api_key.trim().is_empty() {
-                    obj.insert("apiKey".into(), Value::String(api_key.trim().into()));
-                    let options = obj.entry("options").or_insert_with(|| serde_json::json!({}));
-                    if let Some(opt_obj) = options.as_object_mut() {
+                    if !api_key.trim().is_empty() {
                         opt_obj.insert("apiKey".into(), Value::String(api_key.trim().into()));
+                    } else {
+                        opt_obj.remove("apiKey");
+                    }
+                    let mut h_obj = serde_json::Map::new();
+                    if !custom_user_agent.trim().is_empty() {
+                        h_obj.insert("User-Agent".into(), Value::String(custom_user_agent.trim().into()));
+                    }
+                    for (k, v) in headers_map {
+                        if !k.trim().is_empty() && !v.trim().is_empty() {
+                            h_obj.insert(k.trim().into(), Value::String(v.trim().into()));
+                        }
+                    }
+                    if !h_obj.is_empty() {
+                        opt_obj.insert("headers".into(), Value::Object(h_obj));
+                    } else {
+                        opt_obj.remove("headers");
                     }
                 }
-                if !model.trim().is_empty() {
-                    obj.insert("model".into(), Value::String(model.trim().into()));
+
+                // Build `models` object while preserving any per-model extra options/variants
+                let prev_models = obj.get("models").and_then(Value::as_object).cloned();
+                if !pi_models.is_empty() {
+                    let mut models_map = serde_json::Map::new();
+                    for m in pi_models {
+                        let Some(m_id) = m.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        let mut m_entry = prev_models
+                            .as_ref()
+                            .and_then(|pm| pm.get(m_id))
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        let display_name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(m_id);
+                        m_entry.insert("name".into(), Value::String(display_name.to_string()));
+
+                        let mut limit_obj = serde_json::Map::new();
+                        if let Some(cw) = m.get("contextWindow").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("context".into(), Value::Number(cw.into()));
+                        }
+                        if let Some(mt) = m.get("maxTokens").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("output".into(), Value::Number(mt.into()));
+                        }
+                        if !limit_obj.is_empty() {
+                            m_entry.insert("limit".into(), Value::Object(limit_obj));
+                        } else {
+                            m_entry.remove("limit");
+                        }
+
+                        let npm_for_variants = obj
+                            .get("npm")
+                            .and_then(Value::as_str)
+                            .unwrap_or("@ai-sdk/openai-compatible")
+                            .to_string();
+                        if m.get("reasoning").and_then(Value::as_bool) == Some(true) {
+                            m_entry.insert("reasoning".into(), Value::Bool(true));
+                            if let Some(tm) = m.get("thinkingLevelMap").and_then(Value::as_object) {
+                                let prev_variants = m_entry
+                                    .get("variants")
+                                    .and_then(Value::as_object)
+                                    .cloned();
+                                let variants_map = build_opencode_variants(
+                                    &npm_for_variants,
+                                    tm,
+                                    prev_variants.as_ref(),
+                                );
+                                if !variants_map.is_empty() {
+                                    m_entry.insert("variants".into(), Value::Object(variants_map));
+                                } else {
+                                    m_entry.remove("variants");
+                                }
+                            }
+                        } else {
+                            m_entry.remove("reasoning");
+                            m_entry.remove("variants");
+                        }
+
+                        let has_image = m
+                            .get("input")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("image")));
+                        if has_image {
+                            m_entry.insert(
+                                "modalities".into(),
+                                serde_json::json!({
+                                    "input": ["text", "image"],
+                                    "output": ["text"]
+                                }),
+                            );
+                        } else {
+                            m_entry.remove("modalities");
+                        }
+
+                        models_map.insert(m_id.to_string(), Value::Object(m_entry));
+                    }
+                    obj.insert("models".into(), Value::Object(models_map));
+                } else if !model.trim().is_empty() {
+                    let m_id = model.trim();
+                    let mut models_map = serde_json::Map::new();
+                    models_map.insert(m_id.to_string(), serde_json::json!({ "name": m_id }));
+                    obj.insert("models".into(), Value::Object(models_map));
+                } else {
+                    obj.insert("models".into(), serde_json::json!({}));
                 }
             }
             Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
@@ -5454,14 +6458,48 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 val = serde_json::json!({});
             }
             if let Some(obj) = val.as_object_mut() {
+                for legacy_key in ["_providerKey", "base_url", "api_key", "model", "name"] {
+                    obj.remove(legacy_key);
+                }
                 if !base_url.trim().is_empty() {
                     obj.insert("baseUrl".into(), Value::String(base_url.trim().into()));
+                } else {
+                    obj.remove("baseUrl");
                 }
                 if !api_key.trim().is_empty() {
                     obj.insert("apiKey".into(), Value::String(api_key.trim().into()));
+                } else {
+                    obj.remove("apiKey");
                 }
-                if !model.trim().is_empty() {
-                    obj.insert("model".into(), Value::String(model.trim().into()));
+                let api_val = if !pi_api_format.trim().is_empty() {
+                    pi_api_format.trim().to_string()
+                } else if let Some(existing) = obj.get("api").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    existing.to_string()
+                } else {
+                    "openai-completions".to_string()
+                };
+                obj.insert("api".into(), Value::String(api_val));
+                if !pi_models.is_empty() {
+                    obj.insert("models".into(), Value::Array(pi_models.to_vec()));
+                } else if !model.trim().is_empty() {
+                    let m_id = model.trim();
+                    obj.insert("models".into(), serde_json::json!([{ "id": m_id, "name": m_id }]));
+                } else if !obj.get("models").is_some_and(Value::is_array) {
+                    obj.insert("models".into(), serde_json::json!([]));
+                }
+                let mut h_obj = serde_json::Map::new();
+                if !custom_user_agent.trim().is_empty() {
+                    h_obj.insert("User-Agent".into(), Value::String(custom_user_agent.trim().into()));
+                }
+                for (k, v) in headers_map {
+                    if !k.trim().is_empty() && !v.trim().is_empty() {
+                        h_obj.insert(k.trim().into(), Value::String(v.trim().into()));
+                    }
+                }
+                if !h_obj.is_empty() {
+                    obj.insert("headers".into(), Value::Object(h_obj));
+                } else {
+                    obj.remove("headers");
                 }
             }
             Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
@@ -5472,17 +6510,69 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 val = serde_json::json!({});
             }
             if let Some(obj) = val.as_object_mut() {
+                for stale_key in ["_providerKey", "api", "baseUrl", "apiKey"] {
+                    obj.remove(stale_key);
+                }
                 if !name.trim().is_empty() {
                     obj.insert("name".into(), Value::String(name.trim().into()));
                 }
                 if !base_url.trim().is_empty() {
                     obj.insert("base_url".into(), Value::String(base_url.trim().into()));
+                } else {
+                    obj.remove("base_url");
                 }
                 if !api_key.trim().is_empty() {
                     obj.insert("api_key".into(), Value::String(api_key.trim().into()));
+                } else {
+                    obj.remove("api_key");
                 }
-                if !model.trim().is_empty() {
-                    obj.insert("model".into(), Value::String(model.trim().into()));
+                let mode_val = if matches!(
+                    pi_api_format.trim(),
+                    "chat_completions" | "anthropic_messages" | "codex_responses" | "bedrock_converse"
+                ) {
+                    pi_api_format.trim().to_string()
+                } else if let Some(existing) = obj.get("api_mode").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    existing.to_string()
+                } else {
+                    "chat_completions".to_string()
+                };
+                obj.insert("api_mode".into(), Value::String(mode_val));
+
+                let prev_models = obj.get("models").and_then(Value::as_object).cloned();
+                if !pi_models.is_empty() {
+                    let mut models_map = serde_json::Map::new();
+                    let mut first_id: Option<String> = None;
+                    for m in pi_models {
+                        let Some(m_id) = m.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        if first_id.is_none() {
+                            first_id = Some(m_id.to_string());
+                        }
+                        let mut m_entry = prev_models
+                            .as_ref()
+                            .and_then(|pm| pm.get(m_id))
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(cw) = m.get("contextWindow").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            m_entry.insert("context_length".into(), Value::Number(cw.into()));
+                        } else {
+                            m_entry.remove("context_length");
+                        }
+                        models_map.insert(m_id.to_string(), Value::Object(m_entry));
+                    }
+                    obj.insert("models".into(), Value::Object(models_map));
+                    if let Some(fid) = first_id {
+                        obj.insert("model".into(), Value::String(fid));
+                    }
+                } else if !model.trim().is_empty() {
+                    let m = model.trim();
+                    obj.insert("model".into(), Value::String(m.into()));
+                    let models = obj.entry("models").or_insert_with(|| serde_json::json!({}));
+                    if let Some(models_obj) = models.as_object_mut() {
+                        models_obj.entry(m).or_insert_with(|| serde_json::json!({}));
+                    }
                 }
             }
             Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
@@ -5542,10 +6632,8 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 }
             }
             let toml_str = doc.to_string();
-            let mut out = val.as_object().cloned().unwrap_or_default();
-            out.insert("config".into(), Value::String(toml_str.clone()));
-            out.insert("toml".into(), Value::String(toml_str));
-            Ok(serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default())
+            let out = serde_json::json!({ "config": toml_str });
+            Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
         }
         ToolId::Kimi => {
             let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({}));
@@ -5558,13 +6646,21 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 }
                 if !base_url.trim().is_empty() {
                     obj.insert("base_url".into(), Value::String(base_url.trim().into()));
+                } else {
+                    obj.remove("base_url");
+                    obj.remove("baseUrl");
                 }
                 if !api_key.trim().is_empty() {
                     obj.insert("api_key".into(), Value::String(api_key.trim().into()));
+                } else {
+                    obj.remove("api_key");
+                    obj.remove("apiKey");
                 }
                 let effective_model = model.trim();
                 if !effective_model.is_empty() {
                     obj.insert("model".into(), Value::String(effective_model.into()));
+                } else {
+                    obj.remove("model");
                 }
                 let catalog_key = if !effective_model.is_empty() {
                     effective_model
@@ -5590,9 +6686,13 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                         }
                         if !base_url.trim().is_empty() {
                             first.insert("base_url".into(), Value::String(base_url.trim().into()));
+                        } else {
+                            first.remove("base_url");
                         }
                         if !api_key.trim().is_empty() {
                             first.insert("api_key".into(), Value::String(api_key.trim().into()));
+                        } else {
+                            first.remove("api_key");
                         }
                     }
                 } else {
@@ -5618,12 +6718,21 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 val = serde_json::json!({});
             }
             if let Some(obj) = val.as_object_mut() {
+                for stale_key in ["_providerKey", "baseUrl", "base_url", "apiKey", "api_key", "model"] {
+                    obj.remove(stale_key);
+                }
                 if !name.trim().is_empty() {
                     obj.insert("name".into(), Value::String(name.trim().into()));
                 }
-                if !obj.contains_key("api") {
-                    obj.insert("api".into(), Value::String("openai-completions".into()));
-                }
+                let api_val = if !pi_api_format.trim().is_empty() {
+                    pi_api_format.trim().to_string()
+                } else if let Some(existing) = obj.get("api").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    existing.to_string()
+                } else {
+                    "openai-completions".to_string()
+                };
+                obj.insert("api".into(), Value::String(api_val));
+
                 let options = obj.entry("options").or_insert_with(|| serde_json::json!({}));
                 if !options.is_object() {
                     *options = serde_json::json!({});
@@ -5631,12 +6740,69 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 if let Some(opt_obj) = options.as_object_mut() {
                     if !base_url.trim().is_empty() {
                         opt_obj.insert("baseURL".into(), Value::String(base_url.trim().into()));
+                    } else {
+                        opt_obj.remove("baseURL");
                     }
                     if !api_key.trim().is_empty() {
                         opt_obj.insert("apiKey".into(), Value::String(api_key.trim().into()));
+                    } else {
+                        opt_obj.remove("apiKey");
+                    }
+                    let mut h_obj = serde_json::Map::new();
+                    if !custom_user_agent.trim().is_empty() {
+                        h_obj.insert("User-Agent".into(), Value::String(custom_user_agent.trim().into()));
+                    }
+                    for (k, v) in headers_map {
+                        if !k.trim().is_empty() && !v.trim().is_empty() {
+                            h_obj.insert(k.trim().into(), Value::String(v.trim().into()));
+                        }
+                    }
+                    if !h_obj.is_empty() {
+                        opt_obj.insert("headers".into(), Value::Object(h_obj));
+                    } else {
+                        opt_obj.remove("headers");
                     }
                 }
-                if !model.trim().is_empty() {
+
+                let prev_models = obj.get("models").and_then(Value::as_object).cloned();
+                if !pi_models.is_empty() {
+                    let mut models_map = serde_json::Map::new();
+                    let mut first_id: Option<String> = None;
+                    for m in pi_models {
+                        let Some(m_id) = m.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        if first_id.is_none() {
+                            first_id = Some(m_id.to_string());
+                        }
+                        let mut m_entry = prev_models
+                            .as_ref()
+                            .and_then(|pm| pm.get(m_id))
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(display_name) = m.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                            m_entry.insert("name".into(), Value::String(display_name.to_string()));
+                        }
+                        let mut limit_obj = serde_json::Map::new();
+                        if let Some(cw) = m.get("contextWindow").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("context".into(), Value::Number(cw.into()));
+                        }
+                        if let Some(mt) = m.get("maxTokens").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("output".into(), Value::Number(mt.into()));
+                        }
+                        if !limit_obj.is_empty() {
+                            m_entry.insert("limit".into(), Value::Object(limit_obj));
+                        } else {
+                            m_entry.remove("limit");
+                        }
+                        models_map.insert(m_id.to_string(), Value::Object(m_entry));
+                    }
+                    obj.insert("models".into(), Value::Object(models_map));
+                    if let Some(fid) = first_id {
+                        obj.insert("defaultModel".into(), Value::String(fid));
+                    }
+                } else if !model.trim().is_empty() {
                     let m = model.trim();
                     obj.insert("defaultModel".into(), Value::String(m.into()));
                     let models = obj.entry("models").or_insert_with(|| serde_json::json!({}));
@@ -5646,6 +6812,16 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                     if let Some(models_obj) = models.as_object_mut() {
                         models_obj.entry(m).or_insert_with(|| serde_json::json!({}));
                     }
+                } else if !obj.get("models").is_some_and(Value::is_object) {
+                    obj.insert("models".into(), serde_json::json!({}));
+                }
+                if !codex_reasoning_effort.trim().is_empty() && codex_reasoning_effort != "default" {
+                    obj.insert(
+                        "reasoningEffort".into(),
+                        Value::String(codex_reasoning_effort.trim().to_string()),
+                    );
+                } else {
+                    obj.remove("reasoningEffort");
                 }
             }
             Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
@@ -5764,9 +6940,9 @@ pub(super) fn save_provider(
         return;
     }
 
-    let is_pi = matches!(tool, ToolId::Pi | ToolId::OhMyPi);
+    let is_pi = matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw);
     let mut pi_models_json = Vec::new();
-    if is_pi {
+    if is_pi || matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh) {
         for draft in &state.pi_models {
             let m_id = draft.id.update(cx, |inp, _| inp.text().trim().to_string());
             if m_id.is_empty() {
@@ -5794,44 +6970,54 @@ pub(super) fn save_provider(
             if let Ok(mt_num) = mt.parse::<u64>() {
                 m_obj.insert("maxTokens".into(), Value::Number(mt_num.into()));
             }
-            let mut resolved_thinking_map = draft.raw_thinking_level_map.clone().unwrap_or_default();
-            for &(lvl, _label, default_val) in PI_THINKING_LEVEL_DEFS {
-                if matches!(resolved_thinking_map.get(lvl), Some(Value::String(_))) {
-                    if let Some((_, ent)) = draft.thinking_level_inputs.iter().find(|(k, _)| k == lvl) {
-                        let txt = ent.update(cx, |inp, _| inp.text().trim().to_string());
-                        let final_val = if txt.is_empty() { default_val.to_string() } else { txt };
-                        resolved_thinking_map.insert(lvl.to_string(), Value::String(final_val));
+            if is_pi || tool == ToolId::OpenCode {
+                let mut resolved_thinking_map = draft.raw_thinking_level_map.clone().unwrap_or_default();
+                for &(lvl, _label, default_val) in PI_THINKING_LEVEL_DEFS {
+                    if matches!(resolved_thinking_map.get(lvl), Some(Value::String(_))) {
+                        if let Some((_, ent)) = draft.thinking_level_inputs.iter().find(|(k, _)| k == lvl) {
+                            let txt = ent.update(cx, |inp, _| inp.text().trim().to_string());
+                            let final_val = if txt.is_empty() { default_val.to_string() } else { txt };
+                            resolved_thinking_map.insert(lvl.to_string(), Value::String(final_val));
+                        }
                     }
                 }
-            }
 
-            if draft.force_adaptive_thinking {
-                let mut compat_obj = draft.raw_compat.clone().unwrap_or_default();
-                compat_obj.insert("forceAdaptiveThinking".into(), Value::Bool(true));
-                compat_obj.insert("supportsTemperature".into(), Value::Bool(false));
-                m_obj.insert("compat".into(), Value::Object(compat_obj));
-
-                if resolved_thinking_map.is_empty() {
-                    resolved_thinking_map.insert("xhigh".into(), Value::String("xhigh".into()));
-                    resolved_thinking_map.insert("max".into(), Value::String("max".into()));
-                    resolved_thinking_map.insert("minimal".into(), Value::String("low".into()));
-                }
-                m_obj.insert("thinkingLevelMap".into(), Value::Object(resolved_thinking_map));
-            } else {
-                if let Some(mut compat_obj) = draft.raw_compat.clone() {
-                    compat_obj.remove("forceAdaptiveThinking");
-                    if !compat_obj.is_empty() {
-                        m_obj.insert("compat".into(), Value::Object(compat_obj));
+                if tool == ToolId::OpenCode {
+                    resolved_thinking_map.retain(|_, v| !v.is_null());
+                    if draft.reasoning {
+                        m_obj.insert(
+                            "thinkingLevelMap".into(),
+                            Value::Object(resolved_thinking_map),
+                        );
                     }
-                }
-                if draft.reasoning && !resolved_thinking_map.is_empty() {
+                } else if draft.force_adaptive_thinking {
+                    let mut compat_obj = draft.raw_compat.clone().unwrap_or_default();
+                    compat_obj.insert("forceAdaptiveThinking".into(), Value::Bool(true));
+                    compat_obj.insert("supportsTemperature".into(), Value::Bool(false));
+                    m_obj.insert("compat".into(), Value::Object(compat_obj));
+
+                    if resolved_thinking_map.is_empty() {
+                        resolved_thinking_map.insert("xhigh".into(), Value::String("xhigh".into()));
+                        resolved_thinking_map.insert("max".into(), Value::String("max".into()));
+                        resolved_thinking_map.insert("minimal".into(), Value::String("low".into()));
+                    }
                     m_obj.insert("thinkingLevelMap".into(), Value::Object(resolved_thinking_map));
+                } else {
+                    if let Some(mut compat_obj) = draft.raw_compat.clone() {
+                        compat_obj.remove("forceAdaptiveThinking");
+                        if !compat_obj.is_empty() {
+                            m_obj.insert("compat".into(), Value::Object(compat_obj));
+                        }
+                    }
+                    if draft.reasoning && !resolved_thinking_map.is_empty() {
+                        m_obj.insert("thinkingLevelMap".into(), Value::Object(resolved_thinking_map));
+                    }
                 }
             }
             pi_models_json.push(Value::Object(m_obj));
         }
 
-        if pi_models_json.is_empty() {
+        if matches!(tool, ToolId::Pi | ToolId::OhMyPi) && pi_models_json.is_empty() {
             let msg = i.t("tool_dialog.please_configure_at_least").to_string();
             ws.ui.toast(msg, true);
             cx.notify();
@@ -5860,11 +7046,9 @@ pub(super) fn save_provider(
                 if !cw.is_empty() {
                     obj.insert("contextWindow".to_string(), Value::String(cw));
                 }
-                if !reasoning.is_empty() {
-                    let levels: Vec<Value> = reasoning
-                        .split(',')
-                        .map(|s| Value::String(s.trim().to_string()))
-                        .collect();
+                let canonical = parse_codex_reasoning_levels(reasoning);
+                if !canonical.is_empty() {
+                    let levels: Vec<Value> = canonical.into_iter().map(Value::String).collect();
                     obj.insert("reasoningLevels".to_string(), Value::Array(levels));
                 }
                 codex_catalog_models_json.push(Value::Object(obj));
@@ -5955,20 +7139,60 @@ pub(super) fn save_provider(
                     name_txt.clone(),
                     category.clone(),
                 );
-                if is_pi {
-                    let key = if !pi_provider_key_txt.is_empty() {
-                        pi_provider_key_txt.clone()
+                if is_pi
+                    || matches!(
+                        tool,
+                        ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::ClaudeDesktop
+                    )
+                {
+                    let base_key: String = if !pi_provider_key_txt.is_empty() {
+                        pi_provider_key_txt
+                            .to_lowercase()
+                            .chars()
+                            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                            .collect()
                     } else {
-                        name_txt.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '-').collect()
+                        name_txt
+                            .to_lowercase()
+                            .chars()
+                            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                            .collect()
                     };
-                    let key = if key.is_empty() { "custom".to_string() } else { key };
-                    p.id = format!("{}:{}", if tool == ToolId::Pi { "pi" } else { "omp" }, key);
+                    let base_key = if base_key.is_empty() {
+                        "custom".to_string()
+                    } else {
+                        base_key
+                    };
+                    let prefix = match tool {
+                        ToolId::Pi => "pi:",
+                        ToolId::OhMyPi => "omp:",
+                        ToolId::Hermes => "hermes:",
+                        ToolId::Dsh => "dsh:",
+                        ToolId::ClaudeDesktop => "cd:",
+                        _ => "",
+                    };
+                    let mut candidate = format!("{prefix}{base_key}");
+                    let mut suffix = 2usize;
+                    while section.providers.iter().any(|existing_p| existing_p.id == candidate) {
+                        candidate = format!("{prefix}{base_key}-{suffix}");
+                        suffix += 1;
+                    }
+                    p.id = candidate;
                 }
                 p.settings_config = settings_txt.clone();
                 p.notes = (!notes_txt.is_empty()).then(|| notes_txt.clone());
                 p.website_url = (!website_txt.is_empty()).then(|| website_txt.clone());
                 p.set_meta(&meta);
-                if should_apply_new {
+                if should_apply_new
+                    || matches!(
+                        tool,
+                        ToolId::OpenCode
+                            | ToolId::OpenClaw
+                            | ToolId::OhMyPi
+                            | ToolId::Hermes
+                            | ToolId::Dsh
+                    )
+                {
                     p.is_applied = true;
                 }
                 saved_target_id = p.id.clone();
@@ -6003,24 +7227,110 @@ pub(super) fn save_provider(
             ws.ui.pi_extensions = None;
         }
     } else if tool == ToolId::OhMyPi {
-        let omp_target_id = editing_id.clone().unwrap_or_else(|| {
-            let key = if !pi_provider_key_txt.is_empty() {
-                pi_provider_key_txt.clone()
-            } else {
-                name_txt.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '-').collect()
-            };
-            let key = if key.is_empty() { "custom".to_string() } else { key };
-            format!("omp:{key}")
-        });
-        let _ = ws.store.update(|store| {
-            if let Some(p) = store.tool_mut(ToolId::OhMyPi).providers.iter_mut().find(|p| p.id == omp_target_id) {
-                p.is_applied = true;
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store.tool_mut(ToolId::OhMyPi).providers.iter_mut().find(|p| p.id == saved_target_id) {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
+            if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == saved_target_id).cloned() {
+                let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&ws.paths);
+                let _ = aitoolplus_core::oh_my_pi::apply_provider(&omp_paths, &saved);
             }
-        });
-        ws.persist_store();
-        if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == omp_target_id).cloned() {
-            let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&ws.paths);
-            let _ = aitoolplus_core::oh_my_pi::apply_provider(&omp_paths, &saved);
+        }
+    } else if tool == ToolId::OpenClaw {
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store.tool_mut(ToolId::OpenClaw).providers.iter_mut().find(|p| p.id == saved_target_id) {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
+            if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == saved_target_id).cloned() {
+                let _ = aitoolplus_core::adapters::openclaw::set_provider_enabled(&ws.paths, &saved, true);
+            }
+        }
+    } else if tool == ToolId::OpenCode {
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store
+                    .tool_mut(ToolId::OpenCode)
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == saved_target_id)
+                {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
+            if let Some(saved) = ws
+                .store
+                .store()
+                .tool(ToolId::OpenCode)
+                .providers
+                .iter()
+                .find(|p| p.id == saved_target_id)
+                .cloned()
+            {
+                let _ = aitoolplus_core::adapters::opencode::set_provider_enabled(
+                    &ws.paths,
+                    &saved,
+                    true,
+                );
+            }
+        }
+    } else if tool == ToolId::Hermes {
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store
+                    .tool_mut(ToolId::Hermes)
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == saved_target_id)
+                {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
+            if let Some(saved) = ws
+                .store
+                .store()
+                .tool(ToolId::Hermes)
+                .providers
+                .iter()
+                .find(|p| p.id == saved_target_id)
+                .cloned()
+            {
+                let h_paths = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&ws.paths);
+                let _ = aitoolplus_core::hermes::set_provider_enabled(&h_paths, &saved, true);
+            }
+        }
+    } else if tool == ToolId::Dsh {
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store
+                    .tool_mut(ToolId::Dsh)
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == saved_target_id)
+                {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
+            if let Some(saved) = ws
+                .store
+                .store()
+                .tool(ToolId::Dsh)
+                .providers
+                .iter()
+                .find(|p| p.id == saved_target_id)
+                .cloned()
+            {
+                let d_paths = aitoolplus_core::dsh::DshRuntimePaths::from_paths(&ws.paths);
+                let _ = aitoolplus_core::dsh::set_provider_enabled(&d_paths, &saved, true);
+            }
         }
     } else if was_applied || should_apply_new {
         let common = ws.store.store().tool(tool).common_config.clone();
@@ -6171,7 +7481,7 @@ mod tests {
         );
         let built = build_provider_settings(&form).expect("build grok");
         let v: Value = serde_json::from_str(&built).expect("json");
-        let toml_str = v["toml"].as_str().expect("toml");
+        let toml_str = v["config"].as_str().expect("config");
         let doc = toml_str.parse::<toml_edit::DocumentMut>().expect("parse toml");
         assert_eq!(doc["models"]["default"].as_str(), Some("custom"));
         let entry = doc["model"]["custom"].as_table().expect("model.custom");
@@ -6215,57 +7525,72 @@ mod tests {
 
     #[test]
     fn dsh_build_and_extract_writes_options_and_models_map() {
-        let form = empty_form(
+        let mut form = empty_form(
             ToolId::Dsh,
             "MyDsh",
             "https://dsh.example/v1",
             "sk-dsh",
-            "deepseek-chat",
-            "{}",
+            "",
+            r#"{"_providerKey":"my-dsh","baseUrl":"https://old"}"#,
         );
+        form.pi_api_format = "anthropic-messages".into();
+        let models = vec![
+            serde_json::json!({"id": "claude-sonnet-4-6", "name": "Sonnet 4.6", "contextWindow": 200000}),
+            serde_json::json!({"id": "claude-opus-4-6", "name": "Opus 4.6"}),
+        ];
+        form.pi_models = &models;
         let built = build_provider_settings(&form).expect("build dsh");
         let v: Value = serde_json::from_str(&built).expect("json");
+        assert!(v.get("_providerKey").is_none());
+        assert!(v.get("baseUrl").is_none());
         assert_eq!(v["name"], "MyDsh");
-        assert_eq!(v["api"], "openai-completions");
+        assert_eq!(v["api"], "anthropic-messages");
         assert_eq!(v["options"]["baseURL"], "https://dsh.example/v1");
         assert_eq!(v["options"]["apiKey"], "sk-dsh");
-        assert_eq!(v["defaultModel"], "deepseek-chat");
-        assert!(v["models"]["deepseek-chat"].is_object());
+        assert_eq!(v["defaultModel"], "claude-sonnet-4-6");
+        assert_eq!(v["models"]["claude-sonnet-4-6"]["limit"]["context"], 200000);
+        assert_eq!(v["models"]["claude-opus-4-6"]["name"], "Opus 4.6");
 
         let extracted = extract_provider_config(ToolId::Dsh, &built);
         assert_eq!(extracted.base_url, "https://dsh.example/v1");
         assert_eq!(extracted.api_key, "sk-dsh");
-        assert_eq!(extracted.model, "deepseek-chat");
+        assert_eq!(extracted.api_format, "anthropic");
+        assert_eq!(extracted.model, "claude-sonnet-4-6");
     }
 
     #[test]
     fn hermes_gemini_and_claude_desktop_build_valid_fields() {
-        let hermes_form = empty_form(
+        let mut hermes_form = empty_form(
             ToolId::Hermes,
             "MyHermes",
             "https://hermes.example/v1",
             "sk-h",
-            "hermes-model",
-            "{}",
+            "",
+            r#"{"_providerKey":"my-h","baseUrl":"https://old"}"#,
         );
-        let hv: Value = serde_json::from_str(&build_provider_settings(&hermes_form).unwrap()).unwrap();
+        hermes_form.pi_api_format = "anthropic_messages".into();
+        let h_models = vec![
+            serde_json::json!({"id": "hermes-1", "contextWindow": 131072}),
+            serde_json::json!({"id": "hermes-2"}),
+        ];
+        hermes_form.pi_models = &h_models;
+        let h_built = build_provider_settings(&hermes_form).unwrap();
+        let hv: Value = serde_json::from_str(&h_built).unwrap();
+        assert!(hv.get("_providerKey").is_none());
+        assert!(hv.get("baseUrl").is_none());
         assert_eq!(hv["name"], "MyHermes");
         assert_eq!(hv["base_url"], "https://hermes.example/v1");
+        assert_eq!(hv["api_key"], "sk-h");
+        assert_eq!(hv["api_mode"], "anthropic_messages");
+        assert_eq!(hv["model"], "hermes-1");
+        assert_eq!(hv["models"]["hermes-1"]["context_length"], 131072);
+        assert!(hv["models"]["hermes-2"].is_object());
+        let h_ext = extract_provider_config(ToolId::Hermes, &h_built);
+        assert_eq!(h_ext.base_url, "https://hermes.example/v1");
+        assert_eq!(h_ext.api_key, "sk-h");
+        assert_eq!(h_ext.api_format, "anthropic");
 
-        let gemini_form = empty_form(
-            ToolId::GeminiCli,
-            "MyGemini",
-            "https://gemini.example",
-            "gm-key",
-            "gemini-2.5-pro",
-            "{}",
-        );
-        let gv: Value = serde_json::from_str(&build_provider_settings(&gemini_form).unwrap()).unwrap();
-        assert_eq!(gv["env"]["GEMINI_API_KEY"], "gm-key");
-        assert_eq!(gv["env"]["GOOGLE_GEMINI_BASE_URL"], "https://gemini.example");
-        assert_eq!(gv["env"]["GEMINI_MODEL"], "gemini-2.5-pro");
-
-        let cd_form = empty_form(
+        let mut cd_form = empty_form(
             ToolId::ClaudeDesktop,
             "MyCD",
             "https://cd.example",
@@ -6273,9 +7598,268 @@ mod tests {
             "claude-sonnet-4-5",
             "{}",
         );
-        let cdv: Value = serde_json::from_str(&build_provider_settings(&cd_form).unwrap()).unwrap();
+        cd_form.opus_model = "claude-opus-4-6";
+        cd_form.opus_name = "Opus 4.6";
+        cd_form.opus_1m = true;
+        let cd_built = build_provider_settings(&cd_form).unwrap();
+        let cdv: Value = serde_json::from_str(&cd_built).unwrap();
         assert_eq!(cdv["inferenceGatewayBaseUrl"], "https://cd.example");
+        assert_eq!(cdv["inferenceGatewayApiKey"], "sk-cd");
         assert_eq!(cdv["inferenceModels"][0], "claude-sonnet-4-5");
+        assert_eq!(cdv["inferenceModels"][1]["name"], "claude-opus-4-6");
+        assert_eq!(cdv["inferenceModels"][1]["labelOverride"], "Opus 4.6");
+        assert_eq!(cdv["inferenceModels"][1]["supports1m"], true);
+        let cd_ext = extract_provider_config(ToolId::ClaudeDesktop, &cd_built);
+        assert_eq!(cd_ext.base_url, "https://cd.example");
+        assert_eq!(cd_ext.api_key, "sk-cd");
+        assert_eq!(cd_ext.model, "claude-sonnet-4-5");
+    }
+
+    #[test]
+    fn opencode_build_and_extract_writes_npm_options_headers_and_multi_models() {
+        let mut form = empty_form(
+            ToolId::OpenCode,
+            "gt-token",
+            "https://gt-token.zhuziplay.com/v1",
+            "sk-oc-123",
+            "",
+            r#"{"provider":"custom","base_url":"https://old","options":{"timeout":600000},"models":{"gpt-5.4":{"variants":{"high":{"reasoningEffort":"high"}}}}}"#,
+        );
+        form.pi_api_format = "@ai-sdk/openai-compatible".into();
+        let models = vec![
+            serde_json::json!({
+                "id": "gpt-5.4",
+                "name": "GPT-5.4",
+                "contextWindow": 272000,
+                "maxTokens": 128000,
+                "reasoning": true,
+                "input": ["text", "image"]
+            }),
+            serde_json::json!({
+                "id": "claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6"
+            }),
+        ];
+        form.pi_models = &models;
+        let headers = vec![("X-Custom".to_string(), "val1".to_string())];
+        form.headers_map = &headers;
+
+        let built = build_provider_settings(&form).expect("build opencode");
+        let v: Value = serde_json::from_str(&built).expect("json");
+        assert!(v.get("provider").is_none());
+        assert!(v.get("base_url").is_none());
+        assert!(v.get("baseUrl").is_none());
+        assert!(v.get("apiKey").is_none());
+        assert_eq!(v["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(v["options"]["baseURL"], "https://gt-token.zhuziplay.com/v1");
+        assert_eq!(v["options"]["apiKey"], "sk-oc-123");
+        assert_eq!(v["options"]["timeout"], 600000);
+        assert_eq!(v["options"]["headers"]["X-Custom"], "val1");
+        assert_eq!(v["models"]["gpt-5.4"]["name"], "GPT-5.4");
+        assert_eq!(v["models"]["gpt-5.4"]["limit"]["context"], 272000);
+        assert_eq!(v["models"]["gpt-5.4"]["limit"]["output"], 128000);
+        assert_eq!(v["models"]["gpt-5.4"]["variants"]["high"]["reasoningEffort"], "high");
+        assert_eq!(v["models"]["claude-sonnet-4-6"]["name"], "Claude Sonnet 4.6");
+
+        let extracted = extract_provider_config(ToolId::OpenCode, &built);
+        assert_eq!(extracted.base_url, "https://gt-token.zhuziplay.com/v1");
+        assert_eq!(extracted.api_key, "sk-oc-123");
+        assert_eq!(extracted.api_format, "openai");
+        assert!(!extracted.model.is_empty());
+    }
+
+    #[test]
+    fn openclaw_build_and_extract_writes_api_models_and_strips_legacy() {
+        let mut form = empty_form(
+            ToolId::OpenClaw,
+            "MyClaw",
+            "https://claw.example/v1",
+            "sk-claw",
+            "",
+            r#"{"base_url":"https://old","api_key":"sk-old","model":"old-m"}"#,
+        );
+        form.pi_api_format = "anthropic-messages".into();
+        let models = vec![
+            serde_json::json!({"id": "claude-sonnet-4-6", "name": "Sonnet 4.6"}),
+            serde_json::json!({"id": "claude-opus-4-6", "name": "Opus 4.6"}),
+        ];
+        form.pi_models = &models;
+        let built = build_provider_settings(&form).expect("build openclaw");
+        let v: Value = serde_json::from_str(&built).unwrap();
+        assert!(v.get("base_url").is_none());
+        assert!(v.get("api_key").is_none());
+        assert!(v.get("model").is_none());
+        assert_eq!(v["baseUrl"], "https://claw.example/v1");
+        assert_eq!(v["apiKey"], "sk-claw");
+        assert_eq!(v["api"], "anthropic-messages");
+        assert_eq!(v["models"].as_array().map(|a| a.len()), Some(2));
+
+        let extracted = extract_provider_config(ToolId::OpenClaw, &built);
+        assert_eq!(extracted.base_url, "https://claw.example/v1");
+        assert_eq!(extracted.api_key, "sk-claw");
+    }
+
+    #[test]
+    fn opencode_thinking_variants_infer_build_and_roundtrip() {
+        let (inferred, adaptive) = infer_pi_thinking_profile("gpt-6.2-astra", "@ai-sdk/openai-compatible")
+            .expect("gpt-6.2-astra should infer thinking levels for OpenCode");
+        assert!(!adaptive);
+        assert_eq!(inferred.get("xhigh").and_then(Value::as_str), Some("xhigh"));
+        assert_eq!(inferred.get("max").and_then(Value::as_str), Some("max"));
+
+        // 1. OpenAI Compatible -> reasoningEffort variants
+        let mut form = empty_form(
+            ToolId::OpenCode,
+            "gt-token",
+            "https://gt-token.zhuziplay.com/v1",
+            "sk-oc",
+            "",
+            "{}",
+        );
+        form.pi_api_format = "@ai-sdk/openai-compatible".into();
+        let models = vec![serde_json::json!({
+            "id": "gpt-6.2-astra",
+            "name": "gpt-6.2-astra",
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "max": "max"
+            }
+        })];
+        form.pi_models = &models;
+        let built = build_provider_settings(&form).unwrap();
+        let v: Value = serde_json::from_str(&built).unwrap();
+        let m = &v["models"]["gpt-6.2-astra"];
+        assert_eq!(m["reasoning"], true);
+        assert_eq!(m["variants"]["low"]["reasoningEffort"], "low");
+        assert_eq!(m["variants"]["xhigh"]["reasoningEffort"], "xhigh");
+        assert_eq!(m["variants"]["max"]["reasoningEffort"], "max");
+
+        let parsed_tm = parse_opencode_variants_to_thinking_map(m).expect("roundtrip variants");
+        assert_eq!(parsed_tm.get("xhigh").and_then(Value::as_str), Some("xhigh"));
+        assert_eq!(parsed_tm.get("max").and_then(Value::as_str), Some("max"));
+
+        // 2. OpenAI Responses & Anthropic & Google variants
+        form.pi_api_format = "@ai-sdk/openai".into();
+        let built_openai = build_provider_settings(&form).unwrap();
+        let v_oai: Value = serde_json::from_str(&built_openai).unwrap();
+        assert_eq!(v_oai["models"]["gpt-6.2-astra"]["variants"]["xhigh"]["reasoningEffort"], "xhigh");
+        assert_eq!(v_oai["models"]["gpt-6.2-astra"]["variants"]["xhigh"]["reasoningSummary"], "auto");
+
+        form.pi_api_format = "@ai-sdk/anthropic".into();
+        let built_ant = build_provider_settings(&form).unwrap();
+        let v_ant: Value = serde_json::from_str(&built_ant).unwrap();
+        assert_eq!(v_ant["models"]["gpt-6.2-astra"]["variants"]["max"]["effort"], "max");
+
+        form.pi_api_format = "@ai-sdk/google".into();
+        let built_goog = build_provider_settings(&form).unwrap();
+        let v_goog: Value = serde_json::from_str(&built_goog).unwrap();
+        assert_eq!(
+            v_goog["models"]["gpt-6.2-astra"]["variants"]["high"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
+
+        // 3. Clearing thinkingLevelMap removes stale variants cleanly
+        let reset_models = vec![serde_json::json!({
+            "id": "gpt-6.2-astra",
+            "name": "gpt-6.2-astra",
+            "reasoning": true,
+            "thinkingLevelMap": {}
+        })];
+        form.pi_models = &reset_models;
+        form.raw_settings_json = &built;
+        let built_reset = build_provider_settings(&form).unwrap();
+        let v_reset: Value = serde_json::from_str(&built_reset).unwrap();
+        assert!(v_reset["models"]["gpt-6.2-astra"].get("variants").is_none());
+    }
+
+    #[test]
+    fn codex_reasoning_effort_max_default_clear_and_catalog_helpers() {
+        let catalog = vec![serde_json::json!({
+            "displayName": "GPT-6.2 Astra",
+            "model": "gpt-6.2-astra",
+            "contextWindow": "272000",
+            "reasoningLevels": ["low", "medium", "high", "xhigh", "max"]
+        })];
+        let mut form = empty_form(
+            ToolId::Codex,
+            "CodexMax",
+            "https://codex.example/v1",
+            "sk-codex-max",
+            "gpt-6.2-astra",
+            "{}",
+        );
+        form.codex_reasoning_effort = "max";
+        form.codex_catalog_models = &catalog;
+
+        let built = build_provider_settings(&form).expect("build codex max");
+        let parsed: Value = serde_json::from_str(&built).unwrap();
+        let toml_str = parsed["config"].as_str().unwrap();
+        let doc = toml_str.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("max"));
+        assert_eq!(
+            parsed["modelCatalog"]["models"][0]["reasoningLevels"],
+            serde_json::json!(["low", "medium", "high", "xhigh", "max"])
+        );
+
+        let extracted = extract_provider_config(ToolId::Codex, &built);
+        assert_eq!(extracted.codex_reasoning_effort, "max");
+
+        // Switching back to "default" clears model_reasoning_effort
+        form.raw_settings_json = &built;
+        form.codex_reasoning_effort = "default";
+        let cleared = build_provider_settings(&form).unwrap();
+        let cleared_v: Value = serde_json::from_str(&cleared).unwrap();
+        let cleared_doc = cleared_v["config"]
+            .as_str()
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        assert!(cleared_doc.get("model_reasoning_effort").is_none());
+
+        // Helper functions: toggle, merge, infer
+        let toggled = toggle_codex_reasoning_level("medium,high", "max");
+        assert_eq!(toggled, "medium,high,max");
+        let toggled_off = toggle_codex_reasoning_level(&toggled, "medium");
+        assert_eq!(toggled_off, "high,max");
+        let merged = merge_codex_reasoning_levels("none", &["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(merged, "none,low,medium,high,xhigh,max");
+        assert_eq!(
+            infer_codex_reasoning_levels("gpt-6.2-astra"),
+            "low,medium,high,xhigh,max"
+        );
+        assert_eq!(
+            infer_codex_reasoning_levels("gpt-5.4"),
+            "none,low,medium,high,xhigh"
+        );
+    }
+
+    #[test]
+    fn dsh_reasoning_effort_build_extract_and_clear() {
+        let mut form = empty_form(
+            ToolId::Dsh,
+            "DshMax",
+            "https://dsh.example/v1",
+            "sk-dsh",
+            "gpt-6.2-astra",
+            "{}",
+        );
+        form.codex_reasoning_effort = "max";
+        let built = build_provider_settings(&form).expect("build dsh max");
+        let v: Value = serde_json::from_str(&built).unwrap();
+        assert_eq!(v["reasoningEffort"], "max");
+
+        let extracted = extract_provider_config(ToolId::Dsh, &built);
+        assert_eq!(extracted.codex_reasoning_effort, "max");
+
+        form.raw_settings_json = &built;
+        form.codex_reasoning_effort = "default";
+        let cleared = build_provider_settings(&form).unwrap();
+        let cleared_v: Value = serde_json::from_str(&cleared).unwrap();
+        assert!(cleared_v.get("reasoningEffort").is_none());
     }
 }
 

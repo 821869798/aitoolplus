@@ -16,7 +16,6 @@ pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
 pub mod dsh;
-pub mod gemini_cli;
 pub mod grok;
 pub mod hermes;
 pub mod kimi;
@@ -115,7 +114,6 @@ pub fn adapter_for(tool: ToolId) -> Box<dyn ToolAdapter> {
         ToolId::ClaudeCode => Box::new(claude_code::ClaudeCodeAdapter),
         ToolId::Agents => Box::new(AgentsAdapter),
         ToolId::Codex => Box::new(codex::CodexAdapter),
-        ToolId::GeminiCli => Box::new(gemini_cli::GeminiCliAdapter),
         ToolId::Grok => Box::new(grok::GrokAdapter),
         ToolId::Kimi => Box::new(kimi::KimiAdapter),
         ToolId::OpenCode => Box::new(opencode::OpenCodeAdapter),
@@ -125,6 +123,23 @@ pub fn adapter_for(tool: ToolId) -> Box<dyn ToolAdapter> {
         ToolId::ClaudeDesktop => Box::new(claude_desktop::ClaudeDesktopAdapter),
         ToolId::Hermes => Box::new(hermes::HermesAdapter),
         ToolId::Dsh => Box::new(dsh::DshAdapter),
+    }
+}
+
+/// Deep-merge `patch` into `base` (objects recurse, leaves replace).
+pub fn merge_json_value(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                match b.get_mut(k) {
+                    Some(existing) => merge_json_value(existing, v),
+                    None => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
     }
 }
 

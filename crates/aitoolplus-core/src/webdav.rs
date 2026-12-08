@@ -485,9 +485,9 @@ mod tests {
         std::fs::create_dir_all(&claude_dir).unwrap();
         std::fs::write(claude_dir.join("settings.json"), r#"{"claude_test":true}"#).unwrap();
 
-        let gemini_dir = paths.tool_root(crate::tools::ToolId::GeminiCli);
-        std::fs::create_dir_all(&gemini_dir).unwrap();
-        std::fs::write(gemini_dir.join("oauth_creds.json"), r#"{"access_token":"at_test"}"#).unwrap();
+        let pi_dir = paths.tool_root(crate::tools::ToolId::Pi);
+        std::fs::create_dir_all(&pi_dir).unwrap();
+        std::fs::write(pi_dir.join("auth.json"), r#"{"access_token":"at_test"}"#).unwrap();
 
         let local_backup_file = temp_dir.path().join("aitoolplus-test-backup.zip");
         let backup_report = crate::backup::create_backup(&paths, &settings, &local_backup_file)
@@ -523,7 +523,7 @@ mod tests {
         println!("Manifest has {} entries", manifest.entries.len());
         assert!(manifest.entries.iter().any(|e| e.restore_target == "appdata/antigravity_accounts.json"));
         assert!(manifest.entries.iter().any(|e| e.restore_target == "appdata/store.json"));
-        assert!(manifest.entries.iter().any(|e| e.restore_target == "home/.gemini/oauth_creds.json"));
+        assert!(manifest.entries.iter().any(|e| e.restore_target == "home/.pi/agent/auth.json"));
 
         // 8. Restore to new target
         println!("8. Restoring to clean target directory...");
@@ -544,7 +544,7 @@ mod tests {
         let restored_store = std::fs::read_to_string(restore_paths.store_file()).unwrap();
         assert!(restored_store.contains("test_store"));
 
-        let restored_oauth = std::fs::read_to_string(restore_paths.home.join(".gemini").join("oauth_creds.json")).unwrap();
+        let restored_oauth = std::fs::read_to_string(restore_paths.home.join(".pi").join("agent").join("auth.json")).unwrap();
         assert!(restored_oauth.contains("at_test"));
 
         println!("All restored contents match perfectly!");

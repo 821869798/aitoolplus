@@ -21,7 +21,6 @@ use crate::usage::SessionSyncResult;
 pub(crate) const INPUT_TOKEN_SEMANTICS_FRESH: i64 = 2;
 const SESSION_PROXY_DEDUP_WINDOW_SECONDS: i64 = 120;
 const MAX_LABEL_BYTES: usize = 256;
-const MAX_JSON_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH: usize = 10;
 
 // ---------------------------------------------------------------------------
@@ -1059,30 +1058,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     }
     ingest_antigravity_dbs(conn, &pricing, &paths.home, &cursors, &mut in_tx, &mut report);
 
-    // 6. Gemini CLI (~/.gemini/tmp/*/chats/session-*.{json,jsonl})
-    let gemini_tmp = paths.home.join(".gemini").join("tmp");
-    if let Ok(projects) = fs::read_dir(&gemini_tmp) {
-        for proj in projects.flatten() {
-            let chats = proj.path().join("chats");
-            if !chats.is_dir() {
-                continue;
-            }
-            for path in collect_files(&chats, &["json", "jsonl"], &[], true) {
-                let is_session = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("session-"));
-                if !is_session {
-                    continue;
-                }
-                sync_file_step(conn, &cursors, &mut in_tx, &path, None, &mut report, |_, _, rep| {
-                    ingest_gemini_session(conn, &pricing, &path, rep)
-                });
-            }
-        }
-    }
-
-    // 7. OpenCode (SQLite opencode.db V1/V2 + legacy storage/message JSON fallback)
+    // 6. OpenCode (SQLite opencode.db V1/V2 + legacy storage/message JSON fallback)
     let mut found_opencode_db = false;
     for db_path in opencode_db_candidates(paths) {
         if db_path.is_file() {
@@ -3101,149 +3077,7 @@ fn ingest_antigravity_dbs(
 }
 
 // ---------------------------------------------------------------------------
-// 5. Gemini CLI (.json & .jsonl)
-// ---------------------------------------------------------------------------
-
-fn ingest_gemini_session(
-    conn: &Connection,
-    pricing: &PricingTable,
-    path: &Path,
-    report: &mut SessionSyncResult,
-) -> i64 {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let meta_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    if meta_len > MAX_JSON_FILE_BYTES {
-        return 0;
-    }
-
-    let mut session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("gemini")
-        .to_string();
-    let mut messages: Vec<Value> = Vec::new();
-    let mut line_num: i64 = 0;
-
-    if ext == "json" {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return 0;
-        };
-        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
-            return 0;
-        };
-        if let Some(sid) = nonempty_str(doc.get("sessionId")) {
-            session_id = sid.to_string();
-        }
-        if let Some(arr) = doc.get("messages").and_then(Value::as_array) {
-            messages = arr.clone();
-            line_num = messages.len() as i64;
-        }
-    } else if ext == "jsonl" {
-        let Ok(file) = File::open(path) else {
-            return 0;
-        };
-        let mut by_id: HashMap<String, Value> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            line_num += 1;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            if let Some(sid) = nonempty_str(v.get("sessionId")) {
-                session_id = sid.to_string();
-            }
-            // Gemini CLI 0.36+ emits replay records: top-level `{id, type: "gemini", tokens, ...}`
-            // or `$set`/patch events or `session_metadata`. Track message objects with `type == "gemini"`.
-            let target = v.get("message").unwrap_or(&v);
-            if target.get("type").and_then(Value::as_str) == Some("gemini")
-                || target.get("role").and_then(Value::as_str) == Some("model")
-            {
-                let key = nonempty_str(target.get("id"))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("line-{line_num}"));
-                if !by_id.contains_key(&key) {
-                    order.push(key.clone());
-                }
-                by_id.insert(key, target.clone());
-            }
-        }
-        for k in order {
-            if let Some(m) = by_id.remove(&k) {
-                messages.push(m);
-            }
-        }
-    }
-
-    for (idx, msg) in messages.iter().enumerate() {
-        let mtype = msg
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| msg.get("role").and_then(Value::as_str))
-            .unwrap_or("");
-        if !matches!(mtype, "gemini" | "model" | "assistant") {
-            continue;
-        }
-        let Some(tokens) = msg.get("tokens").or_else(|| msg.get("usageMetadata")) else {
-            continue;
-        };
-        let raw_inp = get_u32(tokens, &["input", "promptTokenCount"]);
-        let cached = get_u32(tokens, &["cached", "cachedContentTokenCount"]);
-        let out_main = get_u32(tokens, &["output", "candidatesTokenCount"]);
-        let thoughts = get_u32(tokens, &["thoughts", "thoughtsTokenCount"]);
-        let tool_t = get_u32(tokens, &["tool", "toolUsePromptTokenCount"]);
-        let out = out_main.saturating_add(thoughts).saturating_add(tool_t);
-        if raw_inp == 0 && out == 0 && cached == 0 {
-            continue;
-        }
-        let fresh_inp = raw_inp.saturating_sub(cached);
-        let msg_id = nonempty_str(msg.get("id"))
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("msg-{idx}"));
-        let model = nonempty_str(msg.get("model"))
-            .unwrap_or("gemini-2.5-pro")
-            .to_string();
-        let created_at = msg
-            .get("timestamp")
-            .and_then(parse_any_timestamp)
-            .unwrap_or_else(|| Local::now().timestamp());
-
-        let rec = UsageRecord {
-            request_id: format!("gemini_session:{session_id}:{msg_id}"),
-            alternate_request_ids: vec![format!("gemini:{msg_id}")],
-            dedup_namespace: None,
-            semantic_id: None,
-            has_entry_id: true,
-            provider_id: "_gemini_session".to_string(),
-            app_type: "gemini".to_string(),
-            model: model.clone(),
-            request_model: model,
-            fresh_input_tokens: fresh_inp,
-            output_tokens: out,
-            cache_read_tokens: cached,
-            cache_creation_tokens: 0,
-            cache_creation_1h_tokens: 0,
-            explicit_cost: None,
-            status_code: 200,
-            error_message: None,
-            session_id: Some(session_id.clone()),
-            provider_type: "gemini_session",
-            data_source: "gemini_session",
-            is_streaming: true,
-            created_at,
-            update_if_higher_output: true,
-        };
-        let _ = insert_or_update_record(conn, pricing, &rec, report);
-    }
-
-    line_num
-}
-
-// ---------------------------------------------------------------------------
-// 6. OpenCode (SQLite V1/V2 + JSON storage fallback)
+// 5. OpenCode (SQLite V1/V2 + JSON storage fallback)
 // ---------------------------------------------------------------------------
 
 fn opencode_storage_candidates(paths: &Paths) -> Vec<PathBuf> {
@@ -5221,32 +5055,7 @@ mod tests {
         let paths = Paths::new(home.clone(), app_data);
         let db = UsageDb::open(&paths).unwrap();
 
-        // Pre-seed legacy Gemini row
-        {
-            let conn = db.connect().unwrap();
-            conn.execute(
-                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, input_tokens, output_tokens, cache_read_tokens, total_cost_usd, status_code, created_at, data_source)
-                 VALUES ('gemini:gem-legacy', '_gemini_session', 'gemini', 'gemini-2.0-flash', 100, 10, 0, '0.000014', 200, 1794650000, 'gemini_session')",
-                [],
-            )
-            .unwrap();
-        }
-
-        // 1. Gemini CLI (.json + .jsonl)
-        let chats = home.join(".gemini").join("tmp").join("proj-g").join("chats");
-        fs::create_dir_all(&chats).unwrap();
-        fs::write(
-            chats.join("session-1.json"),
-            r#"{"sessionId":"gem-s1","messages":[{"id":"gem-legacy","type":"gemini","model":"gemini-2.0-flash","timestamp":"2026-11-14T08:00:00Z","tokens":{"input":100,"output":5,"thoughts":5,"cached":0}},{"id":"gem-2","type":"gemini","model":"gemini-2.0-flash","timestamp":"2026-11-14T08:01:00Z","tokens":{"input":500,"output":40,"thoughts":60,"cached":200}}]}"#,
-        )
-        .unwrap();
-        fs::write(
-            chats.join("session-2.jsonl"),
-            r#"{"sessionId":"gem-s2","id":"gem-3","type":"gemini","model":"gemini-2.0-flash","timestamp":"2026-11-14T08:02:00Z","tokens":{"input":300,"output":20,"thoughts":10,"cached":100}}"#,
-        )
-        .unwrap();
-
-        // 2. OpenCode SQLite DB
+        // 1. OpenCode SQLite DB
         let oc_dir = home.join(".local").join("share").join("opencode");
         fs::create_dir_all(&oc_dir).unwrap();
         let oc_db = oc_dir.join("opencode.db");
@@ -5324,14 +5133,7 @@ mod tests {
         .unwrap();
 
         let rep = db.sync_session_usage(&paths).unwrap();
-        assert_eq!(rep.imported, 8, "2 Gemini + 1 OpenCode + 1 Grok + 1 Kimi + 1 OpenClaw + 1 Hermes + 1 Dsh = 8");
-
-        let gem = db.get_usage_summary(None, None, Some("gemini"), None, None).unwrap();
-        // Pre-seeded 100 fresh + gem-2 (500-200=300 fresh, out=100, cr=200) + gem-3 (300-100=200 fresh, out=30, cr=100)
-        assert_eq!(gem.total_requests, 3);
-        assert_eq!(gem.total_input_tokens, 600);
-        assert_eq!(gem.total_output_tokens, 140);
-        assert_eq!(gem.total_cache_read_tokens, 300);
+        assert_eq!(rep.imported, 6, "1 OpenCode + 1 Grok + 1 Kimi + 1 OpenClaw + 1 Hermes + 1 Dsh = 6");
 
         let oc = db.get_usage_summary(None, None, Some("opencode"), None, None).unwrap();
         assert_eq!(oc.total_requests, 1);

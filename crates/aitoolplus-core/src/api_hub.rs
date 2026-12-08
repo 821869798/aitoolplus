@@ -351,6 +351,29 @@ pub fn provider_endpoint(settings: &Value) -> Option<(String, String)> {
                 return Some((base.into(), key));
             }
         }
+        // Grok stores TOML with [models].default + [model.<key>].
+        if let Some(model_tbl) = doc.get("model").and_then(|m| m.as_table_like()) {
+            let def_key = doc
+                .get("models")
+                .and_then(|m| m.as_table_like())
+                .and_then(|t| t.get("default"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let entry = def_key
+                .and_then(|k| model_tbl.get(k))
+                .or_else(|| model_tbl.iter().next().map(|(_, item)| item))
+                .and_then(|item| item.as_table_like());
+            if let Some(tbl) = entry
+                && let Some(base) = tbl.get("base_url").and_then(|v| v.as_str())
+            {
+                let key = tbl
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                return Some((base.into(), key.into()));
+            }
+        }
     }
 
     // OpenCode stores provider entries under provider.<id>.options.
@@ -371,17 +394,33 @@ pub fn provider_endpoint(settings: &Value) -> Option<(String, String)> {
         }
     }
 
-    // camelCase/snake_case, Claude env shapes, and Gemini env shapes.
+    // Dsh stores per-provider endpoint under options.baseURL + options.apiKey.
+    if let Some(base) = settings
+        .pointer("/options/baseURL")
+        .or_else(|| settings.pointer("/options/base_url"))
+        .and_then(Value::as_str)
+    {
+        let key = settings
+            .pointer("/options/apiKey")
+            .or_else(|| settings.pointer("/options/api_key"))
+            .or_else(|| settings.get("apiKey"))
+            .or_else(|| settings.get("api_key"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return Some((base.into(), key.into()));
+    }
+
+    // camelCase/snake_case, Claude Desktop gateway, and Claude env shapes.
     let base = settings
-        .get("baseUrl")
+        .get("inferenceGatewayBaseUrl")
+        .or_else(|| settings.get("baseUrl"))
         .or_else(|| settings.get("base_url"))
         .or_else(|| settings.get("baseURL"))
         .or_else(|| settings.pointer("/env/ANTHROPIC_BASE_URL"))
-        .or_else(|| settings.pointer("/env/GOOGLE_GEMINI_BASE_URL"))
-        .or_else(|| settings.pointer("/env/GEMINI_BASE_URL"))
         .and_then(Value::as_str)?;
     let key = settings
-        .get("apiKey")
+        .get("inferenceGatewayApiKey")
+        .or_else(|| settings.get("apiKey"))
         .or_else(|| settings.get("api_key"))
         .or_else(|| settings.get("api_keyEnv"))
         .and_then(Value::as_str)
@@ -393,16 +432,6 @@ pub fn provider_endpoint(settings: &Value) -> Option<(String, String)> {
         .or_else(|| {
             settings
                 .pointer("/env/ANTHROPIC_API_KEY")
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            settings
-                .pointer("/env/GEMINI_API_KEY")
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            settings
-                .pointer("/env/GOOGLE_API_KEY")
                 .and_then(Value::as_str)
         })
         .or_else(|| {

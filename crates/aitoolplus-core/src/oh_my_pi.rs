@@ -122,12 +122,30 @@ pub fn import_runtime(
         next += 1;
         let mut record = ProviderRecord::new(name, "custom");
         record.id = stable_id;
+        record.is_applied = true;
         record.sort_index = next;
         record.settings_config = serde_json::to_string_pretty(&json).unwrap_or_default();
         providers.push(record);
         added += 1;
     }
     Ok(added)
+}
+
+pub fn set_provider_enabled(
+    paths: &OmpRuntimePaths,
+    provider: &ProviderRecord,
+    enabled: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let key = provider.id.strip_prefix("omp:").unwrap_or(&provider.id);
+    if enabled {
+        let mut norm = provider.clone();
+        if !norm.id.starts_with("omp:") {
+            norm.id = format!("omp:{key}");
+        }
+        apply_provider(paths, &norm)
+    } else {
+        remove_provider(paths, key)
+    }
 }
 
 /// Apply: upsert `models.yml.<key>` preserving other entries.
@@ -144,13 +162,83 @@ pub fn apply_provider(
     if !matches!(doc, serde_yaml::Value::Mapping(_)) {
         doc = serde_yaml::Value::Mapping(Default::default());
     }
-    let incoming: Value = serde_json::from_str(&provider.settings_config)
+    let mut incoming: Value = serde_json::from_str(&provider.settings_config)
         .map_err(|e| format!("invalid provider JSON: {e}"))?;
+    if let Some(obj) = incoming.as_object_mut() {
+        let legacy_base_url = obj
+            .get("base_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let legacy_api_key = obj
+            .get("api_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let legacy_model = obj
+            .get("model")
+            .or_else(|| obj.get("defaultModel"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        for stale in ["_providerKey", "base_url", "api_key", "model"] {
+            obj.remove(stale);
+        }
+        let has_bu = obj
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_bu && let Some(bu) = legacy_base_url {
+            obj.insert("baseUrl".into(), Value::String(bu));
+        }
+        let has_ak = obj
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_ak && let Some(ak) = legacy_api_key {
+            obj.insert("apiKey".into(), Value::String(ak));
+        }
+        let has_api = obj
+            .get("api")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_api {
+            obj.insert("api".into(), Value::String("openai-completions".into()));
+        }
+        let has_models = obj
+            .get("models")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !has_models && let Some(ref m) = legacy_model {
+            obj.insert("models".into(), serde_json::json!([{ "id": m, "name": m }]));
+        }
+    }
     let yaml_value = serde_yaml::to_value(&incoming).map_err(|e| e.to_string())?;
 
     if let Some(map) = doc.as_mapping_mut() {
+        // Migrate legacy flat top-level provider entries into `providers:` so siblings aren't lost.
+        let providers_key = serde_yaml::Value::String("providers".into());
+        if !map.contains_key(&providers_key) {
+            let legacy_keys: Vec<(serde_yaml::Value, serde_yaml::Value)> = map
+                .iter()
+                .filter(|(k, v)| k.as_str().is_some() && v.is_mapping())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (lk, _) in &legacy_keys {
+                map.remove(lk);
+            }
+            let mut p_map = serde_yaml::Mapping::new();
+            for (lk, lv) in legacy_keys {
+                p_map.insert(lk, lv);
+            }
+            map.insert(providers_key.clone(), serde_yaml::Value::Mapping(p_map));
+        }
         let providers_val = map
-            .entry(serde_yaml::Value::String("providers".into()))
+            .entry(providers_key)
             .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
         if let Some(p_map) = providers_val.as_mapping_mut() {
             p_map.insert(serde_yaml::Value::String(key.into()), yaml_value);
@@ -159,9 +247,22 @@ pub fn apply_provider(
     write_yaml_atomic(&paths.models, &doc)?;
     let mut files = vec![paths.models.clone()];
 
-    // If defaultModel is specified, update modelRoles.default in config.yml
-    let settings = provider.settings();
-    if let Some(model) = settings.get("defaultModel").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+    // Update modelRoles.default in config.yml from defaultModel or first model entry
+    let default_model = incoming
+        .get("defaultModel")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            incoming
+                .get("models")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|m| m.get("id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+        });
+    if let Some(model) = default_model {
         let role = format!("{key}/{model}");
         if let Ok(()) = config_set(paths, "modelRoles.default", &serde_json::Value::String(role)) {
             files.push(paths.config.clone());
@@ -391,5 +492,25 @@ mod tests {
             .get(&serde_yaml::Value::String("providers".into()))
             .and_then(|v| v.get(&serde_yaml::Value::String("alpha".into())));
         assert!(alpha_in_providers.is_none());
+    }
+
+    #[test]
+    fn legacy_flat_record_migrates_to_models_yml_and_role() {
+        let (_dir, paths) = setup();
+        let mut p = ProviderRecord::new("LegacyOmp", "custom");
+        p.id = "omp:legacy_omp".into();
+        p.settings_config = r#"{"base_url":"https://omp.example/v1","api_key":"sk-omp","model":"omp-model-1"}"#.into();
+        apply_provider(&paths, &p).unwrap();
+
+        let doc = read_yaml(&paths.models).unwrap();
+        let entry = &doc["providers"]["legacy_omp"];
+        assert_eq!(entry["baseUrl"].as_str(), Some("https://omp.example/v1"));
+        assert_eq!(entry["apiKey"].as_str(), Some("sk-omp"));
+        assert_eq!(entry["api"].as_str(), Some("openai-completions"));
+        assert_eq!(entry["models"][0]["id"].as_str(), Some("omp-model-1"));
+        assert_eq!(
+            config_get(&paths, "modelRoles.default").unwrap(),
+            Some(serde_json::json!("legacy_omp/omp-model-1"))
+        );
     }
 }

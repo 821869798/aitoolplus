@@ -386,7 +386,6 @@ pub(super) fn extract_provider_subtitle(tool: ToolId, p: &ProviderRecord, _i: &c
         let official_url = match tool {
             ToolId::ClaudeCode => "https://www.anthropic.com/claude-code",
             ToolId::Codex => "https://chatgpt.com",
-            ToolId::GeminiCli => "https://gemini.google.com",
             ToolId::Grok => "https://x.ai",
             ToolId::Kimi => "https://kimi.moonshot.cn",
             ToolId::OpenCode => "https://opencode.ai",
@@ -535,10 +534,19 @@ pub(super) fn provider_row(
                 .child(format!("#{}", rank_num)),
         );
 
-    let is_pi_inactive = tool == ToolId::Pi && !p.is_applied;
+    let is_additive = matches!(
+        tool,
+        ToolId::Pi
+            | ToolId::OpenCode
+            | ToolId::OpenClaw
+            | ToolId::OhMyPi
+            | ToolId::Hermes
+            | ToolId::Dsh
+    );
+    let is_additive_inactive = is_additive && !p.is_applied;
 
     let active_bar_color = if p.is_applied {
-        if tool == ToolId::Pi {
+        if is_additive {
             t.success.opacity(0.85)
         } else {
             t.accent
@@ -574,7 +582,7 @@ pub(super) fn provider_row(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(is_pi_inactive, |el| el.opacity(0.55))
+                    .when(is_additive_inactive, |el| el.opacity(0.55))
                     .child(
                         gpui::svg()
                             .data(svg_data)
@@ -595,7 +603,7 @@ pub(super) fn provider_row(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(is_pi_inactive, |el| el.opacity(0.55))
+                    .when(is_additive_inactive, |el| el.opacity(0.55))
                     .child(
                         div()
                             .text_size(font_size)
@@ -625,7 +633,7 @@ pub(super) fn provider_row(
                                 } else {
                                     gpui::FontWeight::MEDIUM
                                 })
-                                .text_color(if is_pi_inactive {
+                                .text_color(if is_additive_inactive {
                                     t.text_secondary
                                 } else {
                                     t.text_primary
@@ -743,7 +751,7 @@ pub(super) fn provider_row(
         actions = actions.child(tb);
     }
 
-    if tool == ToolId::Pi {
+    if is_additive {
         let pid_toggle = p.id.clone();
         let is_enabled = p.is_applied;
         actions = actions.child(
@@ -772,12 +780,20 @@ pub(super) fn provider_row(
                         ),
                 )
                 .child(components::toggle(
-                    gpui::SharedString::from(format!("pi-prov-toggle-{}", p.id)),
+                    gpui::SharedString::from(format!("{}-prov-toggle-{}", tool.key(), p.id)),
                     is_enabled,
                     &t,
                     cx,
                     move |ws, _, _, cx| {
-                        ws.set_pi_provider_enabled(&pid_toggle, !is_enabled, cx);
+                        match tool {
+                            ToolId::Pi => ws.set_pi_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::OpenCode => ws.set_opencode_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::OpenClaw => ws.set_openclaw_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::OhMyPi => ws.set_omp_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::Hermes => ws.set_hermes_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::Dsh => ws.set_dsh_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            _ => {}
+                        }
                     },
                 ))
         );
@@ -956,14 +972,14 @@ pub(super) fn provider_row(
         ));
     }
 
-    let border_color = if p.is_applied && tool != ToolId::Pi {
+    let border_color = if p.is_applied && !is_additive {
         t.accent.opacity(if t.is_dark { 0.45 } else { 0.38 })
-    } else if p.is_applied && tool == ToolId::Pi {
+    } else if p.is_applied && is_additive {
         t.card_border_hover
     } else {
         t.card_border
     };
-    let bg_color = if is_pi_inactive {
+    let bg_color = if is_additive_inactive {
         if t.is_dark {
             t.card_bg.opacity(0.55)
         } else {
@@ -973,7 +989,7 @@ pub(super) fn provider_row(
         t.card_bg
     };
     let hover_bg = t.card_hover;
-    let hover_border = if p.is_applied && tool != ToolId::Pi {
+    let hover_border = if p.is_applied && !is_additive {
         t.accent.opacity(if t.is_dark { 0.6 } else { 0.5 })
     } else {
         t.card_border_hover
@@ -1001,8 +1017,8 @@ pub(super) fn provider_row(
         } else {
             border_color
         })
-        .when(p.is_applied && tool != ToolId::Pi, |el| el.shadow_sm())
-        .when(!is_pi_inactive && !(p.is_applied && tool != ToolId::Pi), |el| el.shadow_xs())
+        .when(p.is_applied && !is_additive, |el| el.shadow_sm())
+        .when(!is_additive_inactive && !(p.is_applied && !is_additive), |el| el.shadow_xs())
         .when(is_this_being_dragged, |el| el.opacity(0.65))
         .on_mouse_move(cx.listener(move |ws, _, _, cx| {
             if let Some(crate::pages::DragReorderState::Provider { tool: dt, from_index, hover_index }) = ws.ui.drag_reorder {
@@ -1225,7 +1241,7 @@ pub(super) fn fetch_models_action(
         .and_then(|p| p.parsed_meta().api_format)
         .or_else(|| {
             match tool {
-                ToolId::Pi | ToolId::OhMyPi => {
+                ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh => {
                     settings.get("api").and_then(Value::as_str).map(|fmt| {
                         match fmt {
                             "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),
@@ -1233,6 +1249,15 @@ pub(super) fn fetch_models_action(
                             "openai-completions" => "openai".to_string(),
                             "google-generative-ai" => "gemini".to_string(),
                             other => other.to_string(),
+                        }
+                    })
+                }
+                ToolId::Hermes => {
+                    settings.get("api_mode").and_then(Value::as_str).map(|mode| {
+                        match mode {
+                            "anthropic_messages" => "anthropic".to_string(),
+                            "codex_responses" => "openai_responses".to_string(),
+                            _ => "openai".to_string(),
                         }
                     })
                 }
@@ -1249,8 +1274,18 @@ pub(super) fn fetch_models_action(
                     }
                 }
                 ToolId::ClaudeCode | ToolId::ClaudeDesktop => Some("anthropic".to_string()),
-                ToolId::GeminiCli => Some("gemini".to_string()),
-                ToolId::OpenCode => Some("openai".to_string()),
+                ToolId::OpenCode => {
+                    let npm = settings
+                        .get("npm")
+                        .and_then(Value::as_str)
+                        .unwrap_or("@ai-sdk/openai-compatible");
+                    Some(match npm {
+                        "@ai-sdk/anthropic" => "anthropic".to_string(),
+                        "@ai-sdk/google" => "gemini".to_string(),
+                        "@ai-sdk/openai" => "openai_responses".to_string(),
+                        _ => "openai".to_string(),
+                    })
+                }
                 _ => None,
             }
         });

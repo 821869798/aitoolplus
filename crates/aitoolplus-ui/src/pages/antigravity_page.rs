@@ -91,7 +91,7 @@ pub fn render_antigravity_page(ws: &mut Workspace, cx: &mut Context<Workspace>) 
     if let Some(ref open_meta) = ws.ui.antigravity_open_session.clone() {
         let session_meta: aitoolplus_core::session::SessionMeta = open_meta.clone().into();
         return crate::pages::session_detail::render_session_detail(
-            aitoolplus_core::tools::ToolId::GeminiCli,
+            None,
             &session_meta,
             ws,
             cx,
@@ -1073,7 +1073,7 @@ pub fn render_antigravity_sessions_tab(ws: &mut Workspace, cx: &mut Context<Work
             items,
             hits_arc,
             !query.is_empty(),
-            aitoolplus_core::tools::ToolId::GeminiCli,
+            None,
             ws.ui.antigravity_session_scroll_handle.clone(),
             cx.entity(),
             &t,

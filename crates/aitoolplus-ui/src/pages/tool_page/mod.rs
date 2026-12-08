@@ -18,7 +18,7 @@ mod sessions;
 
 pub use prompts::{open_prompt_dialog, render_prompt_dialog};
 pub use provider_dialog::{
-    fetch_upstream_models_for_dialog, infer_pi_thinking_profile, open_provider_dialog, render_provider_dialog, sync_pi_thinking_level_inputs,
+    fetch_upstream_models_for_dialog, infer_codex_reasoning_levels, infer_pi_thinking_profile, open_provider_dialog, render_provider_dialog, sync_pi_thinking_level_inputs,
 };
 pub use runtime::render_runtime_edit_dialog;
 pub use sessions::{load_agent_sessions, schedule_agent_session_search};
@@ -39,7 +39,7 @@ pub fn render_tool_page(
                     sessions.into_iter().find(|s| &s.session_id == open_sid)
                 });
             if let Some(meta) = meta_opt {
-                return crate::pages::session_detail::render_session_detail(open_tool, &meta, ws, cx);
+                return crate::pages::session_detail::render_session_detail(Some(open_tool), &meta, ws, cx);
             }
         }
     }
@@ -47,7 +47,7 @@ pub fn render_tool_page(
     if let Some(ref open_ag) = ws.ui.antigravity_open_session.clone() {
         if tool == ToolId::Agents {
             let meta: aitoolplus_core::session::SessionMeta = open_ag.clone().into();
-            return crate::pages::session_detail::render_session_detail(tool, &meta, ws, cx);
+            return crate::pages::session_detail::render_session_detail(Some(tool), &meta, ws, cx);
         }
     }
 

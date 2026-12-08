@@ -329,14 +329,14 @@ pub struct WorkspaceState {
     pub antigravity_session_content_query: String,
     pub antigravity_session_search_seq: u64,
     pub antigravity_session_indexing: Option<(usize, usize)>,
-    pub session_messages_cache: Option<(ToolId, String, std::sync::Arc<Vec<aitoolplus_core::session::SessionMessage>>)>,
-    pub session_messages_loading: Option<(ToolId, String)>,
+    pub session_messages_cache: Option<(Option<ToolId>, String, std::sync::Arc<Vec<aitoolplus_core::session::SessionMessage>>)>,
+    pub session_messages_loading: Option<(Option<ToolId>, String)>,
     pub session_actions_menu_open: bool,
     pub session_expanded_blocks: std::collections::HashSet<String>,
     pub session_expanded_thinkings: std::collections::HashSet<String>,
     pub session_expanded_outputs: std::collections::HashSet<String>,
     pub session_message_limit: usize,
-    pub session_list_state: Option<(ToolId, String, (bool, bool, bool, bool, bool, bool), gpui::ListState)>,
+    pub session_list_state: Option<(Option<ToolId>, String, (bool, bool, bool, bool, bool, bool), gpui::ListState)>,
     pub skills_more_actions_open: bool,
     pub cc_switch_custom_db_path: Option<std::path::PathBuf>,
     pub cc_switch_importing: bool,
@@ -2333,6 +2333,15 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
     let i = ws.i18n;
     match action {
         ConfirmAction::DeleteProvider { tool, id } => {
+            let deleted_name = ws
+                .store
+                .store()
+                .tool(tool)
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
             let _ = ws.store.update(|store| {
                 let section = store.tool_mut(tool);
                 aitoolplus_core::providers::delete(&mut section.providers, &id);
@@ -2371,6 +2380,14 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                     let h = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&ws.paths);
                     if let Err(e) = aitoolplus_core::hermes::remove_provider(&h, &id) {
                         tracing::warn!("failed to remove provider from Hermes runtime: {e}");
+                    }
+                    let id_tail = id.strip_prefix("hermes:").unwrap_or(&id);
+                    if !deleted_name.is_empty()
+                        && aitoolplus_core::hermes::slug_key(&deleted_name)
+                            != aitoolplus_core::hermes::slug_key(id_tail)
+                        && let Err(e) = aitoolplus_core::hermes::remove_provider(&h, &deleted_name)
+                    {
+                        tracing::warn!("failed to remove provider by name from Hermes runtime: {e}");
                     }
                 }
                 aitoolplus_core::ToolId::Dsh => {

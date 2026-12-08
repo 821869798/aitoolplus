@@ -291,7 +291,6 @@ fn decode_provider_item_id(value: &str) -> Option<(&'static str, String)> {
     let known: &'static str = match tool {
         "claude_code" => "claude_code",
         "codex" => "codex",
-        "gemini_cli" => "gemini_cli",
         "grok" => "grok",
         "kimi" => "kimi",
         "opencode" => "opencode",
@@ -319,10 +318,9 @@ fn current_name(groups: &Mutex<ToolGroupSnapshot>, tool: &str, id: &str) -> Stri
 }
 
 fn pretty_tool_name(tool: &str) -> &'static str {
-    const NAMES: [(&str, &str); 12] = [
+    const NAMES: [(&str, &str); 11] = [
         ("claude_code", "Claude Code"),
         ("codex", "Codex"),
-        ("gemini_cli", "Antigravity"),
         ("grok", "Grok"),
         ("kimi", "Kimi"),
         ("opencode", "OpenCode"),

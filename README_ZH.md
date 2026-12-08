@@ -27,7 +27,7 @@
   <p><img src="docs/screenshots/banner-zh.png" alt="AIToolPlus 主界面概览" width="860" /></p>
 </div>
 
-`AIToolPlus` 是一款面向开发者的**原生高性能 AI 编程工具工作台**。深度解决多 AI 命令行工具（Claude Code、Codex、Gemini CLI、Pi、Grok、OpenCode 等）配置分散、切换繁琐、API 成本与 Token 无法直观监控、Antigravity 配额容易超限等痛点。
+`AIToolPlus` 是一款面向开发者的**原生高性能 AI 编程工具工作台**。深度解决多 AI 命令行工具（Claude Code、Codex、Pi、Grok、OpenCode 等）配置分散、切换繁琐、API 成本与 Token 无法直观监控、Antigravity 配额容易超限等痛点。
 
 本项目采用纯 **Rust** 开发，基于 Zed 同款的 **GPUI Kit** 框架进行 GPU 原生渲染，具有极快的响应速度与极低的系统常驻资源占用。
 
@@ -41,7 +41,6 @@
 | :--- | :--- |
 | **Claude Code** | 提供商预设/切换、模型映射、Prompt 注入、插件管理、历史会话解析 |
 | **Codex** | TOML 预设配置管理、模型重定向、插件生命周期与 MCP 联动 |
-| **Gemini CLI** | Google AI 配置管理、环境变量与多端点速度测试 |
 | **Grok** | 独立提供商管理、端点路由、会话树查看与缓存清理 |
 | **Kimi** | Kimi 编程助手生态对接与配置同步 |
 | **OpenCode / OpenClaw** | 提供商层级结构管理、Add-ons 本地桥接与预设应用 |

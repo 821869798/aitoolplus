@@ -153,26 +153,28 @@ impl ProviderRecord {
         let (base_url, api_key) = match tool {
             ToolId::ClaudeCode | ToolId::ClaudeDesktop => {
                 let env = val.get("env");
-                let u = first_non_empty(env, &["ANTHROPIC_BASE_URL", "BASE_URL"]);
-                let u = if u.is_empty() {
-                    first_non_empty(Some(&val), &["baseUrl", "base_url", "ANTHROPIC_BASE_URL"])
-                } else {
-                    u
-                };
-                let k = first_non_empty(
-                    env,
-                    &[
-                        "ANTHROPIC_AUTH_TOKEN",
-                        "ANTHROPIC_API_KEY",
-                        "OPENROUTER_API_KEY",
-                        "GOOGLE_API_KEY",
-                    ],
-                );
-                let k = if k.is_empty() {
-                    first_non_empty(Some(&val), &["apiKey", "api_key", "token", "key"])
-                } else {
-                    k
-                };
+                let mut u = first_non_empty(Some(&val), &["inferenceGatewayBaseUrl"]);
+                if u.is_empty() {
+                    u = first_non_empty(env, &["ANTHROPIC_BASE_URL", "BASE_URL"]);
+                }
+                if u.is_empty() {
+                    u = first_non_empty(Some(&val), &["baseUrl", "base_url", "ANTHROPIC_BASE_URL"]);
+                }
+                let mut k = first_non_empty(Some(&val), &["inferenceGatewayApiKey"]);
+                if k.is_empty() {
+                    k = first_non_empty(
+                        env,
+                        &[
+                            "ANTHROPIC_AUTH_TOKEN",
+                            "ANTHROPIC_API_KEY",
+                            "OPENROUTER_API_KEY",
+                            "GOOGLE_API_KEY",
+                        ],
+                    );
+                }
+                if k.is_empty() {
+                    k = first_non_empty(Some(&val), &["apiKey", "api_key", "token", "key"]);
+                }
                 (u, k)
             }
             ToolId::Codex => {
@@ -251,22 +253,6 @@ impl ProviderRecord {
                     base_url = first_non_empty(Some(&val), &["baseUrl", "base_url"]);
                 }
                 (base_url, key)
-            }
-            ToolId::GeminiCli => {
-                let env = val.get("env");
-                let u = first_non_empty(env, &["GOOGLE_GEMINI_BASE_URL", "GEMINI_BASE_URL", "BASE_URL"]);
-                let u = if u.is_empty() {
-                    first_non_empty(Some(&val), &["baseUrl", "base_url"])
-                } else {
-                    u
-                };
-                let k = first_non_empty(env, &["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
-                let k = if k.is_empty() {
-                    first_non_empty(Some(&val), &["apiKey", "api_key"])
-                } else {
-                    k
-                };
-                (u, k)
             }
             ToolId::OpenCode => {
                 let options = val.get("options");
@@ -361,6 +347,18 @@ impl ProviderRecord {
                 }
                 (u, k)
             }
+            ToolId::Dsh => {
+                let opts = val.get("options");
+                let mut u = first_non_empty(opts, &["baseURL", "base_url"]);
+                if u.is_empty() {
+                    u = first_non_empty(Some(&val), &["baseUrl", "base_url", "baseURL"]);
+                }
+                let mut k = first_non_empty(opts, &["apiKey", "api_key"]);
+                if k.is_empty() {
+                    k = first_non_empty(Some(&val), &["apiKey", "api_key"]);
+                }
+                (u, k)
+            }
             _ => {
                 let u = first_non_empty(Some(&val), &["baseUrl", "base_url", "endpoint"]);
                 let k = first_non_empty(Some(&val), &["apiKey", "api_key"]);
@@ -375,7 +373,32 @@ impl ProviderRecord {
     pub fn resolve_model(&self, tool: ToolId) -> String {
         let val = self.settings();
         match tool {
-            ToolId::ClaudeCode | ToolId::ClaudeDesktop => {
+            ToolId::ClaudeCode => {
+                val.get("env")
+                    .and_then(|e| e.get("ANTHROPIC_MODEL"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            }
+            ToolId::ClaudeDesktop => {
+                if let Some(first) = val
+                    .get("inferenceModels")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                {
+                    if let Some(s) = first.as_str() {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            return trimmed.to_string();
+                        }
+                    } else if let Some(name) = first.get("name").and_then(Value::as_str) {
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() {
+                            return trimmed.to_string();
+                        }
+                    }
+                }
                 val.get("env")
                     .and_then(|e| e.get("ANTHROPIC_MODEL"))
                     .and_then(Value::as_str)
@@ -408,26 +431,18 @@ impl ProviderRecord {
                 }
                 String::new()
             }
-            ToolId::GeminiCli => {
-                val.get("env")
-                    .and_then(|e| e.get("GEMINI_MODEL"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string()
-            }
             ToolId::OpenCode => {
-                if let Some(m) = val.get("model").and_then(Value::as_str) {
-                    return m.trim().to_string();
-                }
                 if let Some(models) = val.get("models").and_then(Value::as_object) {
                     if let Some(first_key) = models.keys().next() {
                         return first_key.clone();
                     }
                 }
+                if let Some(m) = val.get("model").and_then(Value::as_str) {
+                    return m.trim().to_string();
+                }
                 String::new()
             }
-            ToolId::Pi | ToolId::OhMyPi => {
+            ToolId::OpenClaw | ToolId::Pi | ToolId::OhMyPi => {
                 if let Some(models) = val.get("models").and_then(Value::as_array) {
                     if let Some(first) = models.first() {
                         if let Some(id) = first.get("id").or_else(|| first.get("name")).and_then(Value::as_str) {
@@ -435,7 +450,80 @@ impl ProviderRecord {
                         }
                     }
                 }
-                String::new()
+                val.get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            }
+            ToolId::Grok => {
+                if let Some(raw) = val
+                    .get("config")
+                    .or_else(|| val.get("toml"))
+                    .and_then(Value::as_str)
+                    && let Ok(parsed) = raw.parse::<toml::Table>()
+                {
+                    let def_key = parsed
+                        .get("models")
+                        .and_then(|v| v.as_table())
+                        .and_then(|t| t.get("default"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(m_tbl) = parsed.get("model").and_then(|v| v.as_table()) {
+                        let entry = def_key
+                            .and_then(|k| m_tbl.get(k))
+                            .or_else(|| m_tbl.values().next())
+                            .and_then(|v| v.as_table());
+                        if let Some(tbl) = entry
+                            && let Some(m) = tbl
+                                .get("model")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            return m.to_string();
+                        }
+                    }
+                    if let Some(k) = def_key {
+                        return k.to_string();
+                    }
+                }
+                val.get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            }
+            ToolId::Hermes => {
+                if let Some(models) = val.get("models").and_then(Value::as_object) {
+                    if let Some(first_key) = models.keys().next() {
+                        return first_key.clone();
+                    }
+                }
+                val.get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            }
+            ToolId::Dsh => {
+                if let Some(def) = val.get("defaultModel").and_then(Value::as_str) {
+                    let trimmed = def.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+                if let Some(models) = val.get("models").and_then(Value::as_object) {
+                    if let Some(first_key) = models.keys().next() {
+                        return first_key.clone();
+                    }
+                }
+                val.get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
             }
             _ => {
                 val.get("model")
@@ -644,7 +732,6 @@ pub fn official_provider_id(tool: ToolId) -> Option<&'static str> {
     match tool {
         ToolId::ClaudeCode => Some("claude-official"),
         ToolId::Codex => Some("codex-official"),
-        ToolId::GeminiCli => Some("gemini-official"),
         ToolId::Grok => Some("grok-official"),
         ToolId::ClaudeDesktop => Some("claude-desktop-official"),
         _ => None,
@@ -681,25 +768,13 @@ pub fn official_provider_record(tool: ToolId) -> Option<ProviderRecord> {
             .unwrap_or_default();
             Some(rec)
         }
-        ToolId::GeminiCli => {
-            let mut rec = ProviderRecord::new("Google 官方 / Official", "official");
-            rec.id = "gemini-official".into();
-            rec.website_url = Some("https://aistudio.google.com".into());
-            rec.notes = Some("Google 官方直连，使用官方 OAuth 登录凭据".into());
-            rec.settings_config = serde_json::to_string_pretty(&serde_json::json!({
-                "env": {},
-                "security": { "auth": { "selectedType": "oauth" } }
-            }))
-            .unwrap_or_default();
-            Some(rec)
-        }
         ToolId::Grok => {
             let mut rec = ProviderRecord::new("Grok 官方 / Official", "official");
             rec.id = "grok-official".into();
             rec.website_url = Some("https://x.ai".into());
             rec.notes = Some("xAI 官方直连".into());
             rec.settings_config = serde_json::to_string_pretty(&serde_json::json!({
-                "toml": "model_provider = \"grok\"\n"
+                "config": ""
             }))
             .unwrap_or_default();
             Some(rec)
@@ -773,31 +848,28 @@ pub fn default_settings_for(tool: ToolId) -> Value {
             "model": "gpt-5-codex",
             "env_key": "OPENAI_API_KEY"
         }),
-        ToolId::GeminiCli => serde_json::json!({
-            "env": {
-                "GEMINI_API_KEY": "sk-..."
-            }
-        }),
         ToolId::Grok => serde_json::json!({
-            "base_url": "https://api.x.ai/v1",
-            "api_key": "xai-...",
-            "model": "grok-4"
+            "config": ""
         }),
         ToolId::Kimi => serde_json::json!({
-            "base_url": "https://api.moonshot.cn/v1",
-            "api_key": "sk-...",
+            "base_url": "",
+            "api_key": "",
             "model": "kimi-k2"
         }),
         ToolId::OpenCode => serde_json::json!({
-            "provider": "custom",
-            "base_url": "https://api.example.com/v1",
-            "api_key": "sk-...",
-            "model": "claude-sonnet-4"
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Custom Provider",
+            "options": {
+                "baseURL": "https://api.example.com/v1",
+                "apiKey": "sk-..."
+            },
+            "models": {}
         }),
         ToolId::OpenClaw => serde_json::json!({
-            "base_url": "https://api.example.com/v1",
-            "api_key": "sk-...",
-            "model": "gpt-4o"
+            "baseUrl": "",
+            "apiKey": "",
+            "api": "openai-completions",
+            "models": []
         }),
         ToolId::Pi => serde_json::json!({
             "name": "New Provider",
@@ -807,7 +879,10 @@ pub fn default_settings_for(tool: ToolId) -> Value {
         }),
         ToolId::OhMyPi => serde_json::json!({
             "name": "New Provider",
-            "baseUrl": "https://api.example.com/v1"
+            "baseUrl": "",
+            "apiKey": "",
+            "api": "openai-completions",
+            "models": []
         }),
         ToolId::ClaudeDesktop => serde_json::json!({
             "inferenceGatewayBaseUrl": "https://api.example.com",
@@ -815,16 +890,19 @@ pub fn default_settings_for(tool: ToolId) -> Value {
         }),
         ToolId::Hermes => serde_json::json!({
             "name": "New Provider",
-            "base_url": "https://api.example.com/v1",
-            "api_key": "sk-...",
-            "model": "model-1"
+            "base_url": "",
+            "api_key": "",
+            "api_mode": "chat_completions",
+            "models": {}
         }),
         ToolId::Dsh => serde_json::json!({
             "name": "New Provider",
-            "baseUrl": "https://api.example.com/v1",
-            "apiKeyEnv": "NEW_API_KEY",
-            "apiKey": "sk-...",
-            "defaultModel": "model-1"
+            "api": "openai-completions",
+            "options": {
+                "baseURL": "",
+                "apiKey": ""
+            },
+            "models": {}
         }),
     }
 }
@@ -952,12 +1030,12 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
                 .providers
                 .iter()
                 .filter(|p| p.is_applied)
-                .map(|p| p.id.strip_prefix("openclaw:").unwrap_or(&p.id).to_string())
+                .map(crate::adapters::openclaw::provider_key_for)
                 .collect();
             let config_path = paths.primary_config(ToolId::OpenClaw);
             if config_path.is_file() {
                 if let Ok(raw) = std::fs::read_to_string(&config_path) {
-                    if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                    if let Ok(json) = crate::adapters::openclaw::parse_openclaw_json5(&raw) {
                         if let Some(p) = json.get("models").and_then(|m| m.get("providers")).and_then(Value::as_object) {
                             let to_remove: Vec<String> = p.keys().filter(|k| !active_keys.contains(*k)).cloned().collect();
                             for k in to_remove {
@@ -982,25 +1060,38 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
             }
         } else if tool == ToolId::Hermes {
             let h = crate::hermes::HermesRuntimePaths::from_paths(paths);
-            let active_keys: std::collections::HashSet<String> = section
-                .providers
-                .iter()
-                .filter(|p| p.is_applied)
-                .map(|p| p.id.strip_prefix("hermes:").unwrap_or(&p.id).to_string())
-                .collect();
+            let mut active_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for p in section.providers.iter().filter(|p| p.is_applied) {
+                let raw_key = p.id.strip_prefix("hermes:").unwrap_or(&p.id);
+                active_keys.insert(raw_key.to_string());
+                active_keys.insert(crate::hermes::slug_key(raw_key));
+                if !p.name.trim().is_empty() {
+                    active_keys.insert(crate::hermes::slug_key(&p.name));
+                }
+            }
             if h.config.is_file() {
                 if let Ok(raw) = std::fs::read_to_string(&h.config) {
                     if let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) {
-                        if let Some(custom) = doc.get("custom_providers").and_then(|v| v.as_mapping()) {
-                            let to_remove: Vec<String> = custom
-                                .keys()
-                                .filter_map(|k| k.as_str())
-                                .filter(|k| !active_keys.contains(*k))
-                                .map(|s| s.to_string())
-                                .collect();
-                            for k in to_remove {
-                                let _ = crate::hermes::remove_provider(&h, &k);
+                        let mut to_remove: Vec<String> = Vec::new();
+                        if let Some(seq) = doc.get("custom_providers").and_then(|v| v.as_sequence()) {
+                            for item in seq {
+                                if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                                    let slug = crate::hermes::slug_key(name);
+                                    if !active_keys.contains(&slug) && !active_keys.contains(name) {
+                                        to_remove.push(name.to_string());
+                                    }
+                                }
                             }
+                        } else if let Some(custom) = doc.get("custom_providers").and_then(|v| v.as_mapping()) {
+                            for k in custom.keys().filter_map(|k| k.as_str()) {
+                                let slug = crate::hermes::slug_key(k);
+                                if !active_keys.contains(&slug) && !active_keys.contains(k) {
+                                    to_remove.push(k.to_string());
+                                }
+                            }
+                        }
+                        for k in to_remove {
+                            let _ = crate::hermes::remove_provider(&h, &k);
                         }
                     }
                 }
@@ -1082,7 +1173,13 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
                 }
             }
             if let Some(applied) = section.providers.iter().find(|p| p.is_applied) {
-                let _ = crate::claude_desktop::apply_profile(&cd_paths, applied);
+                if is_official_provider(ToolId::ClaudeDesktop, &applied.id)
+                    || applied.category == "official"
+                {
+                    let _ = crate::claude_desktop::restore_official(&cd_paths);
+                } else {
+                    let _ = crate::claude_desktop::apply_profile(&cd_paths, applied);
+                }
             } else {
                 let _ = crate::claude_desktop::restore_official(&cd_paths);
             }
@@ -1379,14 +1476,6 @@ mod tests {
             ("https://pi.example.com/v1".to_string(), "sk-pi-key".to_string())
         );
 
-        // Gemini CLI
-        let mut p_gemini = ProviderRecord::new("Gemini Test", "custom");
-        p_gemini.settings_config = r#"{"env":{"GOOGLE_GEMINI_BASE_URL":"https://gemini.example.com","GEMINI_API_KEY":"ai-gemini-key"}}"#.into();
-        assert_eq!(
-            p_gemini.resolve_credentials(ToolId::GeminiCli),
-            ("https://gemini.example.com".to_string(), "ai-gemini-key".to_string())
-        );
-
         // Hermes
         let mut p_hermes = ProviderRecord::new("Hermes Test", "custom");
         p_hermes.settings_config = r#"{"base_url":"https://hermes.example.com","api_key":"sk-hermes"}"#.into();
@@ -1451,6 +1540,7 @@ mod tests {
 
         // Claude Desktop setup with ghost profile
         let cd_paths = crate::claude_desktop::ClaudeDesktopPaths::from_paths(&paths);
+        std::fs::create_dir_all(&cd_paths.root).unwrap();
         std::fs::create_dir_all(&cd_paths.config_library).unwrap();
         std::fs::write(cd_paths.config_library.join("ghost_cd.json"), "{}").unwrap();
         std::fs::write(&cd_paths.meta, r#"{"appliedId":"ghost_cd"}"#).unwrap();

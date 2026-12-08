@@ -432,34 +432,6 @@ pub fn codex_presets() -> Vec<ProviderPreset> {
     ]
 }
 
-/// Gemini CLI presets.
-pub fn gemini_presets() -> Vec<ProviderPreset> {
-    vec![
-        ProviderPreset {
-            name: "Google 官方 (Web OAuth)",
-            category: "official",
-            website_url: "https://aistudio.google.com",
-            api_key_field: "",
-            settings: serde_json::json!({
-                "env": {},
-                "security": { "auth": { "selectedType": "oauth" } }
-            }),
-            extra_env: &[],
-        },
-        ProviderPreset {
-            name: "Google AI Studio (API Key)",
-            category: "official",
-            website_url: "https://aistudio.google.com/app/apikey",
-            api_key_field: "GEMINI_API_KEY",
-            settings: serde_json::json!({
-                "env": { "GEMINI_API_KEY": "" },
-                "security": { "auth": { "selectedType": "gemini-api-key" } }
-            }),
-            extra_env: &[],
-        },
-    ]
-}
-
 /// Pi / Oh My Pi presets (cc-switch parity).
 pub fn pi_presets() -> Vec<ProviderPreset> {
     vec![
@@ -718,7 +690,6 @@ pub fn presets_for(tool: ToolId) -> Vec<ProviderPreset> {
     match tool {
         ToolId::ClaudeCode => claude_code_presets(),
         ToolId::Codex => codex_presets(),
-        ToolId::GeminiCli => gemini_presets(),
         ToolId::Pi | ToolId::OhMyPi => pi_presets(),
         _ => vec![],
     }
@@ -804,7 +775,6 @@ mod tests {
     fn presets_router() {
         assert!(!presets_for(ToolId::ClaudeCode).is_empty());
         assert!(!presets_for(ToolId::Codex).is_empty());
-        assert_eq!(presets_for(ToolId::GeminiCli).len(), 2);
         assert!(!presets_for(ToolId::Pi).is_empty());
         assert!(!presets_for(ToolId::OhMyPi).is_empty());
     }

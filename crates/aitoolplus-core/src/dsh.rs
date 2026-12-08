@@ -166,10 +166,13 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let has_api_key_env = obj
+    let api_key_env_val = obj
         .get("apiKeyEnv")
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty());
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let has_api_key_env = api_key_env_val.is_some();
 
     let mut options = obj
         .get("options")
@@ -189,12 +192,18 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
             .get("apiKey")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
-        && let Some(k) = api_key
+        && let Some(k) = api_key.clone()
     {
         options.insert("apiKey".into(), Value::String(k));
     }
+    if has_api_key_env && api_key.is_some() {
+        // When secret goes to `.credentials.yaml`, keep settings.yaml secret-free.
+        options.remove("apiKey");
+    }
     if !options.is_empty() {
         obj.insert("options".into(), Value::Object(options));
+    } else {
+        obj.remove("options");
     }
 
     let default_model = obj
@@ -215,7 +224,27 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
         obj.insert("models".into(), Value::Object(models));
     }
 
+    // Strip non-DSH / duplicated flat keys before inserting into settings.yaml
+    for strip_key in ["_providerKey", "baseUrl", "base_url", "api_key", "model"] {
+        obj.remove(strip_key);
+    }
+    if has_api_key_env && api_key.is_some() {
+        obj.remove("apiKey");
+    }
+
     Value::Object(obj)
+}
+
+pub fn set_provider_enabled(
+    paths: &DshRuntimePaths,
+    provider: &ProviderRecord,
+    enabled: bool,
+) -> Result<Vec<PathBuf>, String> {
+    if enabled {
+        apply_provider(paths, provider)
+    } else {
+        remove_provider(paths, &provider.id)
+    }
 }
 
 /// Apply one provider record: upsert `llm-pi-ai.providers.<route>`, write
@@ -239,8 +268,14 @@ pub fn apply_provider(
     let parsed_settings: Value = serde_json::from_str(&provider.settings_config).unwrap_or_default();
     let normalized = normalize_dsh_settings_json(&parsed_settings, &provider.name, route);
 
-    // Upsert provider under llm-pi-ai.providers.<route>.
-    let provider_yaml = json_to_yaml(&normalized)?;
+    // Strip `defaultModel` and `reasoningEffort` from the provider entry in settings.yaml
+    // (those belong on `agent-default-model`).
+    let mut entry_for_yaml = normalized.clone();
+    if let Some(obj) = entry_for_yaml.as_object_mut() {
+        obj.remove("defaultModel");
+        obj.remove("reasoningEffort");
+    }
+    let provider_yaml = json_to_yaml(&entry_for_yaml)?;
     if !matches!(doc, serde_yaml::Value::Mapping(_)) {
         return Err("settings.yaml root must be a mapping".into());
     }
@@ -308,11 +343,20 @@ pub fn apply_provider(
         &serde_yaml::to_string(&doc).map_err(|e| e.to_string())?,
     )?;
 
-    // Credentials: write `refs.<REF>` when apiKeyEnv + apiKey supplied.
+    // Credentials: write `refs.<REF>` when non-empty apiKeyEnv + apiKey supplied.
     let mut files = vec![paths.settings.clone()];
     let settings = provider.settings();
-    if let Some(api_key_env) = settings.get("apiKeyEnv").and_then(Value::as_str)
-        && let Some(api_key) = settings.get("apiKey").and_then(Value::as_str)
+    if let Some(api_key_env) = settings
+        .get("apiKeyEnv")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(api_key) = settings
+            .get("apiKey")
+            .or_else(|| settings.pointer("/options/apiKey"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         upsert_credential_ref(paths, api_key_env, api_key)?;
         files.push(paths.credentials.clone());
@@ -618,7 +662,7 @@ mod tests {
         assert!(out.contains("provider: deepseek"));
         assert!(out.contains("model: deepseek-reasoner"));
         assert!(out.contains("reasoningEffort: high"));
-        assert!(out.contains("baseUrl: https://api.deepseek.com"));
+        assert!(out.contains("baseURL: https://api.deepseek.com"));
 
         let creds = std::fs::read_to_string(&paths.credentials).unwrap();
         assert!(creds.contains("version: 1"));

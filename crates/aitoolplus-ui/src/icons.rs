@@ -258,11 +258,6 @@ pub fn provider_avatar_spec(
                 bg: crate::rgba_const(0x10a37f22),
                 fg: crate::rgba_const(0x10a37fff),
             },
-            aitoolplus_core::ToolId::GeminiCli => ProviderAvatarSpec::Svg {
-                svg_data: GEMINI_SVG,
-                bg: crate::rgba_const(0x3186ff22),
-                fg: crate::rgba_const(0x3186ffff),
-            },
             aitoolplus_core::ToolId::Grok => {
                 let (bg, fg) = if theme.is_dark {
                     (crate::rgba_const(0xffffff18), crate::rgba_const(0xf3f4f6ff))
@@ -472,7 +467,6 @@ pub fn tool_icon(tool: aitoolplus_core::ToolId) -> &'static [u8] {
         aitoolplus_core::ToolId::ClaudeCode | aitoolplus_core::ToolId::ClaudeDesktop => CLAUDE_SVG,
         aitoolplus_core::ToolId::Agents => BOT_SVG,
         aitoolplus_core::ToolId::Codex => OPENAI_SVG,
-        aitoolplus_core::ToolId::GeminiCli => GEMINI_SVG,
         aitoolplus_core::ToolId::Grok => GROK_SVG,
         aitoolplus_core::ToolId::Kimi => KIMI_SVG,
         aitoolplus_core::ToolId::OpenCode => OPENCODE_SVG,

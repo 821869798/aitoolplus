@@ -10,7 +10,6 @@ pub fn command_name(tool: ToolId) -> Option<&'static str> {
     Some(match tool {
         ToolId::ClaudeCode => "claude",
         ToolId::Codex => "codex",
-        ToolId::GeminiCli => "gemini",
         ToolId::Grok => "grok",
         ToolId::Kimi => "kimi",
         ToolId::OpenCode => "opencode",

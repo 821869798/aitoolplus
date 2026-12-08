@@ -1920,7 +1920,6 @@ pub fn sidebar_key_to_usage_app_type(key: &str) -> Option<&'static str> {
         "claude_desktop" | "claudedesktop" => Some("claude_desktop"),
         "codex" => Some("codex"),
         "antigravity" | "agy" => Some("agy"),
-        "gemini_cli" | "gemini" | "geminicli" => Some("gemini"),
         "grok" | "grokbuild" => Some("grok"),
         "kimi" => Some("kimi"),
         "opencode" | "open_code" => Some("opencode"),

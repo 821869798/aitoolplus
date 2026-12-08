@@ -60,7 +60,6 @@ pub fn parse(raw: &str) -> Result<DeepLinkImport, String> {
         .or_else(|| match app.to_ascii_lowercase().as_str() {
             "claude" | "claudecode" | "claude_code" => Some(ToolId::ClaudeCode),
             "codex" => Some(ToolId::Codex),
-            "gemini" | "geminicli" | "gemini_cli" => Some(ToolId::GeminiCli),
             "grok" => Some(ToolId::Grok),
             "kimi" => Some(ToolId::Kimi),
             "opencode" | "open_code" => Some(ToolId::OpenCode),
@@ -148,30 +147,6 @@ pub fn into_provider(request: DeepLinkImport) -> Result<ProviderRecord, String> 
                 serde_json::json!({"toml": format!(
                     "model_provider = \"imported\"\nmodel = \"{model}\"\n\n[model_providers.imported]\nname = \"Imported\"\nbase_url = \"{base}\"\nwire_api = \"responses\"\napi_key = \"{key}\"\n"
                 )})
-            }
-        }
-        ToolId::GeminiCli => {
-            if let Some(config) = request.config {
-                serde_json::from_str(&config)
-                    .map_err(|e| format!("decoded Gemini config is invalid JSON: {e}"))?
-            } else {
-                let mut env = serde_json::Map::new();
-                if let Some(key) = request.api_key {
-                    env.insert("GEMINI_API_KEY".into(), serde_json::Value::String(key));
-                }
-                if let Some(url) = request.base_url {
-                    env.insert(
-                        "GOOGLE_GEMINI_BASE_URL".into(),
-                        serde_json::Value::String(url),
-                    );
-                }
-                if let Some(model) = request.model {
-                    env.insert("GEMINI_MODEL".into(), serde_json::Value::String(model));
-                }
-                serde_json::json!({
-                    "env": env,
-                    "security": {"auth": {"selectedType": "gemini-api-key"}}
-                })
             }
         }
         ToolId::Grok => {

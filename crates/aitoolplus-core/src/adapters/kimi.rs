@@ -106,11 +106,8 @@ impl ToolAdapter for KimiAdapter {
             catalog.iter().map(|(k, _)| k.clone()).collect();
 
         if let Some(tbl) = doc.get_mut("models").and_then(|t| t.as_table_like_mut()) {
-            let existing: Vec<String> = tbl
-                .iter()
-                .filter(|(k, _)| *k != "default_model")
-                .map(|(k, _)| k.to_string())
-                .collect();
+            tbl.remove("default_model");
+            let existing: Vec<String> = tbl.iter().map(|(k, _)| k.to_string()).collect();
             for key in existing {
                 if !keep_keys.contains(&key) {
                     tbl.remove(&key);
@@ -129,24 +126,29 @@ impl ToolAdapter for KimiAdapter {
 
         // Project the catalog using toml_edit directly so keys containing dots
         // (e.g. "kimi-k2.5") are properly quoted instead of split into subtables.
-        let p_type = payload
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("openai");
-        let base_url = payload
+        let top_base_url = payload
             .get("base_url")
             .or_else(|| payload.get("baseUrl"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let api_key = payload
+        let top_api_key = payload
             .get("api_key")
             .or_else(|| payload.get("apiKey"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let default_type = if top_base_url.is_some_and(|u| u.contains("moonshot")) {
+            "kimi"
+        } else {
+            "openai_legacy"
+        };
+        let p_type = payload
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_type);
 
         for (key, model) in &catalog {
             let model_id = model
@@ -161,6 +163,22 @@ impl ToolAdapter for KimiAdapter {
                 .and_then(Value::as_i64)
                 .filter(|v| *v > 0)
                 .unwrap_or(DEFAULT_MAX_CONTEXT_SIZE);
+            let entry_base_url = top_base_url.or_else(|| {
+                model
+                    .get("base_url")
+                    .or_else(|| model.get("baseUrl"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            let entry_api_key = top_api_key.or_else(|| {
+                model
+                    .get("api_key")
+                    .or_else(|| model.get("apiKey"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
 
             if let Some(models_tbl) = doc
                 .entry("models")
@@ -190,30 +208,26 @@ impl ToolAdapter for KimiAdapter {
                     .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
                 if let Some(pt) = prov_item.as_table_like_mut() {
                     pt.insert("type", toml_edit::value(p_type));
-                    if let Some(bu) = base_url {
+                    if let Some(bu) = entry_base_url {
                         pt.insert("base_url", toml_edit::value(bu));
                     }
-                    if let Some(ak) = api_key {
+                    if let Some(ak) = entry_api_key {
                         pt.insert("api_key", toml_edit::value(ak));
                     }
                 }
             }
         }
 
-        // Default model selection.
+        // Default model selection lives at TOML root (`default_model = "..."`) in kimi-cli.
         let default_key = payload
             .get("model")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| catalog.first().map(|(k, _)| k.clone()));
         if let Some(dk) = &default_key {
-            if let Some(models_tbl) = doc
-                .entry("models")
-                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-                .as_table_like_mut()
-            {
-                models_tbl.insert("default_model", toml_edit::value(dk.as_str()));
-            }
+            doc.insert("default_model", toml_edit::value(dk.as_str()));
         }
 
         write_atomic(&cfg, &doc.to_string())?;
@@ -295,7 +309,6 @@ mod tests {
         assert!(toml.contains("[providers.kimi-k2]"));
         assert!(toml.contains("base_url = \"https://api.moonshot.cn/v1\""));
         assert!(toml.contains("api_key = \"mk-1\""));
-        assert!(toml.contains("[models]"));
         assert!(toml.contains("default_model = \"kimi-k2\""));
         // unrelated sections survive
         assert!(toml.contains("[mcp_servers.fs]"));
@@ -341,8 +354,12 @@ mod tests {
             std::fs::read_to_string(paths.home.join(".kimi-code").join("config.toml")).unwrap();
         let parsed: toml::Table = toml.parse().unwrap();
         assert_eq!(
-            parsed["models"]["default_model"].as_str(),
+            parsed["default_model"].as_str(),
             Some("kimi-k2.5")
+        );
+        assert_eq!(
+            parsed["providers"]["kimi-k2.5"]["type"].as_str(),
+            Some("kimi")
         );
         assert_eq!(parsed["models"]["kimi-k2.5"]["model"].as_str(), Some("kimi-k2.5"));
         assert_eq!(

@@ -183,7 +183,6 @@ pub fn session_root(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
     Some(match tool {
         ToolId::ClaudeCode => home.join(".claude").join("projects"),
         ToolId::Codex => home.join(".codex").join("sessions"),
-        ToolId::GeminiCli => home.join(".gemini").join("tmp"),
         ToolId::Grok => home.join(".grok").join("sessions"),
         ToolId::Kimi => {
             let roots = kimi_session_roots(paths);
@@ -255,10 +254,6 @@ fn scan_sessions_with_limit(paths: &Paths, tool: ToolId, limit: usize) -> Vec<Se
         ToolId::ClaudeCode => session_root(paths, tool)
             .filter(|r| r.is_dir())
             .map(|r| scan_claude_code(&r, limit))
-            .unwrap_or_default(),
-        ToolId::GeminiCli => session_root(paths, tool)
-            .filter(|r| r.is_dir())
-            .map(|r| scan_gemini_cli(&r, limit))
             .unwrap_or_default(),
         ToolId::Kimi => scan_kimi_roots(&kimi_session_roots(paths), limit),
         ToolId::OpenCode => scan_opencode(&opencode_data_roots(paths), limit),
@@ -716,313 +711,6 @@ fn scan_openclaw(paths: &Paths, limit: usize) -> Vec<SessionMeta> {
         .into_iter()
         .filter_map(|path| parse_jsonl_meta(&path, "openclaw", ToolId::OpenClaw))
         .collect()
-}
-
-/// Gemini CLI: `~/.gemini/tmp/<project>/chats/session-*.{json,jsonl}`.
-fn scan_gemini_cli(root: &Path, limit: usize) -> Vec<SessionMeta> {
-    let mut files = Vec::new();
-    collect_gemini_files(root, &mut files);
-    files.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
-    if limit != usize::MAX {
-        files.truncate(limit.saturating_mul(3));
-    }
-    let project_registry = read_gemini_projects_registry(root);
-    let mut by_id: HashMap<String, SessionMeta> = HashMap::new();
-    for path in files {
-        if let Some(meta) = parse_gemini_session(&path, &project_registry) {
-            let replace = by_id
-                .get(&meta.session_id)
-                .is_none_or(|old| meta.last_active_at >= old.last_active_at);
-            if replace {
-                by_id.insert(meta.session_id.clone(), meta);
-            }
-        }
-    }
-    let mut out: Vec<SessionMeta> = by_id.into_values().collect();
-    out.sort_by_key(|s| std::cmp::Reverse(s.last_active_at));
-    if limit != usize::MAX {
-        out.truncate(limit);
-    }
-    out
-}
-
-fn collect_gemini_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(project_entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for project_entry in project_entries.filter_map(|e| e.ok()) {
-        let project_dir = project_entry.path();
-        if !project_dir.is_dir() {
-            continue;
-        }
-        let chats_dir = project_dir.join("chats");
-        if let Ok(chat_entries) = std::fs::read_dir(&chats_dir) {
-            for entry in chat_entries.filter_map(|e| e.ok()) {
-                let path = entry.path();
-                let ext = path.extension().and_then(|e| e.to_str());
-                if path.is_file() && matches!(ext, Some("json" | "jsonl")) {
-                    out.push(path);
-                }
-            }
-        }
-    }
-}
-
-fn read_gemini_projects_registry(tmp_root: &Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let Some(gemini_dir) = tmp_root.parent() else {
-        return map;
-    };
-    let Ok(raw) = std::fs::read_to_string(gemini_dir.join("projects.json")) else {
-        return map;
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return map;
-    };
-    if let Some(projects) = val.get("projects").and_then(Value::as_object) {
-        for (path_key, alias) in projects {
-            if let Some(slug) = alias.as_str() {
-                map.insert(slug.to_string(), path_key.clone());
-            }
-        }
-    }
-    map
-}
-
-fn gemini_project_dir_for_file(
-    session_path: &Path,
-    project_registry: &HashMap<String, String>,
-) -> Option<String> {
-    let project_dir = session_path.parent()?.parent()?;
-    std::fs::read_to_string(project_dir.join(".project_root"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            project_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|key| project_registry.get(key).cloned())
-        })
-}
-
-fn parse_gemini_session(
-    path: &Path,
-    project_registry: &HashMap<String, String>,
-) -> Option<SessionMeta> {
-    let data = std::fs::read_to_string(path).ok()?;
-    let is_jsonl = path.extension().and_then(|e| e.to_str()) == Some("jsonl");
-    let conv = parse_gemini_conversation(&data, false, is_jsonl)?;
-    if conv.kind.as_deref() == Some("subagent") || conv.messages.is_empty() && !conv.has_chat {
-        return None;
-    }
-    let project_dir = gemini_project_dir_for_file(path, project_registry);
-    let title = conv
-        .summary
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(80).collect::<String>())
-        .or_else(|| {
-            conv.first_user
-                .as_deref()
-                .and_then(|t| extract_prompt_title_text(t, 80))
-        })
-        .or_else(|| project_dir.as_deref().and_then(path_basename));
-    let source_str = path.to_string_lossy().to_string();
-    Some(SessionMeta {
-        provider_id: "gemini_cli".into(),
-        session_id: conv.session_id.clone(),
-        title: title.clone(),
-        summary: title,
-        project_dir,
-        created_at: conv.start_time,
-        last_active_at: conv.last_updated.or(conv.start_time).or(Some(modified_ms(path))),
-        source_path: source_str.clone(),
-        resume_command: resume_command(ToolId::GeminiCli, &conv.session_id, Some(&source_str)),
-    })
-}
-
-struct GeminiConversation {
-    session_id: String,
-    start_time: Option<i64>,
-    last_updated: Option<i64>,
-    summary: Option<String>,
-    kind: Option<String>,
-    first_user: Option<String>,
-    has_chat: bool,
-    messages: Vec<Value>,
-}
-
-fn gemini_message_type_is_chat(t: &str) -> bool {
-    matches!(t, "user" | "gemini" | "assistant" | "model")
-}
-
-fn gemini_first_user_text(messages: &[Value]) -> Option<String> {
-    for msg in messages {
-        let t = msg.get("type").and_then(Value::as_str).unwrap_or("");
-        if t == "user" {
-            let raw = msg
-                .get("displayContent")
-                .or_else(|| msg.get("content"))
-                .map(content_text)
-                .unwrap_or_default();
-            if !raw.trim().is_empty() {
-                return Some(raw);
-            }
-        }
-    }
-    None
-}
-
-fn parse_gemini_conversation(
-    data: &str,
-    include_messages: bool,
-    prefer_jsonl: bool,
-) -> Option<GeminiConversation> {
-    if !prefer_jsonl
-        && let Ok(val) = serde_json::from_str::<Value>(data)
-        && let Some(sid) = val.get("sessionId").and_then(Value::as_str)
-    {
-        let msgs = val
-            .get("messages")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let has_chat = msgs.iter().any(|m| {
-            gemini_message_type_is_chat(m.get("type").and_then(Value::as_str).unwrap_or(""))
-        });
-        let first_user = gemini_first_user_text(&msgs);
-        return Some(GeminiConversation {
-            session_id: sid.to_string(),
-            start_time: val.get("startTime").and_then(parse_ts_value),
-            last_updated: val.get("lastUpdated").and_then(parse_ts_value),
-            summary: val
-                .get("summary")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            kind: val.get("kind").and_then(Value::as_str).map(str::to_string),
-            first_user,
-            has_chat,
-            messages: if include_messages { msgs } else { Vec::new() },
-        });
-    }
-
-    let mut session_id: Option<String> = None;
-    let mut start_time: Option<i64> = None;
-    let mut last_updated: Option<i64> = None;
-    let mut summary: Option<String> = None;
-    let mut kind: Option<String> = None;
-    let mut metadata_messages: Option<Vec<Value>> = None;
-    let mut messages: Vec<Value> = Vec::new();
-    let mut msg_indices: HashMap<String, usize> = HashMap::new();
-
-    let apply_meta = |obj: &serde_json::Map<String, Value>,
-                      sid: &mut Option<String>,
-                      st: &mut Option<i64>,
-                      lu: &mut Option<i64>,
-                      sum: &mut Option<String>,
-                      knd: &mut Option<String>,
-                      mmsgs: &mut Option<Vec<Value>>| {
-        if let Some(s) = obj.get("sessionId").and_then(Value::as_str) {
-            *sid = Some(s.to_string());
-        }
-        if let Some(t) = obj.get("startTime").and_then(parse_ts_value) {
-            *st = Some(t);
-        }
-        if let Some(t) = obj.get("lastUpdated").and_then(parse_ts_value) {
-            *lu = Some(t);
-        }
-        if let Some(s) = obj.get("summary").and_then(Value::as_str) {
-            *sum = Some(s.to_string());
-        }
-        if let Some(k) = obj.get("kind").and_then(Value::as_str) {
-            *knd = Some(k.to_string());
-        }
-        if let Some(arr) = obj.get("messages").and_then(Value::as_array) {
-            *mmsgs = Some(arr.clone());
-        }
-    };
-
-    for line in data.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if let Some(rewind_id) = rec.get("$rewindTo").and_then(Value::as_str) {
-            if let Some(&pos) = msg_indices.get(rewind_id) {
-                messages.truncate(pos);
-                msg_indices.retain(|_, &mut idx| idx < pos);
-            }
-            continue;
-        }
-        let rec_type = rec.get("type").and_then(Value::as_str).unwrap_or("");
-        if gemini_message_type_is_chat(rec_type) || rec_type == "info" || rec_type == "error" {
-            if let Some(id) = rec.get("id").and_then(Value::as_str) {
-                if let Some(&idx) = msg_indices.get(id) {
-                    messages[idx] = rec;
-                } else {
-                    msg_indices.insert(id.to_string(), messages.len());
-                    messages.push(rec);
-                }
-            } else {
-                messages.push(rec);
-            }
-            continue;
-        }
-        if let Some(update) = rec.get("$set").and_then(Value::as_object) {
-            apply_meta(
-                update,
-                &mut session_id,
-                &mut start_time,
-                &mut last_updated,
-                &mut summary,
-                &mut kind,
-                &mut metadata_messages,
-            );
-            continue;
-        }
-        if let Some(obj) = rec.as_object() {
-            apply_meta(
-                obj,
-                &mut session_id,
-                &mut start_time,
-                &mut last_updated,
-                &mut summary,
-                &mut kind,
-                &mut metadata_messages,
-            );
-        }
-    }
-
-    if session_id.is_none()
-        && let Ok(val) = serde_json::from_str::<Value>(data)
-        && val.get("sessionId").is_some()
-    {
-        return parse_gemini_conversation(data, include_messages, false);
-    }
-
-    let session_id = session_id?;
-    let effective = metadata_messages
-        .filter(|m| !m.is_empty())
-        .unwrap_or(messages);
-    let has_chat = effective.iter().any(|m| {
-        gemini_message_type_is_chat(m.get("type").and_then(Value::as_str).unwrap_or(""))
-    });
-    let first_user = gemini_first_user_text(&effective);
-    Some(GeminiConversation {
-        session_id,
-        start_time,
-        last_updated,
-        summary,
-        kind,
-        first_user,
-        has_chat,
-        messages: if include_messages { effective } else { Vec::new() },
-    })
 }
 
 fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
@@ -2200,7 +1888,6 @@ fn resume_command(tool: ToolId, session_id: &str, source_path: Option<&str>) -> 
     Some(match tool {
         ToolId::ClaudeCode => format!("claude --resume {session_id}"),
         ToolId::Codex => format!("codex resume {session_id}"),
-        ToolId::GeminiCli => format!("gemini --resume {session_id}"),
         ToolId::Grok => format!("grok --resume {session_id}"),
         ToolId::Kimi => format!("kimi --session {session_id}"),
         ToolId::OpenCode => format!("opencode -s {session_id}"),
@@ -2253,9 +1940,6 @@ pub fn load_messages(_paths: &Paths, meta: &SessionMeta) -> Result<Vec<SessionMe
     if !source.is_file() {
         return Ok(vec![]);
     }
-    if meta.provider_id == "gemini_cli" {
-        return load_gemini_messages(&source);
-    }
     if meta.provider_id == "dsh" {
         return load_dsh_messages(&source);
     }
@@ -2270,104 +1954,6 @@ pub fn load_messages(_paths: &Paths, meta: &SessionMeta) -> Result<Vec<SessionMe
         return Ok(vec![]);
     }
     load_jsonl_messages(&source)
-}
-
-fn load_gemini_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let is_jsonl = path.extension().and_then(|e| e.to_str()) == Some("jsonl");
-    let Some(conv) = parse_gemini_conversation(&data, true, is_jsonl) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for msg in conv.messages {
-        let t = msg.get("type").and_then(Value::as_str).unwrap_or("");
-        let role = match t {
-            "user" => "user",
-            "gemini" | "assistant" | "model" => "assistant",
-            "info" | "error" => "system",
-            _ => continue,
-        };
-        let ts = msg.get("timestamp").and_then(parse_ts_value);
-        let id = msg.get("id").and_then(Value::as_str).map(str::to_string);
-        let model = msg.get("model").and_then(Value::as_str).map(str::to_string);
-        let mut blocks = Vec::new();
-        let mut text_parts = Vec::new();
-        if let Some(thoughts) = msg.get("thoughts").and_then(Value::as_array) {
-            for th in thoughts {
-                let desc = th
-                    .get("description")
-                    .or_else(|| th.get("subject"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if !desc.is_empty() {
-                    blocks.push(SessionMessageBlock {
-                        kind: "thinking".into(),
-                        text: Some(desc.to_string()),
-                        title: Some("Thinking".into()),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        let body = msg
-            .get("displayContent")
-            .or_else(|| msg.get("content"))
-            .map(content_text)
-            .unwrap_or_default();
-        if !body.trim().is_empty() {
-            text_parts.push(body.clone());
-            blocks.push(SessionMessageBlock {
-                kind: "text".into(),
-                text: Some(body),
-                ..Default::default()
-            });
-        }
-        if let Some(tcs) = msg.get("toolCalls").and_then(Value::as_array) {
-            for tc in tcs {
-                let name = tc
-                    .get("displayName")
-                    .or_else(|| tc.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool");
-                let args = tc
-                    .get("args")
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                let output = tc
-                    .get("resultDisplay")
-                    .or_else(|| tc.get("result"))
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .or_else(|| Some(v.to_string()))
-                    });
-                blocks.push(SessionMessageBlock {
-                    kind: "tool_call".into(),
-                    tool_name: Some(name.to_string()),
-                    title: Some(format!("Call {name}")),
-                    text: Some(args),
-                    output,
-                    status: tc.get("status").and_then(Value::as_str).map(str::to_string),
-                    ..Default::default()
-                });
-            }
-        }
-        if blocks.is_empty() && text_parts.is_empty() {
-            continue;
-        }
-        out.push(SessionMessage {
-            role: role.to_string(),
-            content: text_parts.join("\n"),
-            ts,
-            id,
-            message_type: Some("text".into()),
-            blocks,
-            model,
-        });
-    }
-    Ok(out)
 }
 
 fn load_dsh_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
@@ -4218,10 +3804,6 @@ mod tests {
             Some("codex resume codex-1")
         );
         assert_eq!(
-            resume_command(ToolId::GeminiCli, "gem-1", None).as_deref(),
-            Some("gemini --resume gem-1")
-        );
-        assert_eq!(
             resume_command(ToolId::Grok, "grok-1", None).as_deref(),
             Some("grok --resume grok-1")
         );
@@ -4298,29 +3880,7 @@ mod tests {
         assert_eq!(claw_sessions[0].resume_command, None);
         assert_eq!(load_messages(&paths, &claw_sessions[0]).unwrap().len(), 1);
 
-        // 2. Gemini CLI: legacy .json AND current .jsonl under ~/.gemini/tmp/<proj>/chats/
-        let gem_proj = paths.home.join(".gemini").join("tmp").join("projhash");
-        let gem_chats = gem_proj.join("chats");
-        std::fs::create_dir_all(&gem_chats).unwrap();
-        std::fs::write(gem_proj.join(".project_root"), "/work/gemini-proj\n").unwrap();
-        std::fs::write(
-            gem_chats.join("session-2026-05-01T10-00-aaaa1111.json"),
-            r#"{"sessionId":"gem-json-1","startTime":"2026-05-01T10:00:00Z","lastUpdated":"2026-05-01T10:05:00Z","messages":[{"type":"user","content":"gemini json hello"},{"type":"gemini","content":"gemini json reply"}]}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            gem_chats.join("session-2026-05-02T10-00-bbbb2222.jsonl"),
-            "{\"sessionId\":\"gem-jsonl-2\",\"startTime\":\"2026-05-02T10:00:00Z\",\"kind\":\"main\"}\n{\"id\":\"m1\",\"type\":\"user\",\"content\":[{\"text\":\"gemini jsonl hi\"}],\"timestamp\":\"2026-05-02T10:01:00Z\"}\n{\"$set\":{\"lastUpdated\":\"2026-05-02T10:02:00Z\"}}\n",
-        )
-        .unwrap();
-        let gem_sessions = scan_sessions(&paths, ToolId::GeminiCli, 20);
-        assert_eq!(gem_sessions.len(), 2);
-        let gem_j = gem_sessions.iter().find(|s| s.session_id == "gem-jsonl-2").unwrap();
-        assert_eq!(gem_j.resume_command.as_deref(), Some("gemini --resume gem-jsonl-2"));
-        assert_eq!(gem_j.project_dir.as_deref(), Some("/work/gemini-proj"));
-        assert_eq!(load_messages(&paths, gem_j).unwrap().len(), 1);
-
-        // 3. OpenCode SQLite V2 (`session_v2` + `session_message`)
+        // 2. OpenCode SQLite V2 (`session_v2` + `session_message`)
         let oc_dir = paths.home.join(".local").join("share").join("opencode");
         std::fs::create_dir_all(&oc_dir).unwrap();
         let oc_db = oc_dir.join("opencode.db");

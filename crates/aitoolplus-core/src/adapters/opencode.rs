@@ -38,6 +38,48 @@ pub fn resolve_config_file(paths: &Paths) -> std::path::PathBuf {
     root.join("opencode.json")
 }
 
+/// Resolve the OpenCode config map key for a stored [`ProviderRecord`].
+pub fn provider_key_for(provider: &crate::providers::ProviderRecord) -> String {
+    if let Some(pk) = provider
+        .settings()
+        .get("_providerKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return pk.to_string();
+    }
+    provider
+        .id
+        .strip_prefix("opencode:")
+        .unwrap_or(&provider.id)
+        .to_string()
+}
+
+/// Enable or disable a single OpenCode provider in `opencode.json` / `opencode.jsonc`
+/// without clobbering sibling providers or user top-level settings.
+pub fn set_provider_enabled(
+    paths: &Paths,
+    provider: &crate::providers::ProviderRecord,
+    enabled: bool,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    if enabled {
+        let ctx = ApplyCtx {
+            paths,
+            common_config: "{}",
+            provider,
+            strategy: crate::config::MergeStrategy::default(),
+            provider_optional: false,
+        };
+        OpenCodeAdapter
+            .apply(&ctx)
+            .map(|r| r.files)
+            .map_err(|e| e.to_string())
+    } else {
+        remove_provider(paths, &provider_key_for(provider))
+    }
+}
+
 /// Remove an OpenCode provider from the effective config file (opencode.json / opencode.jsonc).
 pub fn remove_provider(paths: &Paths, provider_id: &str) -> Result<Vec<std::path::PathBuf>, String> {
     let path = resolve_config_file(paths);
@@ -165,23 +207,139 @@ impl ToolAdapter for OpenCodeAdapter {
             Value::Object(Map::new())
         };
         let mut merged = current;
-        let provider_key = ctx.provider.id.strip_prefix("opencode:").unwrap_or(&ctx.provider.id);
-        if payload.get("provider").is_none()
-            && (payload.get("npm").is_some() || payload.get("options").is_some() || payload.get("models").is_some() || payload.get("baseUrl").is_some() || payload.get("apiKey").is_some())
-        {
-            if !merged.get("provider").is_some_and(Value::is_object) {
-                merged["provider"] = serde_json::json!({});
+        let provider_key = provider_key_for(ctx.provider);
+        let is_full_doc = payload.get("provider").is_some_and(Value::is_object);
+        let is_single_provider = !is_full_doc
+            && (payload.get("npm").is_some()
+                || payload.get("options").is_some()
+                || payload.get("models").is_some()
+                || payload.get("baseUrl").is_some()
+                || payload.get("base_url").is_some());
+        if is_single_provider {
+            if let Some(obj) = merged.as_object_mut() {
+                if !obj.contains_key("$schema") {
+                    obj.insert(
+                        "$schema".into(),
+                        Value::String("https://opencode.ai/config.json".into()),
+                    );
+                }
+                // Remove bare root `model` values that omit `provider_id/` (invalid in OpenCode)
+                if obj
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| !m.contains('/'))
+                {
+                    obj.remove("model");
+                }
+                // Self-heal previously corrupted root configs where `provider` was written as a non-object string
+                let corrupted_provider = obj.get("provider").is_some_and(|v| !v.is_object());
+                if corrupted_provider {
+                    obj.insert("provider".into(), serde_json::json!({}));
+                    for dirty_key in [
+                        "base_url",
+                        "api_key",
+                        "baseUrl",
+                        "apiKey",
+                        "npm",
+                        "options",
+                    ] {
+                        obj.remove(dirty_key);
+                    }
+                } else if !obj.contains_key("provider") {
+                    obj.insert("provider".into(), serde_json::json!({}));
+                }
+            }
+            let mut provider_entry = payload.clone();
+            if let Some(entry_obj) = provider_entry.as_object_mut() {
+                let legacy_model = entry_obj
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let legacy_base_url = entry_obj
+                    .get("baseUrl")
+                    .or_else(|| entry_obj.get("base_url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let legacy_api_key = entry_obj
+                    .get("apiKey")
+                    .or_else(|| entry_obj.get("api_key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+
+                for internal_key in [
+                    "_providerKey",
+                    "base_url",
+                    "api_key",
+                    "baseUrl",
+                    "apiKey",
+                    "model",
+                ] {
+                    entry_obj.remove(internal_key);
+                }
+                if entry_obj.get("provider").is_some_and(|v| !v.is_object()) {
+                    entry_obj.remove("provider");
+                }
+                let has_name = entry_obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_name && !ctx.provider.name.trim().is_empty() {
+                    entry_obj.insert("name".into(), Value::String(ctx.provider.name.trim().to_string()));
+                }
+                let has_npm = entry_obj
+                    .get("npm")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_npm {
+                    entry_obj.insert("npm".into(), Value::String("@ai-sdk/openai-compatible".into()));
+                }
+                if legacy_base_url.is_some() || legacy_api_key.is_some() {
+                    let options = entry_obj
+                        .entry("options")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if !options.is_object() {
+                        *options = serde_json::json!({});
+                    }
+                    if let Some(opt_obj) = options.as_object_mut() {
+                        let has_bu = opt_obj
+                            .get("baseURL")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_bu && let Some(bu) = legacy_base_url {
+                            opt_obj.insert("baseURL".into(), Value::String(bu));
+                        }
+                        let has_ak = opt_obj
+                            .get("apiKey")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_ak && let Some(ak) = legacy_api_key {
+                            opt_obj.insert("apiKey".into(), Value::String(ak));
+                        }
+                    }
+                }
+                let has_models = entry_obj
+                    .get("models")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty());
+                if !has_models && let Some(m) = legacy_model {
+                    let prefix = format!("{provider_key}/");
+                    let clean_id = m.strip_prefix(&prefix).unwrap_or(&m).trim().to_string();
+                    if !clean_id.is_empty() {
+                        entry_obj.insert(
+                            "models".into(),
+                            serde_json::json!({ clean_id.clone(): { "name": clean_id } }),
+                        );
+                    }
+                }
             }
             if let Some(providers) = merged.get_mut("provider").and_then(Value::as_object_mut) {
-                providers.insert(provider_key.to_string(), payload.clone());
-            }
-            if let Some(m) = ctx.provider.settings().get("model").and_then(Value::as_str) {
-                if !m.trim().is_empty() {
-                    let full_m = if m.contains('/') { m.to_string() } else { format!("{}/{}", provider_key, m) };
-                    merged["model"] = Value::String(full_m);
-                }
-            } else if let Some(first_model) = payload.get("models").and_then(Value::as_object).and_then(|ms| ms.keys().next()) {
-                merged["model"] = Value::String(format!("{}/{}", provider_key, first_model));
+                providers.insert(provider_key, provider_entry);
             }
         } else {
             deep_merge(&mut merged, &payload);
@@ -252,7 +410,7 @@ mod tests {
 
     #[test]
     fn jsonc_takes_precedence_and_comments_parse() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = setup();
         let root = paths.tool_root(ToolId::OpenCode);
         std::fs::create_dir_all(&root).unwrap();
@@ -271,6 +429,7 @@ mod tests {
 
     #[test]
     fn apply_preserves_unknown_top_level_fields() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = setup();
         let root = paths.tool_root(ToolId::OpenCode);
         std::fs::create_dir_all(&root).unwrap();
@@ -318,6 +477,7 @@ mod tests {
 
     #[test]
     fn prompt_sits_beside_current_config_file() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = setup();
         let prompt = OpenCodeAdapter.prompt_file(&paths).unwrap();
         assert!(prompt.ends_with("opencode\\AGENTS.md") || prompt.ends_with("opencode/AGENTS.md"));
@@ -331,7 +491,7 @@ mod tests {
 
     #[test]
     fn opencode_config_env_override_wins() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = setup();
         let tmp = std::env::temp_dir().join("aitoolplus-test-opencode.json");
         std::fs::write(&tmp, "{}").unwrap();
@@ -347,6 +507,7 @@ mod tests {
 
     #[test]
     fn test_remove_provider_cleans_config() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = setup();
         let cfg = resolve_config_file(&paths);
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
@@ -368,5 +529,146 @@ mod tests {
         assert!(json.get("providers").and_then(|p| p.get("to_remove")).is_none());
         assert!(json.get("providers").and_then(|p| p.get("keep")).is_some());
         assert!(json.get("model").is_none());
+    }
+
+    #[test]
+    fn apply_writes_structured_provider_with_multi_models_and_heals_corrupted_root() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "provider": "custom",
+                "npm": "@ai-sdk/openai-compatible",
+                "baseUrl": "https://old.example/v1",
+                "apiKey": "sk-old",
+                "options": {"baseURL": "https://old.example/v1"},
+                "agents": {"coder": {"mode": "primary"}}
+            }"#,
+        )
+        .unwrap();
+
+        let mut p1 = ProviderRecord::new("gt-token", "custom");
+        p1.id = "gt-token".into();
+        p1.set_settings(&json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "gt-token",
+            "provider": "custom",
+            "baseUrl": "https://gt-token.example/v1",
+            "apiKey": "sk-1",
+            "options": {
+                "baseURL": "https://gt-token.example/v1",
+                "apiKey": "sk-1"
+            },
+            "models": {
+                "gpt-5.4": { "name": "GPT 5.4", "limit": { "context": 272000, "output": 128000 } },
+                "claude-sonnet-4-6": { "name": "Claude Sonnet 4.6" }
+            }
+        }));
+
+        let mut p2 = ProviderRecord::new("anyrouter", "custom");
+        p2.id = "anyrouter".into();
+        p2.set_settings(&json!({
+            "npm": "@ai-sdk/anthropic",
+            "name": "anyrouter",
+            "options": {
+                "baseURL": "https://anyrouter.top",
+                "apiKey": "sk-2"
+            },
+            "models": {
+                "claude-opus-4-6": { "name": "Claude Opus 4.6" },
+                "claude-haiku-4-5": { "name": "Claude Haiku 4.5" }
+            }
+        }));
+
+        OpenCodeAdapter.apply(&ctx(&paths, &p1)).unwrap();
+        OpenCodeAdapter.apply(&ctx(&paths, &p2)).unwrap();
+
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("opencode.json")).unwrap())
+                .unwrap();
+        assert!(v["provider"].is_object());
+        assert!(v.get("npm").is_none());
+        assert!(v.get("baseUrl").is_none());
+        assert!(v.get("apiKey").is_none());
+        assert!(v.get("options").is_none());
+        assert_eq!(v["agents"]["coder"]["mode"], "primary");
+        assert_eq!(v["provider"]["gt-token"]["models"]["gpt-5.4"]["name"], "GPT 5.4");
+        assert_eq!(v["provider"]["gt-token"]["models"]["claude-sonnet-4-6"]["name"], "Claude Sonnet 4.6");
+        assert!(v["provider"]["gt-token"].get("baseUrl").is_none());
+        assert_eq!(v["provider"]["anyrouter"]["npm"], "@ai-sdk/anthropic");
+        assert_eq!(v["provider"]["anyrouter"]["models"]["claude-opus-4-6"]["name"], "Claude Opus 4.6");
+        assert_eq!(v["provider"]["anyrouter"]["models"]["claude-haiku-4-5"]["name"], "Claude Haiku 4.5");
+    }
+
+    #[test]
+    fn set_provider_enabled_toggles_single_provider_without_affecting_others() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let mut p1 = ProviderRecord::new("one", "custom");
+        p1.id = "one".into();
+        p1.set_settings(&json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {"baseURL": "https://one.example/v1", "apiKey": "sk-1"},
+            "models": {"m1": {"name": "M1"}}
+        }));
+        let mut p2 = ProviderRecord::new("two", "custom");
+        p2.id = "two".into();
+        p2.set_settings(&json!({
+            "npm": "@ai-sdk/openai",
+            "options": {"baseURL": "https://two.example/v1", "apiKey": "sk-2"},
+            "models": {"m2": {"name": "M2"}}
+        }));
+
+        set_provider_enabled(&paths, &p1, true).unwrap();
+        set_provider_enabled(&paths, &p2, true).unwrap();
+        set_provider_enabled(&paths, &p1, false).unwrap();
+
+        let v = OpenCodeAdapter.read_current(&paths).unwrap();
+        assert!(v["provider"].get("one").is_none());
+        assert!(v["provider"].get("two").is_some());
+    }
+
+    #[test]
+    fn legacy_single_model_record_migrates_into_models_and_cleans_bare_root_model() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "provider": {},
+                "model": "gpt-6.2-astra",
+                "$schema": "https://opencode.ai/config.json"
+            }"#,
+        )
+        .unwrap();
+
+        let mut p = ProviderRecord::new("gt-token", "custom");
+        p.id = "gt-token-uuid".into();
+        p.set_settings(&json!({
+            "provider": "custom",
+            "npm": "@ai-sdk/openai-compatible",
+            "baseUrl": "https://gt-token.zhuziplay.com/v1",
+            "apiKey": "sk-legacy",
+            "model": "gpt-6.2-astra",
+            "options": {
+                "baseURL": "https://gt-token.zhuziplay.com/v1",
+                "apiKey": "sk-legacy"
+            }
+        }));
+
+        OpenCodeAdapter.apply(&ctx(&paths, &p)).unwrap();
+        let v = OpenCodeAdapter.read_current(&paths).unwrap();
+        assert!(v.get("model").is_none(), "bare root model should be removed: {v}");
+        let entry = &v["provider"]["gt-token-uuid"];
+        assert_eq!(entry["name"], "gt-token");
+        assert_eq!(entry["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(entry["options"]["baseURL"], "https://gt-token.zhuziplay.com/v1");
+        assert_eq!(entry["options"]["apiKey"], "sk-legacy");
+        assert_eq!(entry["models"]["gpt-6.2-astra"]["name"], "gpt-6.2-astra");
     }
 }

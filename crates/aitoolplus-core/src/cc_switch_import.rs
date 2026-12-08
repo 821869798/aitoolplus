@@ -90,7 +90,6 @@ pub fn apply_cc_switch_providers(
             "claude" => ToolId::ClaudeCode,
             "claude-desktop" => ToolId::ClaudeDesktop,
             "codex" => ToolId::Codex,
-            "gemini" => ToolId::GeminiCli,
             "opencode" => ToolId::OpenCode,
             "pi" => ToolId::Pi,
             "grok" | "grokbuild" => ToolId::Grok,

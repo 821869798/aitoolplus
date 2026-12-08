@@ -1,9 +1,11 @@
 //! Claude Desktop adapter bridging the trait to profile logic.
 
 use crate::adapters::{AppliedReport, ApplyCtx, ApplyError, ToolAdapter};
-use crate::claude_desktop::{ClaudeDesktopPaths, apply_profile, import_runtime, read_state};
+use crate::claude_desktop::{
+    ClaudeDesktopPaths, apply_profile, import_runtime, read_state, restore_official,
+};
 use crate::paths::Paths;
-use crate::providers::ProviderRecord;
+use crate::providers::{ProviderRecord, is_official_provider};
 use crate::tools::ToolId;
 use serde_json::Value;
 
@@ -16,6 +18,13 @@ impl ToolAdapter for ClaudeDesktopAdapter {
 
     fn apply(&self, ctx: &ApplyCtx) -> Result<AppliedReport, ApplyError> {
         let paths = ClaudeDesktopPaths::from_paths(ctx.paths);
+        if is_official_provider(ToolId::ClaudeDesktop, &ctx.provider.id)
+            || ctx.provider.category == "official"
+        {
+            return restore_official(&paths)
+                .map(|files| AppliedReport { files })
+                .map_err(ApplyError::Message);
+        }
         let provider = ensure_profile_key(ctx.provider);
         apply_profile(&paths, &provider)
             .map(|files| AppliedReport { files })
@@ -92,7 +101,7 @@ mod tests {
             provider_optional: false,
         };
         let report = ClaudeDesktopAdapter.apply(&ctx).unwrap();
-        assert_eq!(report.files.len(), 2);
+        assert_eq!(report.files.len(), 3);
 
         let mut imported = vec![];
         assert_eq!(import_into(&mut imported, &paths), 1);

@@ -26,7 +26,7 @@ fn reveal_in_explorer(path: &std::path::Path) {
 }
 
 pub fn render_session_detail(
-    tool: ToolId,
+    tool: Option<ToolId>,
     meta: &SessionMeta,
     ws: &mut Workspace,
     cx: &mut Context<Workspace>,
@@ -214,8 +214,10 @@ pub fn render_session_detail(
         }
     } else if meta.provider_id == "antigravity" {
         left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Neutral));
+    } else if let Some(t_id) = tool {
+        left_info = left_info.child(badge(&t, i.raw(t_id.name_zh(), t_id.name_en()), BadgeKind::Neutral));
     } else {
-        left_info = left_info.child(badge(&t, i.raw(tool.name_zh(), tool.name_en()), BadgeKind::Neutral));
+        left_info = left_info.child(badge(&t, "Antigravity", BadgeKind::Neutral));
     }
     left_info = left_info.child(badge(&t, fmt_time(meta.last_active_at), BadgeKind::Neutral));
     if let Some(ref dir) = meta.project_dir {
@@ -464,15 +466,17 @@ pub fn render_session_detail(
                             source_path: meta_del.source_path.clone(),
                             resume_command: meta_del.resume_command.clone(),
                         };
-                        super::ConfirmAction::DeleteAntigravitySession { session }
+                        Some(super::ConfirmAction::DeleteAntigravitySession { session })
                     } else {
-                        super::ConfirmAction::DeleteSession { tool, id: sid_del.clone() }
+                        tool.map(|t_id| super::ConfirmAction::DeleteSession { tool: t_id, id: sid_del.clone() })
                     };
-                    ws.ui.confirm = Some(super::ConfirmState {
-                        title: ws.i18n.t("session_detail.delete_session").to_string(),
-                        message: ws.i18n.t("session_detail.delete_this_session_this").to_string(),
-                        action,
-                    });
+                    if let Some(action) = action {
+                        ws.ui.confirm = Some(super::ConfirmState {
+                            title: ws.i18n.t("session_detail.delete_session").to_string(),
+                            message: ws.i18n.t("session_detail.delete_this_session_this").to_string(),
+                            action,
+                        });
+                    }
                     cx.notify();
                 }))
                 .child(crate::icons::svg_icon(crate::icons::TRASH_SVG, px(12.0), t.danger))
@@ -768,7 +772,7 @@ fn render_session_message_card(
     item_index: usize,
     raw_msg_index: usize,
     session_id: &str,
-    tool: ToolId,
+    tool: Option<ToolId>,
     is_antigravity: bool,
     ws_entity: &gpui::Entity<Workspace>,
     list_state: &ListState,
@@ -781,8 +785,10 @@ fn render_session_message_card(
         i.t("session_detail.user")
     } else if is_antigravity {
         "Antigravity".into()
+    } else if let Some(t_id) = tool {
+        i.raw(t_id.name_zh(), t_id.name_en())
     } else {
-        i.raw(tool.name_zh(), tool.name_en())
+        "Antigravity".into()
     };
 
     let mut msg_card = div()

@@ -82,7 +82,6 @@ pub fn cli_config_files(paths: &Paths) -> Vec<PathBuf> {
     }
     // Runtime-owned auth/catalog/state files not all exposed by config_files.
     files.extend([
-        paths.tool_root(ToolId::GeminiCli).join("oauth_creds.json"),
         paths.tool_root(ToolId::Pi).join("auth.json"),
         paths.tool_root(ToolId::Pi).join("models.json"),
         paths

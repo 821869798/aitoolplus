@@ -13,6 +13,7 @@ thiserror.workspace = true
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
+json5 = "0.4"
 uuid.workspace = true
 chrono.workspace = true
 toml_edit.workspace = true

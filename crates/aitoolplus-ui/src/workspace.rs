@@ -82,12 +82,6 @@ impl Workspace {
                     &mut db.tool_mut(ToolId::Codex).providers,
                 );
             }
-            if db.tool(ToolId::GeminiCli).providers.is_empty() {
-                let _ = aitoolplus_core::import_current::import_gemini_current(
-                    &paths,
-                    &mut db.tool_mut(ToolId::GeminiCli).providers,
-                );
-            }
             if db.tool(ToolId::OpenCode).providers.is_empty() {
                 let _ = aitoolplus_core::import_current::import_opencode_current(
                     &paths,
@@ -101,11 +95,17 @@ impl Workspace {
                 );
             }
 
+            // Import Claude Desktop runtime BEFORE ensuring official persistent providers
+            // so an active 3P profile isn't shadowed by claude-desktop-official.
+            let _ = aitoolplus_core::adapters::claude_desktop::import_into(
+                &mut db.tool_mut(ToolId::ClaudeDesktop).providers,
+                &paths,
+            );
+
             // Ensure cc-switch parity official persistent providers.
             for tool in [
                 ToolId::ClaudeCode,
                 ToolId::Codex,
-                ToolId::GeminiCli,
                 ToolId::Grok,
                 ToolId::ClaudeDesktop,
             ] {
@@ -124,10 +124,6 @@ impl Workspace {
                 &mut db.tool_mut(ToolId::OhMyPi).providers,
                 &paths,
             );
-            let _ = aitoolplus_core::adapters::claude_desktop::import_into(
-                &mut db.tool_mut(ToolId::ClaudeDesktop).providers,
-                &paths,
-            );
             let _ = aitoolplus_core::adapters::hermes::import_into(
                 &mut db.tool_mut(ToolId::Hermes).providers,
                 &paths,
@@ -142,9 +138,8 @@ impl Workspace {
             for tool in [
                 ToolId::ClaudeCode,
                 ToolId::Codex,
-                ToolId::GeminiCli,
                 ToolId::Grok,
-                ToolId::OpenCode,
+                ToolId::Kimi,
                 ToolId::ClaudeDesktop,
             ] {
                 let section = db.tool_mut(tool);
@@ -1092,6 +1087,262 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Toggle or set an OpenCode provider's enabled state in `opencode.json` / `opencode.jsonc`.
+    pub fn set_opencode_provider_enabled(
+        &mut self,
+        provider_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.i18n;
+        let provider = self
+            .store
+            .store()
+            .tool(ToolId::OpenCode)
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
+
+        let Some(provider) = provider else {
+            let msg = i.t("workspace.provider_not_found").to_string();
+            (self.callbacks.notify)(msg);
+            cx.notify();
+            return;
+        };
+
+        match aitoolplus_core::adapters::opencode::set_provider_enabled(&self.paths, &provider, enabled)
+        {
+            Ok(files) => {
+                let _ = self.store.update(|store| {
+                    let section = store.tool_mut(ToolId::OpenCode);
+                    if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
+                        p.is_applied = enabled;
+                    }
+                });
+                self.persist_store();
+                let msg = if enabled {
+                    i.t("workspace.provider_enabled").to_string()
+                } else {
+                    i.t("workspace.provider_disabled").to_string()
+                };
+                self.ui.toast(msg, false);
+                for f in files {
+                    (self.callbacks.notify)(format!("runtime updated: {}", f.display()));
+                }
+            }
+            Err(e) => {
+                let msg = format!("{e}");
+                self.ui.toast(msg, true);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggle or set an OpenClaw provider's enabled state in `openclaw.json`.
+    pub fn set_openclaw_provider_enabled(
+        &mut self,
+        provider_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.i18n;
+        let provider = self
+            .store
+            .store()
+            .tool(ToolId::OpenClaw)
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
+
+        let Some(provider) = provider else {
+            let msg = i.t("workspace.provider_not_found").to_string();
+            (self.callbacks.notify)(msg);
+            cx.notify();
+            return;
+        };
+
+        match aitoolplus_core::adapters::openclaw::set_provider_enabled(&self.paths, &provider, enabled)
+        {
+            Ok(files) => {
+                let _ = self.store.update(|store| {
+                    let section = store.tool_mut(ToolId::OpenClaw);
+                    if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
+                        p.is_applied = enabled;
+                    }
+                });
+                self.persist_store();
+                let msg = if enabled {
+                    i.t("workspace.provider_enabled").to_string()
+                } else {
+                    i.t("workspace.provider_disabled").to_string()
+                };
+                self.ui.toast(msg, false);
+                for f in files {
+                    (self.callbacks.notify)(format!("runtime updated: {}", f.display()));
+                }
+            }
+            Err(e) => {
+                self.ui.toast(format!("{e}"), true);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggle or set an Oh My Pi provider's enabled state in `models.yml`.
+    pub fn set_omp_provider_enabled(
+        &mut self,
+        provider_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.i18n;
+        let provider = self
+            .store
+            .store()
+            .tool(ToolId::OhMyPi)
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
+
+        let Some(provider) = provider else {
+            let msg = i.t("workspace.provider_not_found").to_string();
+            (self.callbacks.notify)(msg);
+            cx.notify();
+            return;
+        };
+
+        let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&self.paths);
+        match aitoolplus_core::oh_my_pi::set_provider_enabled(&omp_paths, &provider, enabled) {
+            Ok(files) => {
+                let _ = self.store.update(|store| {
+                    let section = store.tool_mut(ToolId::OhMyPi);
+                    if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
+                        p.is_applied = enabled;
+                    }
+                });
+                self.persist_store();
+                let msg = if enabled {
+                    i.t("workspace.provider_enabled").to_string()
+                } else {
+                    i.t("workspace.provider_disabled").to_string()
+                };
+                self.ui.toast(msg, false);
+                for f in files {
+                    (self.callbacks.notify)(format!("runtime updated: {}", f.display()));
+                }
+            }
+            Err(e) => {
+                self.ui.toast(format!("{e}"), true);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggle or set a Hermes Agent provider's enabled state in `config.yaml`.
+    pub fn set_hermes_provider_enabled(
+        &mut self,
+        provider_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.i18n;
+        let provider = self
+            .store
+            .store()
+            .tool(ToolId::Hermes)
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
+
+        let Some(provider) = provider else {
+            let msg = i.t("workspace.provider_not_found").to_string();
+            (self.callbacks.notify)(msg);
+            cx.notify();
+            return;
+        };
+
+        let h_paths = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&self.paths);
+        match aitoolplus_core::hermes::set_provider_enabled(&h_paths, &provider, enabled) {
+            Ok(files) => {
+                let _ = self.store.update(|store| {
+                    let section = store.tool_mut(ToolId::Hermes);
+                    if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
+                        p.is_applied = enabled;
+                    }
+                });
+                self.persist_store();
+                let msg = if enabled {
+                    i.t("workspace.provider_enabled").to_string()
+                } else {
+                    i.t("workspace.provider_disabled").to_string()
+                };
+                self.ui.toast(msg, false);
+                for f in files {
+                    (self.callbacks.notify)(format!("runtime updated: {}", f.display()));
+                }
+            }
+            Err(e) => {
+                self.ui.toast(format!("{e}"), true);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggle or set a DSH provider's enabled state in `settings.yaml`.
+    pub fn set_dsh_provider_enabled(
+        &mut self,
+        provider_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.i18n;
+        let provider = self
+            .store
+            .store()
+            .tool(ToolId::Dsh)
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned();
+
+        let Some(provider) = provider else {
+            let msg = i.t("workspace.provider_not_found").to_string();
+            (self.callbacks.notify)(msg);
+            cx.notify();
+            return;
+        };
+
+        let d_paths = aitoolplus_core::dsh::DshRuntimePaths::from_paths(&self.paths);
+        match aitoolplus_core::dsh::set_provider_enabled(&d_paths, &provider, enabled) {
+            Ok(files) => {
+                let _ = self.store.update(|store| {
+                    let section = store.tool_mut(ToolId::Dsh);
+                    if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
+                        p.is_applied = enabled;
+                    }
+                });
+                self.persist_store();
+                let msg = if enabled {
+                    i.t("workspace.provider_enabled").to_string()
+                } else {
+                    i.t("workspace.provider_disabled").to_string()
+                };
+                self.ui.toast(msg, false);
+                for f in files {
+                    (self.callbacks.notify)(format!("runtime updated: {}", f.display()));
+                }
+            }
+            Err(e) => {
+                self.ui.toast(format!("{e}"), true);
+            }
+        }
+        cx.notify();
+    }
+
     /// Sync all tools' configured providers from store to their live runtime files.
     /// Parity with cc-switch sync_current_to_live.
     pub fn sync_all_tools_to_live(&mut self) {
@@ -1271,10 +1522,15 @@ impl Workspace {
         {
             if let Ok(idx) = idx_str.parse::<usize>() {
                 if let Some(cdx_m) = dialog.codex_catalog_models.get_mut(idx) {
+                    let inferred_levels =
+                        crate::pages::tool_page::infer_codex_reasoning_levels(&selected_id);
                     cdx_m.model.update(cx, |inp, cx| inp.set_text(selected_id, cx));
                     cdx_m.display_name.update(cx, |inp, cx| inp.set_text(new_disp_name, cx));
                     if let Some(cl) = matched_cl {
                         cdx_m.context_window.update(cx, |inp, cx| inp.set_text(cl.to_string(), cx));
+                    }
+                    if cdx_m.reasoning_levels.trim().is_empty() && !inferred_levels.is_empty() {
+                        cdx_m.reasoning_levels = inferred_levels;
                     }
                 }
             }
