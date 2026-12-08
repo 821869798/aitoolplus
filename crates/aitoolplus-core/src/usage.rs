@@ -355,17 +355,26 @@ impl UsageDb {
         .map_err(|e| format!("创建 session_usage_dedup 失败: {e}"))?;
 
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pi_agy_bindings (
-                pi_session TEXT NOT NULL, agy_session TEXT NOT NULL,
-                PRIMARY KEY (pi_session, agy_session)
+            "CREATE TABLE IF NOT EXISTS usage_bridge_bindings (
+                parent_app TEXT NOT NULL,
+                parent_session TEXT NOT NULL,
+                child_app TEXT NOT NULL,
+                child_session TEXT NOT NULL,
+                PRIMARY KEY (parent_app, parent_session, child_app, child_session)
              );
-             CREATE TABLE IF NOT EXISTS pi_agy_turns (
-                request_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL
+             CREATE TABLE IF NOT EXISTS usage_bridge_turns (
+                request_id TEXT PRIMARY KEY,
+                parent_app TEXT NOT NULL,
+                child_app TEXT NOT NULL,
+                started_at INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_agy_session_time ON proxy_request_logs(session_id, created_at)
-                WHERE app_type = 'agy' AND data_source IN ('agy_session', 'agy_db');",
+             CREATE INDEX IF NOT EXISTS idx_usage_bridge_turns_parent
+                ON usage_bridge_turns(parent_app, child_app);
+             CREATE INDEX IF NOT EXISTS idx_request_logs_app_session_time
+                ON proxy_request_logs(app_type, session_id, created_at)
+                WHERE COALESCE(data_source, 'proxy') != 'proxy';",
         )
-        .map_err(|e| format!("创建 Pi/Antigravity 用量索引失败: {e}"))?;
+        .map_err(|e| format!("创建通用桥接用量索引失败: {e}"))?;
 
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_usage_dedup_semantic ON session_usage_dedup(data_source, semantic_id)",
@@ -2027,22 +2036,36 @@ fn build_usage_where(
         params_vec.push(Box::new(end));
     }
     append_app_filter(&mut conditions, &mut params_vec, app_type, allowed_apps);
-    // 总览以桥接回合内的原生推理为准；按工具查看时仍保留各自的原始记录
-    if app_type.is_none_or(|app| app == "all")
-        && allowed_apps.is_none_or(|apps| {
-            apps.iter().any(|app| app == "pi") && apps.iter().any(|app| app == "agy")
-        })
-    {
-        conditions.push(
-            "(data_source IS NOT 'pi_session' OR NOT EXISTS (
-                SELECT 1 FROM pi_agy_turns t
-                JOIN pi_agy_bindings b ON b.pi_session = proxy_request_logs.session_id
-                JOIN proxy_request_logs a ON a.session_id = b.agy_session
+    // 总览视图下自动按桥接子工具的原生步骤去重；按单工具筛选时保留各自原始记录
+    if app_type.is_none_or(|app| app == "all") {
+        let child_scope_sql = match allowed_apps {
+            None => String::new(),
+            Some([]) => "AND 1 = 0".to_string(),
+            Some(apps) => {
+                let placeholders: Vec<&str> = apps.iter().map(|_| "?").collect();
+                for app in apps {
+                    params_vec.push(Box::new(app.clone()));
+                }
+                format!("AND t.child_app IN ({})", placeholders.join(", "))
+            }
+        };
+        conditions.push(format!(
+            "(COALESCE(proxy_request_logs.data_source, 'proxy') = 'proxy' OR NOT EXISTS (
+                SELECT 1 FROM usage_bridge_turns t
+                JOIN usage_bridge_bindings b
+                  ON b.parent_app = t.parent_app
+                 AND b.parent_session = proxy_request_logs.session_id
+                 AND b.child_app = t.child_app
+                JOIN proxy_request_logs a
+                  ON a.app_type = t.child_app
+                 AND a.session_id = b.child_session
                 WHERE t.request_id = proxy_request_logs.request_id
-                  AND a.app_type = 'agy' AND a.data_source IN ('agy_session', 'agy_db')
+                  AND t.parent_app = proxy_request_logs.app_type
+                  {child_scope_sql}
+                  AND COALESCE(a.data_source, 'proxy') != 'proxy'
                   AND a.created_at BETWEEN t.started_at AND proxy_request_logs.created_at
-             ))".to_string(),
-        );
+             ))"
+        ));
     }
     if let Some(p) = provider_name {
         conditions.push("provider_id = ?".to_string());

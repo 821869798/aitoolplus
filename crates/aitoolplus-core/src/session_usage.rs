@@ -898,7 +898,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     let pricing = PricingTable::load(conn);
     let mut cursors = load_cursors(conn);
     let mut in_tx = false;
-    let reindex_pi = sync_pi_agy_bindings(conn, paths, &cursors, &mut in_tx, &mut report)?;
+    let reindex_tools = sync_usage_bridge_bindings(conn, paths, &cursors, &mut in_tx, &mut report)?;
 
     // 1. Pi (~/.pi/agent/sessions/**/*.jsonl) & OhMyPi (~/.omp/agent/sessions/**/*.jsonl)
     for (tool, app_type, req_prefix, fallback_provider, dedup_ns) in [
@@ -921,9 +921,10 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
         // Process non-fork or older sessions first so parent semantic keys exist when forks run
         let mut sorted = files;
         sorted.sort();
+        let force_reindex = reindex_tools.contains(&tool);
         for path in sorted {
-            // 首次读到桥接映射时，从旧版已扫描的 Pi 会话补齐回合起点
-            if tool == ToolId::Pi && reindex_pi {
+            // 首次读到桥接映射时，从旧版已扫描的父工具会话补齐回合起点
+            if force_reindex {
                 cursors.remove(path.to_string_lossy().as_ref());
             }
             sync_file_step(
@@ -1241,50 +1242,120 @@ fn sync_file_step<F>(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Pi & OhMyPi
+// 1. Pi & OhMyPi (+ declarative usage bridge adapters)
 // ---------------------------------------------------------------------------
 
-// 保留已见过的绑定：压缩或切换引擎会轮换原生会话，但不会改变历史用量
-fn sync_pi_agy_bindings(
+struct UsageBridgeAdapter {
+    name: &'static str,
+    parent_tool: ToolId,
+    parent_app: &'static str,
+    child_app: &'static str,
+    bindings_rel_path: &'static str,
+    message_apis: &'static [&'static str],
+    parse_bindings: fn(&Value) -> Vec<(String, String)>,
+}
+
+fn parse_antigravity_bridge_sessions(root: &Value) -> Vec<(String, String)> {
+    let Some(obj) = root.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, value) in obj {
+        let Some(sid) = key.strip_prefix("sid:") else {
+            continue;
+        };
+        let sid = sid.strip_suffix("@lean").unwrap_or(sid);
+        let sid = sid.strip_suffix("@acp").unwrap_or(sid);
+        if !sid.is_empty()
+            && let Some(cid) = nonempty_str(value.get("conversationId"))
+        {
+            out.push((sid.to_string(), cid.to_string()));
+        }
+    }
+    out
+}
+
+const USAGE_BRIDGE_ADAPTERS: &[UsageBridgeAdapter] = &[
+    UsageBridgeAdapter {
+        name: "pi-antigravity-bridge",
+        parent_tool: ToolId::Pi,
+        parent_app: "pi",
+        child_app: "agy",
+        bindings_rel_path: "antigravity-bridge/sessions.json",
+        message_apis: &["agy-bridge"],
+        parse_bindings: parse_antigravity_bridge_sessions,
+    },
+    UsageBridgeAdapter {
+        name: "omp-antigravity-bridge",
+        parent_tool: ToolId::OhMyPi,
+        parent_app: "oh_my_pi",
+        child_app: "agy",
+        bindings_rel_path: "antigravity-bridge/sessions.json",
+        message_apis: &["agy-bridge"],
+        parse_bindings: parse_antigravity_bridge_sessions,
+    },
+];
+
+fn match_bridge_child_app(parent_app: &str, message_api: &str) -> Option<&'static str> {
+    USAGE_BRIDGE_ADAPTERS
+        .iter()
+        .find(|adapter| {
+            adapter.parent_app == parent_app
+                && adapter.message_apis.iter().any(|&api| api == message_api)
+        })
+        .map(|adapter| adapter.child_app)
+}
+
+// 保留已见过的绑定：压缩或切换引擎会轮换子会话，但不会改变历史用量
+fn sync_usage_bridge_bindings(
     conn: &Connection,
     paths: &Paths,
     cursors: &HashMap<String, CursorRow>,
     in_tx: &mut bool,
     report: &mut SessionSyncResult,
-) -> Result<bool, String> {
-    let path = paths.tool_root(ToolId::Pi).join("antigravity-bridge/sessions.json");
-    let stamp = FileStamp::from_path(&path);
-    let key = path.to_string_lossy();
-    let cursor = cursors.get(key.as_ref());
-    if stamp.byte_size == 0 || cursor.is_some_and(|c| stamp.matches(c)) {
-        return Ok(false);
-    }
-    let file = File::open(&path).map_err(|e| e.to_string());
-    let bindings = file.and_then(|f| {
-        serde_json::from_reader::<_, serde_json::Map<String, Value>>(BufReader::new(f))
+) -> Result<HashSet<ToolId>, String> {
+    let mut reindex_tools = HashSet::new();
+    for adapter in USAGE_BRIDGE_ADAPTERS {
+        let path = paths.tool_root(adapter.parent_tool).join(adapter.bindings_rel_path);
+        let stamp = FileStamp::from_path(&path);
+        let key = path.to_string_lossy();
+        let cursor = cursors.get(key.as_ref());
+        if stamp.byte_size == 0 || cursor.is_some_and(|c| stamp.matches(c)) {
+            continue;
+        }
+        let parsed = File::open(&path)
             .map_err(|e| e.to_string())
-    });
-    let bindings = match bindings {
-        Ok(bindings) => bindings,
-        Err(e) => {
-            report.errors.push(format!("读取 Pi/Antigravity 会话映射失败: {e}"));
-            return Ok(false);
+            .and_then(|f| serde_json::from_reader::<_, Value>(BufReader::new(f)).map_err(|e| e.to_string()));
+        let root_val = match parsed {
+            Ok(v) => v,
+            Err(e) => {
+                report.errors.push(format!("读取 {} 会话映射失败: {e}", adapter.name));
+                continue;
+            }
+        };
+        let pairs = (adapter.parse_bindings)(&root_val);
+        begin_tx_once(conn, in_tx);
+        let mut insert = conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO usage_bridge_bindings (parent_app, parent_session, child_app, child_session) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(|e| e.to_string())?;
+        for (parent_session, child_session) in pairs {
+            insert
+                .execute(params![
+                    adapter.parent_app,
+                    parent_session,
+                    adapter.child_app,
+                    child_session
+                ])
+                .map_err(|e| e.to_string())?;
         }
-    };
-    begin_tx_once(conn, in_tx);
-    let mut insert = conn.prepare_cached(
-        "INSERT OR IGNORE INTO pi_agy_bindings (pi_session, agy_session) VALUES (?1, ?2)",
-    ).map_err(|e| e.to_string())?;
-    for (key, value) in bindings {
-        let Some(sid) = key.strip_prefix("sid:") else { continue };
-        let sid = sid.strip_suffix("@lean").unwrap_or(sid);
-        let sid = sid.strip_suffix("@acp").unwrap_or(sid);
-        if !sid.is_empty() && let Some(cid) = nonempty_str(value.get("conversationId")) {
-            insert.execute(params![sid, cid]).map_err(|e| e.to_string())?;
+        save_cursor(conn, &key, stamp, 0);
+        if cursor.is_none() {
+            reindex_tools.insert(adapter.parent_tool);
         }
     }
-    save_cursor(conn, &key, stamp, 0);
-    Ok(cursor.is_none())
+    Ok(reindex_tools)
 }
 
 fn hash_field(h: &mut Sha256, bytes: &[u8]) {
@@ -1648,19 +1719,22 @@ fn ingest_pi_compatible(
             update_if_higher_output: false,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
-        // 不以 provider 名称判断：工具结果可能继承父回合的 provider，却不是桥接请求
-        if app_type == "pi" && kind == "assistant"
+        // 不以 provider 名称判断：只识别已在桥接适配器里登记的明确 api 标记
+        if kind == "assistant"
             && let Some(msg) = msg_opt
-            && nonempty_str(msg.get("api")) == Some("agy-bridge")
+            && let Some(api) = nonempty_str(msg.get("api"))
+            && let Some(child_app) = match_bridge_child_app(app_type, api)
             && let Some(start) = msg.get("timestamp").and_then(parse_any_timestamp)
             && finished_at.is_some_and(|end| start > 0 && start <= end)
             && (inp > 0 || out > 0 || cr > 0 || cw > 0)
         {
-            let saved = conn.prepare_cached(
-                "INSERT OR IGNORE INTO pi_agy_turns (request_id, started_at) VALUES (?1, ?2)",
-            ).and_then(|mut s| s.execute(params![rec.request_id, start]));
+            let saved = conn
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO usage_bridge_turns (request_id, parent_app, child_app, started_at) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .and_then(|mut s| s.execute(params![rec.request_id, app_type, child_app, start]));
             if let Err(e) = saved {
-                report.errors.push(format!("记录 Pi/Antigravity 回合失败: {e}"));
+                report.errors.push(format!("记录桥接回合失败: {e}"));
             }
         }
     }
@@ -4931,7 +5005,7 @@ mod tests {
         assert_eq!(summary(None).real_total_tokens, 1258, "no binding yet");
 
         // 模拟升级：已有请求和扫描游标，但旧版没有保存桥接回合起点
-        db.connect().unwrap().execute("DELETE FROM pi_agy_turns", []).unwrap();
+        db.connect().unwrap().execute("DELETE FROM usage_bridge_turns", []).unwrap();
         let map = pi.join("antigravity-bridge/sessions.json");
         fs::create_dir_all(map.parent().unwrap()).unwrap();
         fs::write(&map, r#"{"sid:pi-test@acp@lean":{"conversationId":"agy-test"},"cwd:pi-test":{"conversationId":"unrelated"}}"#).unwrap();
@@ -4962,6 +5036,74 @@ mod tests {
         fs::write(map, r#"{"sid:pi-test":{"conversationId":"next"}}"#).unwrap();
         db.sync_session_usage(&paths).unwrap();
         assert_eq!(summary(None).real_total_tokens, 258);
+    }
+
+    #[test]
+    fn generic_bridge_dedup_works_for_multiple_app_pairs_and_scopes() {
+        let tmp = tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"), tmp.path().join("data"));
+        let omp = paths.tool_root(ToolId::OhMyPi);
+        let db = UsageDb::open(&paths).unwrap();
+        let summary = |app| db.get_usage_summary(None, None, app, None, None).unwrap();
+
+        // 1. Test declarative adapter for OhMyPi -> Antigravity
+        fs::create_dir_all(omp.join("sessions")).unwrap();
+        fs::write(
+            omp.join("sessions/omp.jsonl"),
+            concat!(
+                r#"{"type":"session","id":"omp-1"}"#, "\n",
+                r#"{"type":"message","id":"m1","timestamp":1800001030,"message":{"role":"assistant","api":"agy-bridge","provider":"antigravity","model":"gemini-4-neon","timestamp":1800001001000,"usage":{"input":500,"output":50}}}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let native = paths.home.join(".gemini/antigravity-cli/brain/agy-from-omp/.system_generated/logs");
+        fs::create_dir_all(&native).unwrap();
+        fs::write(
+            native.join("transcript.jsonl"),
+            r#"{"step_index":1,"created_at":1800001015,"model":"Gemini 4 Neon","input_tokens":120,"output_tokens":30}"#,
+        )
+        .unwrap();
+        let omp_map = omp.join("antigravity-bridge/sessions.json");
+        fs::create_dir_all(omp_map.parent().unwrap()).unwrap();
+        fs::write(&omp_map, r#"{"sid:omp-1":{"conversationId":"agy-from-omp"}}"#).unwrap();
+
+        db.sync_session_usage(&paths).unwrap();
+        // Combined ("all") deduplicates OMP's 550 estimate in favor of agy's 150
+        assert_eq!(summary(Some("all")).real_total_tokens, 150);
+        // Individual tool views keep their own raw counts
+        assert_eq!(summary(Some("oh_my_pi")).real_total_tokens, 550);
+        assert_eq!(summary(Some("agy")).real_total_tokens, 150);
+
+        // 2. Test arbitrary non-hardcoded bridge pair (e.g. pi -> claude) directly in usage_bridge_* tables
+        let conn = db.connect().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, request_model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, status_code, session_id, data_source, created_at)
+             VALUES ('req-pi-claude', '_pi_session', 'pi', 'claude-sonnet', 'claude-sonnet', 400, 100, 0, 0, 200, 'pi-s2', 'pi_session', 1800002030),
+                    ('req-claude-native', '_session', 'claude', 'claude-sonnet', 'claude-sonnet', 80, 20, 0, 0, 200, 'claude-s2', 'claude_session', 1800002010)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage_bridge_bindings (parent_app, parent_session, child_app, child_session) VALUES ('pi', 'pi-s2', 'claude', 'claude-s2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage_bridge_turns (request_id, parent_app, child_app, started_at) VALUES ('req-pi-claude', 'pi', 'claude', 1800002000)",
+            [],
+        )
+        .unwrap();
+
+        // With all apps visible: 150 (agy) + 100 (claude native) = 250
+        assert_eq!(summary(Some("all")).real_total_tokens, 250);
+        // When allowed_apps only includes pi & agy (claude hidden), pi's 500 record must be preserved: 150 + 500 = 650
+        let without_claude = vec!["pi".to_string(), "agy".to_string()];
+        assert_eq!(
+            db.get_usage_summary_scoped(None, None, None, Some(&without_claude), None, None)
+                .unwrap()
+                .real_total_tokens,
+            650
+        );
     }
 
     #[test]
