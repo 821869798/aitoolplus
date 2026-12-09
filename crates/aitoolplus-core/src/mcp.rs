@@ -522,7 +522,7 @@ pub fn wrap_cmd_c_opencode_array_for_target(arr: &[Value], should_wrap: bool) ->
 /// Which tools support MCP sync and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpFormat {
-    /// Claude Code / Pi / OMP / Antigravity-like: JSON `mcpServers` with
+    /// Claude Code / Pi / MCode / Antigravity-like: JSON `mcpServers` with
     /// standard {command, args, env} / {type, url} shapes.
     JsonStandard { field: &'static str },
     /// OpenCode: JSON `mcp` with local/remote types and command arrays.
@@ -552,7 +552,7 @@ pub fn mcp_format(tool: ToolId) -> Option<McpFormat> {
         ToolId::Pi => McpFormat::JsonStandard {
             field: "mcpServers",
         },
-        ToolId::OhMyPi => McpFormat::JsonStandard {
+        ToolId::Mcode => McpFormat::JsonStandard {
             field: "mcpServers",
         },
         _ => return None,
@@ -579,7 +579,7 @@ pub fn mcp_config_path(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
         ToolId::Kimi => paths.tool_root(tool).join("config.toml"),
         ToolId::OpenClaw => paths.tool_root(tool).join("openclaw.json"),
         ToolId::Pi => paths.tool_root(tool).join("settings.json"),
-        ToolId::OhMyPi => paths.tool_root(tool).join("mcp.json"),
+        ToolId::Mcode => paths.tool_root(tool).join("mcp.json"),
         _ => return None,
     })
 }
@@ -758,12 +758,11 @@ fn json_standard_entry(
         config
     };
 
-    // OMP mcp.json entries don't carry a `type` for stdio.
-    if tool == ToolId::OhMyPi
-        && server.server_type == McpServerType::Stdio
+    if tool == ToolId::Mcode
         && let Some(obj) = config.as_object_mut()
     {
-        obj.remove("type");
+        obj.entry("enabled".to_string())
+            .or_insert(Value::Bool(true));
     }
     Ok(config)
 }
@@ -1096,17 +1095,6 @@ fn upsert_json_server(
         .as_object_mut()
         .ok_or_else(|| format!("{field} is not a JSON object"))?
         .insert(server_name.to_string(), entry.clone());
-    // OMP schema stamp: keep top-level $schema when we create the file.
-    if path.ends_with("mcp.json")
-        && !config.as_object().unwrap().contains_key("$schema")
-        && config.as_object().map(|o| o.is_empty()).unwrap_or(false)
-    {
-        let obj = config.as_object_mut().unwrap();
-        obj.insert(
-            "$schema".into(),
-            Value::String("https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json".into()),
-        );
-    }
     let out = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     fs::write(path, out).map_err(|e| e.to_string())
 }
@@ -1308,7 +1296,7 @@ fn normalize_discovered(entry: &Value, format: McpFormat) -> (McpServerType, Val
             _ => McpServerType::Stdio,
         },
         _ => match declared {
-            Some("http") => McpServerType::Http,
+            Some("http") | Some("streamable-http") => McpServerType::Http,
             Some("sse") => McpServerType::Sse,
             _ => {
                 // Infer from URL fields when type is missing.

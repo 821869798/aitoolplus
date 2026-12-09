@@ -577,7 +577,7 @@ fn render_virtual_skill_card(
                 ToolId::Codex => i.t("skills.codex_codex_skills"),
                 ToolId::Pi => i.t("skills.pi_pi_agent_skills"),
                 ToolId::OpenCode => i.t("skills.opencode_config_opencode_skill"),
-                ToolId::OhMyPi => i.t("skills.oh_my_pi_config"),
+                ToolId::Mcode => i.t("skills.mcode_config"),
                 ToolId::Kimi => i.t("skills.kimi_kimi_code_skills"),
                 _ => i.raw(tool.name_zh(), tool.name_en()),
             };
@@ -1721,7 +1721,7 @@ pub(crate) fn render_skill_detail_drawer(
             ToolId::Codex => i.t("skills.codex_skills_directory_codex"),
             ToolId::Pi => i.t("skills.pi_skills_directory_pi"),
             ToolId::OpenCode => i.t("skills.opencode_skills_directory_conf"),
-            ToolId::OhMyPi => i.t("skills.oh_my_pi_skills"),
+            ToolId::Mcode => i.t("skills.mcode_skills"),
             ToolId::Kimi => i.t("skills.kimi_skills_directory_kimi"),
             _ => i.raw(tool.name_zh(), tool.name_en()),
         };

@@ -685,12 +685,124 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
     ]
 }
 
+/// Curated MiniMax Code (`mcode`) presets aligned with cc-switch.
+pub fn mcode_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            name: "MiniMax (CN)",
+            category: "official",
+            website_url: "https://platform.minimax.cn",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": "https://api.minimaxi.com/anthropic",
+                    "apiKey": ""
+                },
+                "models": {
+                    "MiniMax-M2": {"name": "MiniMax M2", "reasoning": true},
+                    "MiniMax-M2.5": {"name": "MiniMax M2.5", "reasoning": true}
+                }
+            }),
+            extra_env: &[],
+        },
+        ProviderPreset {
+            name: "MiniMax (Global)",
+            category: "official",
+            website_url: "https://platform.minimax.io",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": "https://api.minimax.io/anthropic",
+                    "apiKey": ""
+                },
+                "models": {
+                    "MiniMax-M2": {"name": "MiniMax M2", "reasoning": true},
+                    "MiniMax-M2.5": {"name": "MiniMax M2.5", "reasoning": true}
+                }
+            }),
+            extra_env: &[],
+        },
+        ProviderPreset {
+            name: "DeepSeek",
+            category: "third_party",
+            website_url: "https://platform.deepseek.com",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": "https://api.deepseek.com/anthropic",
+                    "apiKey": ""
+                },
+                "models": {
+                    "deepseek-chat": {"name": "DeepSeek Chat"},
+                    "deepseek-reasoner": {"name": "DeepSeek Reasoner", "reasoning": true}
+                }
+            }),
+            extra_env: &[],
+        },
+        ProviderPreset {
+            name: "OpenRouter",
+            category: "aggregator",
+            website_url: "https://openrouter.ai",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "openai-completions",
+                "options": {
+                    "baseURL": "https://openrouter.ai/api/v1",
+                    "apiKey": ""
+                },
+                "models": {
+                    "anthropic/claude-sonnet-4": {"name": "Claude Sonnet 4", "reasoning": true}
+                }
+            }),
+            extra_env: &[],
+        },
+        ProviderPreset {
+            name: "Zhipu GLM",
+            category: "cn_official",
+            website_url: "https://open.bigmodel.cn",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": "https://open.bigmodel.cn/api/anthropic",
+                    "apiKey": ""
+                },
+                "models": {
+                    "glm-5": {"name": "GLM-5", "reasoning": true}
+                }
+            }),
+            extra_env: &[],
+        },
+        ProviderPreset {
+            name: "Custom",
+            category: "custom",
+            website_url: "",
+            api_key_field: "options.apiKey",
+            settings: serde_json::json!({
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": "",
+                    "apiKey": ""
+                },
+                "models": {
+                    "custom-model": {"name": "Custom Model"}
+                }
+            }),
+            extra_env: &[],
+        },
+    ]
+}
+
 /// All presets for a tool.
 pub fn presets_for(tool: ToolId) -> Vec<ProviderPreset> {
     match tool {
         ToolId::ClaudeCode => claude_code_presets(),
         ToolId::Codex => codex_presets(),
-        ToolId::Pi | ToolId::OhMyPi => pi_presets(),
+        ToolId::Pi => pi_presets(),
+        ToolId::Mcode => mcode_presets(),
         _ => vec![],
     }
 }
@@ -776,6 +888,6 @@ mod tests {
         assert!(!presets_for(ToolId::ClaudeCode).is_empty());
         assert!(!presets_for(ToolId::Codex).is_empty());
         assert!(!presets_for(ToolId::Pi).is_empty());
-        assert!(!presets_for(ToolId::OhMyPi).is_empty());
+        assert!(!presets_for(ToolId::Mcode).is_empty());
     }
 }

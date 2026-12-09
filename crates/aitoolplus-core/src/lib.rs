@@ -23,8 +23,6 @@ pub mod hermes;
 pub mod import_current;
 pub mod local_env;
 pub mod mcp;
-pub mod oh_my_pi;
-pub mod omp_extensions;
 pub mod opencode_addons;
 pub mod paths;
 pub mod pi_extensions;
@@ -56,7 +54,6 @@ pub use codex_history::{
 };
 pub use dsh::DshRuntimePaths;
 pub use hermes::HermesRuntimePaths;
-pub use oh_my_pi::OmpRuntimePaths;
 pub use paths::Paths;
 pub use pi_extensions::{PiExtensionListResult, PiExtensionSummary};
 pub use pi_pages::PiModelSettings;

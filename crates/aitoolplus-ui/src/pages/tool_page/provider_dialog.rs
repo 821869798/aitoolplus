@@ -344,7 +344,8 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
         ToolId::ClaudeCode | ToolId::ClaudeDesktop => "anthropic",
         ToolId::Codex => "openai_responses",
         ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh => "openai",
-        ToolId::Pi | ToolId::OhMyPi => "openai-completions",
+        ToolId::Mcode => "anthropic",
+        ToolId::Pi => "openai-completions",
         _ => "openai",
     };
     let mut cfg = ExtractedProviderConfig {
@@ -640,7 +641,7 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
                 cfg.model = v.to_string();
             }
         }
-        ToolId::Dsh => {
+        ToolId::Dsh | ToolId::Mcode => {
             if let Some(opt) = val.get("options") {
                 if let Some(u) = opt.get("baseURL").or_else(|| opt.get("base_url")).and_then(Value::as_str) {
                     cfg.base_url = u.to_string();
@@ -1140,7 +1141,7 @@ pub fn open_provider_dialog(
         } else if let Some(stripped) = p
             .id
             .strip_prefix("pi:")
-            .or_else(|| p.id.strip_prefix("omp:"))
+            .or_else(|| p.id.strip_prefix("mcode:"))
             .or_else(|| p.id.strip_prefix("opencode:"))
             .or_else(|| p.id.strip_prefix("openclaw:"))
             .or_else(|| p.id.strip_prefix("hermes:"))
@@ -1180,12 +1181,16 @@ pub fn open_provider_dialog(
         raw_val
             .get("api")
             .and_then(Value::as_str)
-            .unwrap_or("openai-completions")
+            .unwrap_or(if tool == ToolId::Mcode {
+                "anthropic-messages"
+            } else {
+                "openai-completions"
+            })
             .to_string()
     };
 
     let mut pi_models: Vec<crate::pages::PiModelDraft> = Vec::new();
-    if matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh) {
+    if matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::Mcode) {
         let oc_opt_ph = i.raw("可选，留空自动", "Optional (auto)").to_string();
         pi_models = parse_opencode_models_drafts(
             &raw_val,
@@ -1313,7 +1318,7 @@ pub fn open_provider_dialog(
             });
         }
     }
-    if pi_models.is_empty() && matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw) {
+    if pi_models.is_empty() && matches!(tool, ToolId::Pi | ToolId::OpenClaw) {
         if tool == ToolId::OpenClaw
             && let Some(legacy_m) = raw_val
                 .get("model")
@@ -1635,7 +1640,7 @@ pub fn fetch_upstream_models_for_dialog(ws: &mut Workspace, cx: &mut Context<Wor
     let base_url = dialog.base_url.read(cx).text().trim().to_string();
     let api_key = dialog.api_key.read(cx).text().trim().to_string();
     let api_format = match dialog.tool {
-        ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh => {
+        ToolId::Pi | ToolId::Mcode | ToolId::OpenClaw | ToolId::Dsh => {
             match dialog.pi_api_format.as_str() {
                 "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),
                 "anyrouter-codex" | "openai-responses" => "openai_responses".to_string(),
@@ -2035,7 +2040,36 @@ pub fn render_provider_dialog(
                                                     cx,
                                                 );
                                             }
-                                        } else if matches!(dialog.tool, ToolId::Pi | ToolId::OhMyPi) {
+                                        } else if dialog.tool == ToolId::Mcode {
+                                            if dialog.editing_id.is_none() {
+                                                let pk_default = preset
+                                                    .settings
+                                                    .get("_providerKey")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_string)
+                                                    .unwrap_or_else(|| preset.name.to_lowercase().replace(' ', "-"));
+                                                dialog.pi_provider_key.update(cx, |inp, cx| inp.set_text_silent(&pk_default, cx));
+                                            }
+                                            if let Some(api) = preset.settings.get("api").and_then(Value::as_str) {
+                                                dialog.pi_api_format = api.to_string();
+                                                dialog.api_format = match api {
+                                                    "anthropic-messages" => "anthropic".to_string(),
+                                                    "openai-responses" => "openai_responses".to_string(),
+                                                    _ => "openai".to_string(),
+                                                };
+                                            }
+                                            if preset.settings.get("models").is_some_and(Value::is_object) {
+                                                let opt_ph = ws.i18n.raw("可选，留空自动", "Optional (auto)").to_string();
+                                                dialog.pi_models = parse_opencode_models_drafts(
+                                                    &preset.settings,
+                                                    "模型 ID",
+                                                    "显示名称",
+                                                    &opt_ph,
+                                                    &opt_ph,
+                                                    cx,
+                                                );
+                                            }
+                                        } else if dialog.tool == ToolId::Pi {
                                             if dialog.editing_id.is_none() {
                                                 if let Some(pk) = preset.settings.get("_providerKey").and_then(Value::as_str) {
                                                     dialog.pi_provider_key.update(cx, |inp, cx| inp.set_text_silent(pk, cx));
@@ -2184,13 +2218,13 @@ pub fn render_provider_dialog(
     let is_pi_tool = matches!(
         tool,
         ToolId::Pi
-            | ToolId::OhMyPi
+            | ToolId::Mcode
             | ToolId::OpenCode
             | ToolId::OpenClaw
             | ToolId::Hermes
             | ToolId::Dsh
     );
-    let is_optional_limits_tool = matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh);
+    let is_optional_limits_tool = matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::Mcode);
     let category_picker = {
         let mut category_row = div().flex().gap(px(4.0)).flex_wrap();
         for cat in CATEGORIES {
@@ -2455,8 +2489,8 @@ pub fn render_provider_dialog(
                 ),
         );
 
-        // API Format (for Pi / Oh My Pi / OpenClaw / Dsh)
-        if matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh) {
+        // API Format (for Pi / MCode / OpenClaw / Dsh)
+        if matches!(tool, ToolId::Pi | ToolId::Mcode | ToolId::OpenClaw | ToolId::Dsh) {
             let is_anyrouter_claude = pi_api_format == "anyrouter-claude";
             let is_anyrouter_codex = pi_api_format == "anyrouter-codex";
             connection_section = connection_section.child(
@@ -2478,6 +2512,12 @@ pub fn render_provider_dialog(
                         let mut fmt_row = div().flex().gap(px(6.0)).flex_wrap();
                         for (f_val, f_lbl) in formats {
                             let is_curr = pi_api_format == f_val;
+                            if tool == ToolId::Mcode
+                                && !is_curr
+                                && !matches!(f_val, "anthropic-messages" | "openai-completions" | "openai-responses")
+                            {
+                                continue;
+                            }
                             let allowed = if tool == ToolId::Pi {
                                 aitoolplus_core::pi_runtime::is_pi_api_format_allowed(
                                     f_val,
@@ -3199,7 +3239,7 @@ pub fn render_provider_dialog(
         if matches!(
             tool,
             ToolId::Pi
-                | ToolId::OhMyPi
+                | ToolId::Mcode
                 | ToolId::OpenCode
                 | ToolId::OpenClaw
                 | ToolId::Hermes
@@ -3500,7 +3540,7 @@ pub fn render_provider_dialog(
                     let is_reasoning = draft.reasoning;
                     let has_image = draft.image_input;
                     let is_adaptive = draft.force_adaptive_thinking;
-                    let is_pi_only = matches!(tool, ToolId::Pi | ToolId::OhMyPi);
+                    let is_pi_only = tool == ToolId::Pi;
                     let is_anthropic_api = pi_api_format == "anthropic-messages" || pi_api_format == "anyrouter-claude" || pi_api_format == "bedrock-converse-stream";
                     let show_adaptive_toggle = is_pi_only && (is_anthropic_api || draft.force_adaptive_thinking);
                     let t2 = t.clone();
@@ -6255,7 +6295,7 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
             }
             Ok(serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default())
         }
-        ToolId::Pi | ToolId::OhMyPi => {
+        ToolId::Pi => {
             let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({}));
             if !val.is_object() {
                 val = serde_json::json!({});
@@ -6752,6 +6792,116 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
             }
             Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
         }
+        ToolId::Mcode => {
+            let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({}));
+            if !val.is_object() {
+                val = serde_json::json!({});
+            }
+            if let Some(obj) = val.as_object_mut() {
+                for stale_key in ["_providerKey", "baseUrl", "base_url", "apiKey", "api_key", "model", "headers"] {
+                    obj.remove(stale_key);
+                }
+                if !name.trim().is_empty() {
+                    obj.insert("name".into(), Value::String(name.trim().into()));
+                }
+                obj.insert("kind".into(), Value::String("custom".into()));
+                if !obj.get("enabled").is_some_and(Value::is_boolean) {
+                    obj.insert("enabled".into(), Value::Bool(true));
+                }
+                let valid_api = |s: &str| {
+                    matches!(s, "anthropic-messages" | "openai-completions" | "openai-responses")
+                };
+                let api_val = if valid_api(pi_api_format.trim()) {
+                    pi_api_format.trim().to_string()
+                } else if let Some(existing) = obj
+                    .get("api")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| valid_api(s))
+                {
+                    existing.to_string()
+                } else {
+                    "anthropic-messages".to_string()
+                };
+                obj.insert("api".into(), Value::String(api_val));
+
+                let options = obj.entry("options").or_insert_with(|| serde_json::json!({}));
+                if !options.is_object() {
+                    *options = serde_json::json!({});
+                }
+                if let Some(opt_obj) = options.as_object_mut() {
+                    if !base_url.trim().is_empty() {
+                        opt_obj.insert("baseURL".into(), Value::String(base_url.trim().into()));
+                    } else {
+                        opt_obj.remove("baseURL");
+                    }
+                    if !api_key.trim().is_empty() {
+                        opt_obj.insert("apiKey".into(), Value::String(api_key.trim().into()));
+                    } else {
+                        opt_obj.remove("apiKey");
+                    }
+                    let mut h_obj = serde_json::Map::new();
+                    if !custom_user_agent.trim().is_empty() {
+                        h_obj.insert("User-Agent".into(), Value::String(custom_user_agent.trim().into()));
+                    }
+                    for (k, v) in headers_map {
+                        if !k.trim().is_empty() && !v.trim().is_empty() {
+                            h_obj.insert(k.trim().into(), Value::String(v.trim().into()));
+                        }
+                    }
+                    if !h_obj.is_empty() {
+                        opt_obj.insert("headers".into(), Value::Object(h_obj));
+                    } else {
+                        opt_obj.remove("headers");
+                    }
+                }
+
+                let prev_models = obj.get("models").and_then(Value::as_object).cloned();
+                if !pi_models.is_empty() {
+                    let mut models_map = serde_json::Map::new();
+                    for m in pi_models {
+                        let Some(m_id) = m.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        let mut m_entry = prev_models
+                            .as_ref()
+                            .and_then(|pm| pm.get(m_id))
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        let display_name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(m_id);
+                        m_entry.insert("name".into(), Value::String(display_name.to_string()));
+                        let mut limit_obj = serde_json::Map::new();
+                        if let Some(cw) = m.get("contextWindow").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("context".into(), Value::Number(cw.into()));
+                        }
+                        if let Some(mt) = m.get("maxTokens").and_then(Value::as_u64).filter(|&n| n > 0) {
+                            limit_obj.insert("output".into(), Value::Number(mt.into()));
+                        }
+                        if !limit_obj.is_empty() {
+                            m_entry.insert("limit".into(), Value::Object(limit_obj));
+                        } else {
+                            m_entry.remove("limit");
+                        }
+                        models_map.insert(m_id.to_string(), Value::Object(m_entry));
+                    }
+                    obj.insert("models".into(), Value::Object(models_map));
+                } else if !model.trim().is_empty() {
+                    let m = model.trim();
+                    let mut models_map = serde_json::Map::new();
+                    models_map.insert(m.to_string(), serde_json::json!({ "name": m }));
+                    obj.insert("models".into(), Value::Object(models_map));
+                } else if !obj.get("models").is_some_and(Value::is_object) {
+                    obj.insert("models".into(), serde_json::json!({}));
+                }
+            }
+            Ok(serde_json::to_string_pretty(&val).unwrap_or_default())
+        }
         ToolId::Dsh => {
             let mut val: Value = serde_json::from_str(raw_settings_json).unwrap_or_else(|_| serde_json::json!({}));
             if !val.is_object() {
@@ -6980,9 +7130,9 @@ pub(super) fn save_provider(
         return;
     }
 
-    let is_pi = matches!(tool, ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw);
+    let is_pi = matches!(tool, ToolId::Pi | ToolId::OpenClaw);
     let mut pi_models_json = Vec::new();
-    if is_pi || matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh) {
+    if is_pi || matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::Mcode) {
         for draft in &state.pi_models {
             let m_id = draft.id.update(cx, |inp, _| inp.text().trim().to_string());
             if m_id.is_empty() {
@@ -7057,7 +7207,7 @@ pub(super) fn save_provider(
             pi_models_json.push(Value::Object(m_obj));
         }
 
-        if matches!(tool, ToolId::Pi | ToolId::OhMyPi) && pi_models_json.is_empty() {
+        if matches!(tool, ToolId::Pi | ToolId::Mcode) && pi_models_json.is_empty() {
             let msg = i.t("tool_dialog.please_configure_at_least").to_string();
             ws.ui.toast(msg, true);
             cx.notify();
@@ -7182,7 +7332,7 @@ pub(super) fn save_provider(
                 if is_pi
                     || matches!(
                         tool,
-                        ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::ClaudeDesktop
+                        ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::Mcode | ToolId::ClaudeDesktop
                     )
                 {
                     let base_key: String = if !pi_provider_key_txt.is_empty() {
@@ -7205,7 +7355,7 @@ pub(super) fn save_provider(
                     };
                     let prefix = match tool {
                         ToolId::Pi => "pi:",
-                        ToolId::OhMyPi => "omp:",
+                        ToolId::Mcode => "mcode:",
                         ToolId::Hermes => "hermes:",
                         ToolId::Dsh => "dsh:",
                         ToolId::ClaudeDesktop => "cd:",
@@ -7228,7 +7378,7 @@ pub(super) fn save_provider(
                         tool,
                         ToolId::OpenCode
                             | ToolId::OpenClaw
-                            | ToolId::OhMyPi
+                            | ToolId::Mcode
                             | ToolId::Hermes
                             | ToolId::Dsh
                     )
@@ -7266,17 +7416,44 @@ pub(super) fn save_provider(
             let _ = aitoolplus_core::pi_runtime::apply_provider(&ws.paths, &saved);
             ws.ui.pi_extensions = None;
         }
-    } else if tool == ToolId::OhMyPi {
+    } else if tool == ToolId::Mcode {
         if editing_id.is_none() || was_applied {
             let _ = ws.store.update(|store| {
-                if let Some(p) = store.tool_mut(ToolId::OhMyPi).providers.iter_mut().find(|p| p.id == saved_target_id) {
+                if let Some(p) = store
+                    .tool_mut(ToolId::Mcode)
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == saved_target_id)
+                {
                     p.is_applied = true;
                 }
             });
             ws.persist_store();
-            if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == saved_target_id).cloned() {
-                let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&ws.paths);
-                let _ = aitoolplus_core::oh_my_pi::apply_provider(&omp_paths, &saved);
+            if let Some(saved) = ws
+                .store
+                .store()
+                .tool(ToolId::Mcode)
+                .providers
+                .iter()
+                .find(|p| p.id == saved_target_id)
+                .cloned()
+            {
+                if let Err(e) =
+                    aitoolplus_core::adapters::mcode::set_provider_enabled(&ws.paths, &saved, true)
+                {
+                    let _ = ws.store.update(|store| {
+                        if let Some(p) = store
+                            .tool_mut(ToolId::Mcode)
+                            .providers
+                            .iter_mut()
+                            .find(|p| p.id == saved_target_id)
+                        {
+                            p.is_applied = false;
+                        }
+                    });
+                    ws.persist_store();
+                    ws.ui.toast(format!("{e}"), true);
+                }
             }
         }
     } else if tool == ToolId::OpenClaw {
@@ -7289,6 +7466,7 @@ pub(super) fn save_provider(
             ws.persist_store();
             if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == saved_target_id).cloned() {
                 let _ = aitoolplus_core::adapters::openclaw::set_provider_enabled(&ws.paths, &saved, true);
+                ws.ui.openclaw_ms_initialized = false;
             }
         }
     } else if tool == ToolId::OpenCode {
@@ -7318,6 +7496,7 @@ pub(super) fn save_provider(
                     &saved,
                     true,
                 );
+                ws.ui.opencode_ms_initialized = false;
             }
         }
     } else if tool == ToolId::Hermes {
@@ -7964,6 +8143,44 @@ mod tests {
             v2["models"]["omni-1"]["modalities"]["output"],
             serde_json::json!(["text", "image"])
         );
+    }
+
+    #[test]
+    fn mcode_build_and_extract_writes_api_options_and_models_map() {
+        let mut form = empty_form(
+            ToolId::Mcode,
+            "MiniMax Custom",
+            "https://api.minimaxi.com/anthropic",
+            "sk-mcode",
+            "",
+            r#"{"_providerKey":"minimax-custom","baseUrl":"https://old.example"}"#,
+        );
+        form.pi_api_format = "anthropic-messages".into();
+        let models = vec![
+            serde_json::json!({"id": "MiniMax-M2.5", "name": "MiniMax M2.5", "contextWindow": 200000, "maxTokens": 16384}),
+            serde_json::json!({"id": "MiniMax-M2.7"}),
+        ];
+        form.pi_models = &models;
+        let built = build_provider_settings(&form).expect("build mcode");
+        let v: Value = serde_json::from_str(&built).expect("json");
+        assert!(v.get("_providerKey").is_none());
+        assert!(v.get("baseUrl").is_none());
+        assert_eq!(v["name"], "MiniMax Custom");
+        assert_eq!(v["kind"], "custom");
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["api"], "anthropic-messages");
+        assert_eq!(v["options"]["baseURL"], "https://api.minimaxi.com/anthropic");
+        assert_eq!(v["options"]["apiKey"], "sk-mcode");
+        assert_eq!(v["models"]["MiniMax-M2.5"]["name"], "MiniMax M2.5");
+        assert_eq!(v["models"]["MiniMax-M2.5"]["limit"]["context"], 200000);
+        assert_eq!(v["models"]["MiniMax-M2.5"]["limit"]["output"], 16384);
+        assert_eq!(v["models"]["MiniMax-M2.7"]["name"], "MiniMax-M2.7");
+
+        let extracted = extract_provider_config(ToolId::Mcode, &built);
+        assert_eq!(extracted.base_url, "https://api.minimaxi.com/anthropic");
+        assert_eq!(extracted.api_key, "sk-mcode");
+        assert_eq!(extracted.api_format, "anthropic");
+        assert_eq!(extracted.model, "MiniMax-M2.5");
     }
 }
 

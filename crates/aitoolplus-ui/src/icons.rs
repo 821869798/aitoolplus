@@ -174,8 +174,6 @@ pub const ANTHROPIC_SVG: &[u8] = br#"<svg viewBox="0 0 24 24" fill="currentColor
 
 pub const PI_SVG: &[u8] = br#"<svg viewBox="0 0 800 800" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z"/><path d="M517.36 400H634.72V634.72H517.36Z"/></svg>"#;
 
-pub const OMP_SVG: &[u8] = br#"<svg viewBox="5.5 8.5 53 53" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z"/></svg>"#;
-
 pub const OPENCODE_SVG: &[u8] = br#"<svg viewBox="0 0 240 300" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M180 240H60V120H180V240Z" opacity="0.6"/><path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z"/></svg>"#;
 
 pub const CLAW_SVG: &[u8] = br#"<svg viewBox="0 0 120 120" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10Z"/><path d="M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45Z"/><path d="M100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45Z"/></svg>"#;
@@ -280,10 +278,10 @@ pub fn provider_avatar_spec(
                 bg: crate::rgba_const(0xf59e0b20),
                 fg: crate::rgba_const(0xf59e0bff),
             },
-            aitoolplus_core::ToolId::OhMyPi => ProviderAvatarSpec::Svg {
-                svg_data: OMP_SVG,
-                bg: crate::rgba_const(0x8b5cf620),
-                fg: crate::rgba_const(0x8b5cf6ff),
+            aitoolplus_core::ToolId::Mcode => ProviderAvatarSpec::Svg {
+                svg_data: MINIMAX_SVG,
+                bg: crate::rgba_const(0xfe603c20),
+                fg: crate::rgba_const(0xfe603cff),
             },
             aitoolplus_core::ToolId::OpenCode => {
                 let (bg, fg) = if theme.is_dark {
@@ -473,7 +471,7 @@ pub fn tool_icon(tool: aitoolplus_core::ToolId) -> &'static [u8] {
         aitoolplus_core::ToolId::OpenClaw => CLAW_SVG,
         aitoolplus_core::ToolId::Hermes => HERMES_SVG,
         aitoolplus_core::ToolId::Pi => PI_SVG,
-        aitoolplus_core::ToolId::OhMyPi => OMP_SVG,
+        aitoolplus_core::ToolId::Mcode => MINIMAX_SVG,
         aitoolplus_core::ToolId::Dsh => DEEPSEEK_SVG,
     }
 }

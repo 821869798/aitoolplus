@@ -63,7 +63,7 @@ const USAGE_APP_CATALOG: &[UsageAppUiMeta] = &[
     UsageAppUiMeta { key: "grok", icon: crate::icons::GROK_SVG, zh: "Grok", en: "Grok", brand_color: 0xf43f5eff },
     UsageAppUiMeta { key: "opencode", icon: crate::icons::OPENCODE_SVG, zh: "OpenCode", en: "OpenCode", brand_color: 0x6366f1ff },
     UsageAppUiMeta { key: "pi", icon: crate::icons::PI_SVG, zh: "Pi", en: "Pi", brand_color: 0x8b5cf6ff },
-    UsageAppUiMeta { key: "oh_my_pi", icon: crate::icons::OMP_SVG, zh: "OhMyPi", en: "OhMyPi", brand_color: 0xa855f7ff },
+    UsageAppUiMeta { key: "mcode", icon: crate::icons::MINIMAX_SVG, zh: "MiniMax Code", en: "MiniMax Code", brand_color: 0xfe603cff },
     UsageAppUiMeta { key: "kimi", icon: crate::icons::KIMI_SVG, zh: "Kimi", en: "Kimi", brand_color: 0x0ea5e9ff },
     UsageAppUiMeta { key: "openclaw", icon: crate::icons::CLAW_SVG, zh: "OpenClaw", en: "OpenClaw", brand_color: 0xf97316ff },
     UsageAppUiMeta { key: "hermes", icon: crate::icons::HERMES_SVG, zh: "Hermes", en: "Hermes", brand_color: 0x14b8a6ff },

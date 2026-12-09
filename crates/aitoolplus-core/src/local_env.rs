@@ -88,10 +88,10 @@ const TOOLS: &[ToolSpec] = &[
         update: None,
     },
     ToolSpec {
-        id: "omp",
-        name: "Oh My Pi",
-        npm: Some("npm i -g @oh-my-pi/pi-coding-agent@latest"),
-        update: Some("omp update"),
+        id: "mcode",
+        name: "MiniMax Code",
+        npm: Some("npm i -g @minimax-ai/code@latest"),
+        update: None,
     },
     ToolSpec {
         id: "hermes",
@@ -226,7 +226,7 @@ fn classify(id: &str, bin: &Path, real: &Path) -> Source {
     if let Some(bin) = sibling_bin(&bin_text, "pnpm", &["cmd", "exe", ""]) {
         return Source::Pnpm(bin);
     }
-    if matches!(id, "claude" | "openclaw" | "kimi" | "omp") {
+    if matches!(id, "claude" | "openclaw" | "kimi") {
         return Source::Official;
     }
     if let Some(bin) = sibling_bin(&bin_text, "npm", &["cmd", "exe", ""]) {
@@ -548,7 +548,15 @@ fn fallback_dirs() -> Vec<PathBuf> {
         let home = Path::new(&home);
         dirs.push(home.join(".local").join("bin"));
         dirs.push(home.join(".bun").join("bin"));
-        dirs.push(home.join(".omp").join("bin"));
+        dirs.push(home.join(".minimax-code"));
+        dirs.push(home.join(".minimax-code").join("bin"));
+    }
+    if let Ok(mcode_dir) = std::env::var("MCODE_INSTALL_DIR")
+        && !mcode_dir.trim().is_empty()
+    {
+        let p = PathBuf::from(mcode_dir.trim());
+        dirs.push(p.join("bin"));
+        dirs.push(p);
     }
     dirs
 }
@@ -631,7 +639,7 @@ fn quote_batch(path: &str) -> String {
 
 fn official_args(id: &str) -> Option<&'static str> {
     match id {
-        "claude" | "codex" | "grok" | "hermes" | "kimi" | "omp" => Some("update"),
+        "claude" | "codex" | "grok" | "hermes" | "kimi" => Some("update"),
         "openclaw" => Some("update --yes"),
         "opencode" => Some("upgrade"),
         _ => None,
@@ -649,7 +657,7 @@ fn npm_package(id: &str) -> Option<&'static str> {
         "opencode" => Some("opencode-ai"),
         "openclaw" => Some("openclaw"),
         "pi" => Some("@earendil-works/pi-coding-agent"),
-        "omp" => Some("@oh-my-pi/pi-coding-agent"),
+        "mcode" => Some("@minimax-ai/code"),
         "dsh" => Some("@deepseek-ai/dsh"),
         _ => None,
     }

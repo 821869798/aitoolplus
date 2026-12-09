@@ -120,9 +120,9 @@ impl Workspace {
                 &paths,
                 &mut db.tool_mut(ToolId::Pi).providers,
             );
-            let _ = aitoolplus_core::adapters::oh_my_pi::import_into(
-                &mut db.tool_mut(ToolId::OhMyPi).providers,
+            let _ = aitoolplus_core::adapters::mcode::import_into(
                 &paths,
+                &mut db.tool_mut(ToolId::Mcode).providers,
             );
             let _ = aitoolplus_core::adapters::hermes::import_into(
                 &mut db.tool_mut(ToolId::Hermes).providers,
@@ -1248,6 +1248,7 @@ impl Workspace {
                     }
                 });
                 self.persist_store();
+                self.ui.opencode_ms_initialized = false;
                 let msg = if enabled {
                     i.t("workspace.provider_enabled").to_string()
                 } else {
@@ -1300,6 +1301,7 @@ impl Workspace {
                     }
                 });
                 self.persist_store();
+                self.ui.openclaw_ms_initialized = false;
                 let msg = if enabled {
                     i.t("workspace.provider_enabled").to_string()
                 } else {
@@ -1317,8 +1319,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Toggle or set an Oh My Pi provider's enabled state in `models.yml`.
-    pub fn set_omp_provider_enabled(
+    /// Toggle or set a MiniMax Code provider's enabled state in `config.yaml`.
+    pub fn set_mcode_provider_enabled(
         &mut self,
         provider_id: &str,
         enabled: bool,
@@ -1328,7 +1330,7 @@ impl Workspace {
         let provider = self
             .store
             .store()
-            .tool(ToolId::OhMyPi)
+            .tool(ToolId::Mcode)
             .providers
             .iter()
             .find(|p| p.id == provider_id)
@@ -1341,11 +1343,10 @@ impl Workspace {
             return;
         };
 
-        let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&self.paths);
-        match aitoolplus_core::oh_my_pi::set_provider_enabled(&omp_paths, &provider, enabled) {
+        match aitoolplus_core::adapters::mcode::set_provider_enabled(&self.paths, &provider, enabled) {
             Ok(files) => {
                 let _ = self.store.update(|store| {
-                    let section = store.tool_mut(ToolId::OhMyPi);
+                    let section = store.tool_mut(ToolId::Mcode);
                     if let Some(p) = section.providers.iter_mut().find(|p| p.id == provider_id) {
                         p.is_applied = enabled;
                     }
@@ -1534,6 +1535,183 @@ impl Workspace {
                     cx.notify();
                 }
             }
+        }
+    }
+
+    pub fn current_opencode_dropdown_options(
+        &self,
+        query: &str,
+    ) -> Vec<aitoolplus_core::adapters::opencode::OpenCodeModelOption> {
+        let mut options =
+            aitoolplus_core::adapters::opencode::models_catalog_entries(&self.paths)
+                .unwrap_or_default();
+        let trimmed = query.trim();
+        if let Some((prov, model)) = aitoolplus_core::adapters::opencode::split_model_value(trimmed)
+            && !options.iter().any(|o| o.value == trimmed)
+        {
+            let prov_name = options
+                .iter()
+                .find(|o| o.provider_key == prov)
+                .map(|o| o.provider_name.clone())
+                .unwrap_or(prov.clone());
+            options.push(aitoolplus_core::adapters::opencode::OpenCodeModelOption {
+                value: trimmed.to_string(),
+                provider_key: prov,
+                provider_name: prov_name,
+                model_id: model.clone(),
+                model_name: model,
+            });
+        }
+        options
+    }
+
+    pub fn step_opencode_dropdown(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.ui.opencode_dropdown_open.is_none() {
+            return;
+        }
+        let query = self
+            .ui
+            .opencode_dropdown_search
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let options = self.current_opencode_dropdown_options(&query);
+        let search_strings: Vec<String> = options.iter().map(|o| o.search_text()).collect();
+        let ranked = crate::components::filter_indices(&query, &search_strings);
+        self.ui.opencode_dropdown_active_index =
+            crate::components::menu_step(self.ui.opencode_dropdown_active_index, ranked.len(), delta);
+        cx.notify();
+    }
+
+    pub fn confirm_opencode_dropdown(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.ui.opencode_dropdown_open else {
+            return;
+        };
+        let query = self
+            .ui
+            .opencode_dropdown_search
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let options = self.current_opencode_dropdown_options(&query);
+        let search_strings: Vec<String> = options.iter().map(|o| o.search_text()).collect();
+        let ranked = crate::components::filter_indices(&query, &search_strings);
+        if let Some(active) = self.ui.opencode_dropdown_active_index
+            && let Some(&opt_idx) = ranked.get(active)
+            && let Some(opt) = options.get(opt_idx)
+        {
+            let val = opt.value.clone();
+            match field {
+                crate::pages::OpenCodeDropdownField::Model => {
+                    self.ui.opencode_ms_model = Some(val);
+                }
+                crate::pages::OpenCodeDropdownField::SmallModel => {
+                    self.ui.opencode_ms_small_model = Some(val);
+                }
+            }
+            self.ui.opencode_dropdown_open = None;
+            self.ui.opencode_dropdown_active_index = None;
+            cx.notify();
+        }
+    }
+
+    pub fn openclaw_store_provider_names(&self) -> std::collections::HashMap<String, String> {
+        self.store
+            .store()
+            .tool(ToolId::OpenClaw)
+            .providers
+            .iter()
+            .filter(|p| !p.name.trim().is_empty())
+            .map(|p| {
+                (
+                    aitoolplus_core::adapters::openclaw::provider_key_for(p),
+                    p.name.trim().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn current_openclaw_dropdown_options(
+        &self,
+        query: &str,
+    ) -> Vec<aitoolplus_core::adapters::openclaw::OpenClawModelOption> {
+        let names = self.openclaw_store_provider_names();
+        let mut options =
+            aitoolplus_core::adapters::openclaw::models_catalog_entries(&self.paths, &names)
+                .unwrap_or_default();
+        let trimmed = query.trim();
+        if let Some((prov, model)) = aitoolplus_core::adapters::openclaw::split_model_value(trimmed)
+            && !options.iter().any(|o| o.value == trimmed)
+        {
+            let prov_name = options
+                .iter()
+                .find(|o| o.provider_key == prov)
+                .map(|o| o.provider_name.clone())
+                .or_else(|| names.get(&prov).cloned())
+                .unwrap_or(prov.clone());
+            options.push(aitoolplus_core::adapters::openclaw::OpenClawModelOption {
+                value: trimmed.to_string(),
+                provider_key: prov,
+                provider_name: prov_name,
+                model_id: model.clone(),
+                model_name: model,
+            });
+        }
+        options
+    }
+
+    pub fn step_openclaw_dropdown(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.ui.openclaw_dropdown_open.is_none() {
+            return;
+        }
+        let query = self
+            .ui
+            .openclaw_dropdown_search
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let options = self.current_openclaw_dropdown_options(&query);
+        let search_strings: Vec<String> = options.iter().map(|o| o.search_text()).collect();
+        let ranked = crate::components::filter_indices(&query, &search_strings);
+        self.ui.openclaw_dropdown_active_index =
+            crate::components::menu_step(self.ui.openclaw_dropdown_active_index, ranked.len(), delta);
+        cx.notify();
+    }
+
+    pub fn confirm_openclaw_dropdown(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.ui.openclaw_dropdown_open else {
+            return;
+        };
+        let query = self
+            .ui
+            .openclaw_dropdown_search
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let options = self.current_openclaw_dropdown_options(&query);
+        let search_strings: Vec<String> = options.iter().map(|o| o.search_text()).collect();
+        let ranked = crate::components::filter_indices(&query, &search_strings);
+        if let Some(active) = self.ui.openclaw_dropdown_active_index
+            && let Some(&opt_idx) = ranked.get(active)
+            && let Some(opt) = options.get(opt_idx)
+        {
+            let val = opt.value.clone();
+            match field {
+                crate::pages::OpenClawDropdownField::Primary => {
+                    self.ui.openclaw_ms_primary = Some(val);
+                }
+                crate::pages::OpenClawDropdownField::Fallback => {
+                    self.ui.openclaw_ms_fallbacks.retain(|v| v != &val);
+                    self.ui.openclaw_ms_fallbacks.insert(0, val);
+                }
+            }
+            self.ui.openclaw_dropdown_open = None;
+            self.ui.openclaw_dropdown_active_index = None;
+            cx.notify();
         }
     }
 

@@ -1835,9 +1835,9 @@ skills:
   kimi_skills_directory_kimi:
     zh-CN: Kimi 技能目录 (~/.kimi-code/skills)
     en: Kimi skills directory (~/.kimi-code/skills)
-  oh_my_pi_skills:
-    zh-CN: Oh My Pi 技能目录 (~/.config/oh-my-pi/skills)
-    en: Oh My Pi skills directory (~/.config/oh-my-pi/skills)
+  mcode_skills:
+    zh-CN: MiniMax Code 技能目录 (~/.minimax/skills)
+    en: MiniMax Code skills directory (~/.minimax/skills)
   opencode_skills_directory_conf:
     zh-CN: OpenCode 技能目录 (~/.config/opencode/skill)
     en: OpenCode skills directory (~/.config/opencode/skill)
@@ -1933,9 +1933,9 @@ skills:
   kimi_kimi_code_skills:
     zh-CN: Kimi (~/.kimi-code/skills)
     en: Kimi (~/.kimi-code/skills)
-  oh_my_pi_config:
-    zh-CN: Oh My Pi (~/.config/oh-my-pi/skills)
-    en: Oh My Pi (~/.config/oh-my-pi/skills)
+  mcode_config:
+    zh-CN: MiniMax Code (~/.minimax/skills)
+    en: MiniMax Code (~/.minimax/skills)
   opencode_config_opencode_skill:
     zh-CN: OpenCode (~/.config/opencode/skill)
     en: OpenCode (~/.config/opencode/skill)
@@ -2488,18 +2488,12 @@ tool_extensions:
   no_extensions_installed:
     zh-CN: 没有已安装扩展
     en: No extensions installed
-  omp_cli_not_found:
-    zh-CN: 未找到 omp CLI
-    en: omp CLI not found
   pi_cli_not_found:
     zh-CN: 未找到 pi CLI
     en: pi CLI not found
   loading_extensions:
     zh-CN: 正在查询扩展列表…
     en: Loading extensions…
-  omp_plugin_list_is:
-    zh-CN: omp plugin list 为事实源：包扩展走 OMP CLI，本地扩展来自 <root>/extensions
-    en: omp plugin list is the source of truth; locals come from <root>/extensions
   pi_list_is_the:
     zh-CN: pi list 为事实源：包扩展走 Pi CLI，本地扩展来自 <root>/extensions
     en: 'pi list is the source of truth: packages via the Pi CLI, locals from <root>/extensions'
@@ -2924,6 +2918,36 @@ tool_runtime:
   model_settings:
     zh-CN: 模型设置
     en: Model Settings
+  writes_opencode_json_models:
+    zh-CN: 写入 opencode.json 的 model / small_model（留空或点 ✕ 可清除对应设置）
+    en: Writes opencode.json model / small_model (leave empty or click ✕ to clear)
+  opencode_default_model:
+    zh-CN: 默认主模型 (model)
+    en: Default Model (model)
+  opencode_small_model:
+    zh-CN: 轻量模型 (small_model)
+    en: Small Model (small_model)
+  opencode_default_model_placeholder:
+    zh-CN: 未设置（跟随 OpenCode 默认）
+    en: Unset (follow OpenCode default)
+  opencode_small_model_placeholder:
+    zh-CN: 未设置（用于标题/摘要等轻量任务）
+    en: Unset (for title/summary lightweight tasks)
+  writes_openclaw_json_models:
+    zh-CN: 写入 openclaw.json 的 agents.defaults.model（留空或点 ✕ 可清除对应设置）
+    en: Writes openclaw.json agents.defaults.model (leave empty or click ✕ to clear)
+  openclaw_primary_model:
+    zh-CN: 默认主模型 (primary)
+    en: Default Model (primary)
+  openclaw_fallback_model:
+    zh-CN: 回退模型 (fallback)
+    en: Fallback Model (fallback)
+  openclaw_primary_model_placeholder:
+    zh-CN: 未设置（跟随 OpenClaw 默认）
+    en: Unset (follow OpenClaw default)
+  openclaw_fallback_model_placeholder:
+    zh-CN: 未设置（主模型失败时自动回退）
+    en: Unset (fallback when primary fails)
   file_does_not_exist:
     zh-CN: 文件当前不存在，点击右上角“创建文件”或“在线编辑”可直接初始化保存。
     en: File does not exist yet. Click Create or Edit above to initialize it.

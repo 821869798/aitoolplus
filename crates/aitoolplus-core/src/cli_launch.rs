@@ -15,7 +15,7 @@ pub fn command_name(tool: ToolId) -> Option<&'static str> {
         ToolId::OpenCode => "opencode",
         ToolId::OpenClaw => "openclaw",
         ToolId::Pi => "pi",
-        ToolId::OhMyPi => "omp",
+        ToolId::Mcode => "mcode",
         ToolId::Hermes => "hermes",
         ToolId::Dsh => "dsh",
         ToolId::ClaudeDesktop | ToolId::Agents => return None,

@@ -108,7 +108,7 @@ impl Paths {
                 }
                 home.join(".pi").join("agent")
             }
-            ToolId::OhMyPi => crate::oh_my_pi::omp_root(self),
+            ToolId::Mcode => crate::adapters::mcode::mcode_root(self),
             ToolId::ClaudeDesktop => crate::claude_desktop::claude_desktop_root(self),
             ToolId::Hermes => crate::hermes::hermes_root(self),
             ToolId::Dsh => crate::dsh::dsh_root(self),
@@ -129,9 +129,10 @@ impl Paths {
             ToolId::OpenCode => vec![self.tool_root(tool).join("opencode.json")],
             ToolId::OpenClaw => vec![self.tool_root(tool).join("openclaw.json")],
             ToolId::Pi => vec![self.tool_root(tool).join("settings.json")],
-            ToolId::OhMyPi => vec![
-                self.tool_root(tool).join("models.yml"),
-                self.tool_root(tool).join("config.yml"),
+            ToolId::Mcode => vec![
+                self.tool_root(tool).join("config.yaml"),
+                self.tool_root(tool).join("mcp.json"),
+                self.tool_root(tool).join("AGENTS.md"),
             ],
             ToolId::ClaudeDesktop => vec![
                 crate::claude_desktop::claude_desktop_root(self).join("claude_desktop_config.json"),

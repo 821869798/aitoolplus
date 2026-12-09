@@ -229,7 +229,7 @@ pub fn session_root(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
             }
             paths.tool_root(ToolId::Pi).join("sessions")
         }
-        ToolId::OhMyPi => paths.tool_root(ToolId::OhMyPi).join("sessions"),
+        ToolId::Mcode => crate::adapters::mcode::sqlite_db_path(paths),
         ToolId::Hermes => paths.tool_root(ToolId::Hermes),
         ToolId::Dsh => paths.tool_root(ToolId::Dsh).join("sessions"),
         ToolId::ClaudeDesktop => {
@@ -278,13 +278,14 @@ fn scan_sessions_with_limit(paths: &Paths, tool: ToolId, limit: usize) -> Vec<Se
         ToolId::OpenCode => scan_opencode(paths, &opencode_data_roots(paths), limit),
         ToolId::OpenClaw => scan_openclaw(paths, limit),
         ToolId::Hermes => scan_hermes(&paths.tool_root(ToolId::Hermes), limit),
+        ToolId::Mcode => scan_mcode(paths, limit),
         ToolId::Dsh => session_root(paths, tool)
             .filter(|r| r.is_dir())
             .map(|r| scan_dsh(&r, limit))
             .unwrap_or_default(),
         ToolId::ClaudeDesktop => scan_claude_desktop(&claude_desktop_session_roots(paths), limit),
         ToolId::Agents => Vec::new(),
-        ToolId::Pi | ToolId::OhMyPi => session_root(paths, tool)
+        ToolId::Pi => session_root(paths, tool)
             .filter(|r| r.is_dir())
             .map(|r| scan_jsonl_generic(&r, tool, limit))
             .unwrap_or_default(),
@@ -339,7 +340,7 @@ impl SessionScan {
                     cursor: 0,
                 }
             }
-            ToolId::ClaudeCode | ToolId::Codex | ToolId::Pi | ToolId::OhMyPi => {
+            ToolId::ClaudeCode | ToolId::Codex | ToolId::Pi => {
                 let Some(root) = session_root(paths, tool).filter(|r| r.is_dir()) else {
                     return Self { kind: ScanKind::Empty, cursor: 0 };
                 };
@@ -976,6 +977,113 @@ fn scan_opencode_sqlite(db_path: &Path, limit: usize) -> Vec<SessionMeta> {
         });
     }
     out
+}
+
+fn scan_mcode(paths: &Paths, limit: usize) -> Vec<SessionMeta> {
+    let db_path = crate::adapters::mcode::sqlite_db_path(paths);
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    if !sqlite_table_exists(&conn, "local_runtime_sessions") {
+        return Vec::new();
+    }
+    let has_limit = limit != usize::MAX;
+    let sql = if has_limit {
+        "SELECT session_id, title, workspace_dir, created_at_ms, updated_at_ms
+         FROM local_runtime_sessions
+         WHERE COALESCE(visibility, '') <> 'hidden' AND COALESCE(archived, 0) = 0
+           AND parent_session_id IS NULL
+           AND COALESCE(session_kind, '') NOT IN ('peek', 'channel', 'cron')
+         ORDER BY updated_at_ms DESC
+         LIMIT ?1"
+    } else {
+        "SELECT session_id, title, workspace_dir, created_at_ms, updated_at_ms
+         FROM local_runtime_sessions
+         WHERE COALESCE(visibility, '') <> 'hidden' AND COALESCE(archived, 0) = 0
+           AND parent_session_id IS NULL
+           AND COALESCE(session_kind, '') NOT IN ('peek', 'channel', 'cron')
+         ORDER BY updated_at_ms DESC"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return Vec::new();
+    };
+    let row_fn = |r: &rusqlite::Row<'_>| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            sqlite_col_as_ts(r, 3),
+            sqlite_col_as_ts(r, 4),
+        ))
+    };
+    let rows = if has_limit {
+        stmt.query_map([limit as i64], row_fn)
+    } else {
+        stmt.query_map([], row_fn)
+    };
+    let Ok(rows) = rows else {
+        return Vec::new();
+    };
+    let db_disp = db_path.display().to_string();
+    let mut out = Vec::new();
+    for (session_id, title, workspace_dir, created_at, updated_at) in rows.flatten() {
+        let project_dir = workspace_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let display_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(80).collect::<String>())
+            .or_else(|| project_dir.as_deref().and_then(path_basename));
+        let source_path = format!("sqlite:{db_disp}:{session_id}");
+        let cmd = mcode_resume_command(paths, &session_id);
+        out.push(SessionMeta {
+            provider_id: "mcode".into(),
+            session_id,
+            title: display_title.clone(),
+            summary: display_title,
+            project_dir,
+            created_at,
+            last_active_at: updated_at.or(created_at),
+            source_path,
+            resume_command: cmd,
+        });
+    }
+    out
+}
+
+fn mcode_resume_command(paths: &Paths, session_id: &str) -> Option<String> {
+    if session_id.is_empty()
+        || !session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let default_root = paths.home.join(".minimax");
+    let data_dir = paths.tool_root(ToolId::Mcode);
+    if data_dir == default_root {
+        Some(format!("mcode --session {session_id}"))
+    } else if cfg!(windows) {
+        let escaped = data_dir.display().to_string().replace('\'', "''");
+        Some(format!(
+            "$env:MINIMAX_DATA_DIR = '{escaped}'; mcode --session {session_id}"
+        ))
+    } else {
+        let escaped = data_dir.display().to_string().replace('\'', "'\\''");
+        Some(format!(
+            "MINIMAX_DATA_DIR='{escaped}' mcode --session {session_id}"
+        ))
+    }
 }
 
 /// Hermes: `<root>/state.db` + `<root>/profiles/*/state.db` (`sessions` table)
@@ -2028,12 +2136,7 @@ fn resume_command(tool: ToolId, session_id: &str, source_path: Option<&str>) -> 
                 .unwrap_or_else(|| session_id.to_string());
             format!("pi --session {target}")
         }
-        ToolId::OhMyPi => {
-            let target = source_path
-                .map(quote_cli_arg)
-                .unwrap_or_else(|| session_id.to_string());
-            format!("omp --resume {target}")
-        }
+        ToolId::Mcode => return None,
         ToolId::Hermes | ToolId::Dsh | ToolId::ClaudeDesktop | ToolId::Agents => return None,
     })
 }
@@ -2366,6 +2469,92 @@ fn load_sqlite_messages(source: &str, provider_id: &str) -> Result<Vec<SessionMe
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open SQLite database {}: {e}", db_path.display()))?;
+
+    if provider_id == "mcode" {
+        if !sqlite_table_exists(&conn, "local_runtime_message_rows")
+            && !sqlite_table_exists(&conn, "local_runtime_messages")
+        {
+            return Ok(Vec::new());
+        }
+        let is_migrated = sqlite_table_exists(&conn, "local_runtime_message_row_migrations")
+            && conn
+                .query_row(
+                    "SELECT 1 FROM local_runtime_message_row_migrations WHERE session_id = ?1 LIMIT 1",
+                    [session_id.as_str()],
+                    |_| Ok(()),
+                )
+                .is_ok();
+        let sql = if is_migrated && sqlite_table_exists(&conn, "local_runtime_message_rows") {
+            "SELECT role, data_json, created_at_ms
+             FROM local_runtime_message_rows
+             WHERE session_id = ?1 AND role IN ('user', 'assistant')
+             ORDER BY id ASC"
+        } else if sqlite_table_exists(&conn, "local_runtime_messages") {
+            "SELECT json_extract(message.value, '$.role') AS role,
+                    message.value AS data_json,
+                    NULL AS created_at_ms
+             FROM local_runtime_messages, json_each(display_messages_json) AS message
+             WHERE session_id = ?1 AND json_extract(message.value, '$.role') IN ('user', 'assistant')
+             ORDER BY CAST(message.key AS INTEGER) ASC"
+        } else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("Failed to query MCode messages: {e}"))?;
+        let rows = stmt
+            .query_map([session_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    sqlite_col_as_ts(r, 2),
+                ))
+            })
+            .map_err(|e| format!("Failed to read MCode messages: {e}"))?;
+        let mut out = Vec::new();
+        for (role, raw_json, row_ts) in rows.flatten() {
+            let Ok(val) = serde_json::from_str::<Value>(&raw_json) else {
+                continue;
+            };
+            let text = val
+                .get("msg_content")
+                .map(|mc| {
+                    let direct = content_text(mc);
+                    if direct.trim().is_empty() {
+                        extract_text(mc)
+                    } else {
+                        direct
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| extract_text(&val));
+            if text.trim().is_empty() {
+                continue;
+            }
+            let ts = row_ts.or_else(|| {
+                val.get("timestamp")
+                    .or_else(|| val.get("created_at"))
+                    .and_then(parse_ts_value)
+            });
+            out.push(SessionMessage {
+                role,
+                content: text.clone(),
+                ts,
+                id: None,
+                message_type: Some("text".into()),
+                blocks: vec![SessionMessageBlock {
+                    kind: "text".into(),
+                    text: Some(text),
+                    ..Default::default()
+                }],
+                model: val
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            });
+        }
+        return Ok(out);
+    }
 
     if provider_id == "hermes"
         || (sqlite_table_exists(&conn, "messages")
@@ -3875,6 +4064,12 @@ fn content_text(content: &Value) -> String {
 /// Delete the session (file or whole directory for Grok-style sessions),
 /// along with any toolbox-owned title sidecar file.
 pub fn delete_session(meta: &SessionMeta) -> Result<(), String> {
+    if meta.provider_id == "mcode" {
+        return Err(
+            "MiniMax Code sessions must be deleted inside MiniMax Code to keep runtime state consistent"
+                .into(),
+        );
+    }
     if let Some((db_path, session_id)) = parse_sqlite_source(&meta.source_path) {
         if !db_path.is_file() {
             return Ok(());
@@ -4471,14 +4666,7 @@ mod tests {
             resume_command(ToolId::Pi, "pi-1", None).as_deref(),
             Some("pi --session pi-1")
         );
-        assert_eq!(
-            resume_command(ToolId::OhMyPi, "omp-1", Some("/tmp/s.jsonl")).as_deref(),
-            Some("omp --resume \"/tmp/s.jsonl\"")
-        );
-        assert_eq!(
-            resume_command(ToolId::OhMyPi, "omp-1", None).as_deref(),
-            Some("omp --resume omp-1")
-        );
+        assert_eq!(resume_command(ToolId::Mcode, "mcode-1", None), None);
         assert_eq!(resume_command(ToolId::Hermes, "h-1", None), None);
         assert_eq!(resume_command(ToolId::Dsh, "d-1", None), None);
         assert_eq!(resume_command(ToolId::ClaudeDesktop, "cd-1", None), None);
@@ -4738,6 +4926,34 @@ mod tests {
         assert_eq!(oai_msgs.len(), 2);
         assert_eq!(oai_msgs[0].role, "system");
         assert_eq!(oai_msgs[1].blocks[0].output.as_deref(), Some("hello file"));
+
+        // 5. MiniMax Code (MCode) SQLite: migrated + legacy rows and refused delete
+        let mcode_db_dir = paths.tool_root(ToolId::Mcode).join("v2").join("sqlite");
+        std::fs::create_dir_all(&mcode_db_dir).unwrap();
+        {
+            let conn = Connection::open(mcode_db_dir.join("runtime-state.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, title TEXT, workspace_dir TEXT, visibility TEXT, archived INTEGER, parent_session_id TEXT, session_kind TEXT, created_at_ms INTEGER, updated_at_ms INTEGER);
+                 CREATE TABLE local_runtime_message_row_migrations (session_id TEXT PRIMARY KEY);
+                 CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, data_json TEXT, created_at_ms INTEGER);
+                 CREATE TABLE local_runtime_messages (session_id TEXT PRIMARY KEY, display_messages_json TEXT);
+                 INSERT INTO local_runtime_sessions VALUES ('mc-migrated', 'MCode Migrated', '/work/mc', 'visible', 0, NULL, 'chat', 1760000001000, 1760000005000);
+                 INSERT INTO local_runtime_sessions VALUES ('mc-hidden', 'Hidden', '/work/mc', 'hidden', 0, NULL, 'chat', 1760000001000, 1760000005000);
+                 INSERT INTO local_runtime_message_row_migrations VALUES ('mc-migrated');
+                 INSERT INTO local_runtime_message_rows VALUES (1, 'mc-migrated', 'user', '{\"msg_content\":[{\"type\":\"text\",\"text\":\"hello mcode\"}]}', 1760000001000);
+                 INSERT INTO local_runtime_message_rows VALUES (2, 'mc-migrated', 'assistant', '{\"msg_content\":\"mcode answer\"}', 1760000002000);",
+            )
+            .unwrap();
+        }
+        let mc = scan_sessions(&paths, ToolId::Mcode, 10);
+        assert_eq!(mc.len(), 1);
+        assert_eq!(mc[0].session_id, "mc-migrated");
+        assert!(mc[0].resume_command.as_deref().unwrap().contains("mcode --session mc-migrated"));
+        let mc_msgs = load_messages(&paths, &mc[0]).unwrap();
+        assert_eq!(mc_msgs.len(), 2);
+        assert_eq!(mc_msgs[0].content, "hello mcode");
+        assert_eq!(mc_msgs[1].content, "mcode answer");
+        assert!(delete_session(&mc[0]).is_err());
     }
 }
 

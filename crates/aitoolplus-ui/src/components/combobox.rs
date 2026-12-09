@@ -263,16 +263,17 @@ impl ComboboxState {
 // Reusable Searchable Combobox Component
 // ---------------------------------------------------------------------------
 
+/// Structured option item for [`searchable_combobox_items`] allowing distinct
+/// display label, trailing badge, search text, and underlying selected value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComboboxItem {
+    pub value: String,
+    pub label: String,
+    pub badge: Option<String>,
+    pub search_text: String,
+}
+
 /// Renders a modern searchable dropdown / combobox component matching Cydonia/Bezel design.
-///
-/// Features:
-/// - Styled closed face displaying the current value, placeholder, clear button, and chevron.
-/// - Outside click & trigger click race protection.
-/// - Anchored floating popup using `gpui::deferred` to prevent layout jumps.
-/// - Unframed search input row (`search_line`) with Lucide magnifying glass icon.
-/// - Real-time ranked prefix/substring filtering.
-/// - Active row keyboard highlight and mouse hover synchronization.
-/// - Selection checkmark (`✓`).
 pub fn searchable_combobox<V: 'static>(
     id: impl Into<SharedString>,
     label: Option<impl Into<SharedString>>,
@@ -291,6 +292,58 @@ pub fn searchable_combobox<V: 'static>(
     on_clear: Option<impl Fn(&mut V, &mut Context<V>) + 'static>,
     on_set_active: Option<impl Fn(&mut V, usize, &mut Context<V>) + 'static>,
 ) -> gpui::AnyElement {
+    let items: Vec<ComboboxItem> = options
+        .iter()
+        .map(|opt| ComboboxItem {
+            value: opt.clone(),
+            label: opt.clone(),
+            badge: None,
+            search_text: opt.clone(),
+        })
+        .collect();
+    searchable_combobox_items(
+        id,
+        label,
+        current_value,
+        None,
+        placeholder,
+        search_input,
+        is_open,
+        &items,
+        active_index,
+        empty_hint,
+        px(260.0),
+        theme,
+        cx,
+        on_toggle,
+        on_note_press,
+        on_select,
+        on_clear,
+        on_set_active,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn searchable_combobox_items<V: 'static>(
+    id: impl Into<SharedString>,
+    label: Option<impl Into<SharedString>>,
+    current_value: Option<&str>,
+    current_display: Option<&str>,
+    placeholder: impl Into<SharedString>,
+    search_input: &gpui::Entity<TextInput>,
+    is_open: bool,
+    items: &[ComboboxItem],
+    active_index: Option<usize>,
+    empty_hint: Option<impl Into<SharedString>>,
+    menu_width: gpui::Pixels,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on_toggle: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + 'static,
+    on_note_press: impl Fn(&mut V, &mut Context<V>) + 'static,
+    on_select: impl Fn(&mut V, String, &mut Context<V>) + 'static,
+    on_clear: Option<impl Fn(&mut V, &mut Context<V>) + 'static>,
+    on_set_active: Option<impl Fn(&mut V, usize, &mut Context<V>) + 'static>,
+) -> gpui::AnyElement {
     let t = theme.clone();
     let id_str: SharedString = id.into();
     let placeholder_str: SharedString = placeholder.into();
@@ -299,8 +352,9 @@ pub fn searchable_combobox<V: 'static>(
         .unwrap_or_else(|| SharedString::from("无匹配项"));
 
     let has_val = current_value.is_some_and(|v| !v.trim().is_empty());
-    let display_text = current_value
+    let display_text = current_display
         .filter(|v| !v.trim().is_empty())
+        .or_else(|| current_value.filter(|v| !v.trim().is_empty()))
         .map(SharedString::from);
 
     let on_toggle = Rc::new(on_toggle);
@@ -442,7 +496,7 @@ pub fn searchable_combobox<V: 'static>(
 
         let mut dropdown_menu = div()
             .id(SharedString::from(format!("{id_str}-menu")))
-            .w(px(260.0))
+            .w(menu_width)
             .min_w(px(220.0))
             .rounded(px(10.0))
             .bg(t.card_bg)
@@ -497,7 +551,8 @@ pub fn searchable_combobox<V: 'static>(
 
         // Filter and rank options based on search query
         let query_text = search_input.read(cx).text().trim().to_string();
-        let ranked_indices = filter_indices(&query_text, options);
+        let search_strings: Vec<String> = items.iter().map(|i| i.search_text.clone()).collect();
+        let ranked_indices = filter_indices(&query_text, &search_strings);
 
         let mut list_container = div()
             .id(SharedString::from(format!("{id_str}-list")))
@@ -520,11 +575,11 @@ pub fn searchable_combobox<V: 'static>(
             );
         } else {
             for (filtered_pos, &opt_idx) in ranked_indices.iter().enumerate() {
-                let opt = &options[opt_idx];
-                let is_selected = current_value == Some(opt.as_str());
+                let item = &items[opt_idx];
+                let is_selected = current_value == Some(item.value.as_str());
                 let is_active = active_index == Some(filtered_pos);
 
-                let opt_for_click = opt.clone();
+                let opt_for_click = item.value.clone();
                 let on_select_click = on_select.clone();
 
                 let mut opt_row = div()
@@ -559,8 +614,22 @@ pub fn searchable_combobox<V: 'static>(
                             } else {
                                 gpui::FontWeight::NORMAL
                             })
-                            .child(opt.clone()),
+                            .child(item.label.clone()),
                     );
+
+                if let Some(badge_txt) = &item.badge {
+                    opt_row = opt_row.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(t.input_bg)
+                            .text_size(px(10.5))
+                            .text_color(t.text_muted)
+                            .child(badge_txt.clone()),
+                    );
+                }
 
                 if let Some(on_set_active_fn) = &on_set_active {
                     let on_hover = on_set_active_fn.clone();
@@ -894,5 +963,28 @@ mod tests {
         let filtered_openai = filter_models("openai", &models);
         assert_eq!(filtered_openai.len(), 1);
         assert_eq!(filtered_openai[0].id, "gpt-4o");
+    }
+
+    #[test]
+    fn test_combobox_item_search_matches_readable_provider_and_model_over_uuid() {
+        let items = vec![
+            ComboboxItem {
+                value: "4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/gpt-6.2-astra".into(),
+                label: "gpt-6.2-astra".into(),
+                badge: Some("gt-token".into()),
+                search_text: "gpt-6.2-astra gpt-6.2-astra gt-token 4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/gpt-6.2-astra".into(),
+            },
+            ComboboxItem {
+                value: "4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/deepseek/deepseek-flash".into(),
+                label: "deepseek/deepseek-flash".into(),
+                badge: Some("gt-token".into()),
+                search_text: "deepseek/deepseek-flash deepseek/deepseek-flash gt-token 4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/deepseek/deepseek-flash".into(),
+            },
+        ];
+        let search_strings: Vec<String> = items.iter().map(|i| i.search_text.clone()).collect();
+        let hits = filter_indices("deepseek", &search_strings);
+        assert_eq!(hits, vec![1]);
+        let hits_by_provider = filter_indices("gt-token", &search_strings);
+        assert_eq!(hits_by_provider.len(), 2);
     }
 }

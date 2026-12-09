@@ -31,10 +31,6 @@ pub(super) fn spawn_tool_action<F>(
                                 workspace.ui.pi_extensions = None;
                                 super::extensions::load_pi_extensions(workspace, cx);
                             }
-                            ToolId::OhMyPi => {
-                                workspace.ui.omp_extensions = None;
-                                super::extensions::load_omp_extensions(workspace, cx);
-                            }
                             ToolId::Grok => {
                                 workspace.ui.grok_plugins = None;
                                 super::plugins::load_grok_plugins(workspace, cx);

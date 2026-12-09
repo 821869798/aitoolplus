@@ -58,7 +58,7 @@ pub fn render_tool_page(
     let valid_tab = match ws.ui.tool_tab {
         ToolTab::Providers | ToolTab::Prompts | ToolTab::Runtime | ToolTab::Sessions => true,
         ToolTab::Common => tool == ToolId::Pi,
-        ToolTab::Extensions => matches!(tool, ToolId::Pi | ToolId::OhMyPi),
+        ToolTab::Extensions => tool == ToolId::Pi,
         ToolTab::Plugins => matches!(tool, ToolId::ClaudeCode | ToolId::Codex | ToolId::Grok),
         ToolTab::Marketplace => matches!(tool, ToolId::ClaudeCode | ToolId::Codex | ToolId::Grok),
         ToolTab::Addons => tool == ToolId::OpenCode,
@@ -86,6 +86,10 @@ pub fn render_tool_page(
         ToolTab::Providers => {
             if tool == ToolId::Pi {
                 col = col.child(runtime::pi_model_settings_section(ws, cx));
+            } else if tool == ToolId::OpenCode {
+                col = col.child(runtime::opencode_model_settings_section(ws, cx));
+            } else if tool == ToolId::OpenClaw {
+                col = col.child(runtime::openclaw_model_settings_section(ws, cx));
             }
             col = col.child(providers::providers_section(tool, ws, cx));
         }
@@ -97,7 +101,7 @@ pub fn render_tool_page(
         ToolTab::Prompts => col = col.child(prompts::prompts_section(tool, ws, cx)),
         ToolTab::Runtime => col = col.child(runtime::runtime_section(tool, ws, cx)),
         ToolTab::Extensions => {
-            if matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
+            if tool == ToolId::Pi {
                 col = col.child(extensions::extensions_section(tool, ws, cx));
             }
         }
@@ -141,7 +145,7 @@ fn tabs_bar(tool: ToolId, ws: &mut Workspace, cx: &mut Context<Workspace>) -> gp
         (ToolTab::Prompts, i.t("tool_page.prompts")),
         (ToolTab::Runtime, i.t("tool_page.runtime_files")),
     ];
-    if matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
+    if tool == ToolId::Pi {
         tabs.push((ToolTab::Extensions, i.t("tool_page.extensions")));
     }
     if tool == ToolId::Pi {

@@ -391,7 +391,7 @@ pub(super) fn extract_provider_subtitle(tool: ToolId, p: &ProviderRecord, _i: &c
             ToolId::OpenCode => "https://opencode.ai",
             ToolId::OpenClaw => "https://openclaw.ai",
             ToolId::Pi => "https://pi.ai",
-            ToolId::OhMyPi => "https://github.com/canisminor1990/oh-my-pi",
+            ToolId::Mcode => "https://www.minimaxi.com",
             ToolId::ClaudeDesktop => "https://claude.ai/download",
             ToolId::Hermes => "https://hermes.ai",
             ToolId::Dsh => "https://dsh.ai",
@@ -539,7 +539,7 @@ pub(super) fn provider_row(
         ToolId::Pi
             | ToolId::OpenCode
             | ToolId::OpenClaw
-            | ToolId::OhMyPi
+            | ToolId::Mcode
             | ToolId::Hermes
             | ToolId::Dsh
     );
@@ -789,7 +789,7 @@ pub(super) fn provider_row(
                             ToolId::Pi => ws.set_pi_provider_enabled(&pid_toggle, !is_enabled, cx),
                             ToolId::OpenCode => ws.set_opencode_provider_enabled(&pid_toggle, !is_enabled, cx),
                             ToolId::OpenClaw => ws.set_openclaw_provider_enabled(&pid_toggle, !is_enabled, cx),
-                            ToolId::OhMyPi => ws.set_omp_provider_enabled(&pid_toggle, !is_enabled, cx),
+                            ToolId::Mcode => ws.set_mcode_provider_enabled(&pid_toggle, !is_enabled, cx),
                             ToolId::Hermes => ws.set_hermes_provider_enabled(&pid_toggle, !is_enabled, cx),
                             ToolId::Dsh => ws.set_dsh_provider_enabled(&pid_toggle, !is_enabled, cx),
                             _ => {}
@@ -1241,7 +1241,7 @@ pub(super) fn fetch_models_action(
         .and_then(|p| p.parsed_meta().api_format)
         .or_else(|| {
             match tool {
-                ToolId::Pi | ToolId::OhMyPi | ToolId::OpenClaw | ToolId::Dsh => {
+                ToolId::Pi | ToolId::Mcode | ToolId::OpenClaw | ToolId::Dsh => {
                     settings.get("api").and_then(Value::as_str).map(|fmt| {
                         match fmt {
                             "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),

@@ -174,6 +174,11 @@ pub(super) fn common_section(
                                     }
                                 }
                                 ws.persist_store();
+                                if tool == ToolId::OpenCode {
+                                    ws.ui.opencode_ms_initialized = false;
+                                } else if tool == ToolId::OpenClaw {
+                                    ws.ui.openclaw_ms_initialized = false;
+                                }
                                 let msg =
                                     ws.i18n.t("tool_runtime.saved_and_applied").to_string();
                                 ws.ui.toast(msg, false);
@@ -299,6 +304,8 @@ pub fn render_runtime_edit_dialog(
                                 Ok(()) => {
                                     ws.ui.runtime_files_cache = None;
                                     ws.ui.runtime_edit_dialog = None;
+                                    ws.ui.opencode_ms_initialized = false;
+                                    ws.ui.openclaw_ms_initialized = false;
                                     let msg = ws
                                         .i18n
                                         .t("tool_runtime.config_file_saved_successfully")
@@ -781,7 +788,7 @@ pub(super) fn pi_searchable_select(
                     inp.focus_handle.focus(window, cx);
                     inp.start_blink(cx);
                 });
-            } else {
+            } else if ws.ui.pi_dropdown_open == Some(f) {
                 ws.ui.pi_dropdown_open = None;
                 ws.ui.pi_dropdown_active_index = None;
             }
@@ -826,6 +833,466 @@ pub(super) fn pi_searchable_select(
         }),
         Some(move |ws: &mut Workspace, active_pos, cx: &mut Context<Workspace>| {
             ws.ui.pi_dropdown_active_index = Some(active_pos);
+            cx.notify();
+        }),
+    )
+}
+
+/// Top-level `model` / `small_model` selectors (`opencode.json` / `opencode.jsonc`).
+pub(super) fn opencode_model_settings_section(
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    use aitoolplus_core::adapters::opencode::{
+        OpenCodeModelSettings, read_model_settings, write_model_settings,
+    };
+
+    let t = ws.theme.clone();
+    let i = ws.i18n;
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(t.card_bg)
+        .border_1()
+        .border_color(t.card_border);
+
+    match read_model_settings(&ws.paths) {
+        Ok(current) => {
+            if !ws.ui.opencode_ms_initialized {
+                ws.ui.opencode_ms_model = current.model.clone();
+                ws.ui.opencode_ms_small_model = current.small_model.clone();
+                ws.ui.opencode_ms_initialized = true;
+            }
+
+            let search_query = ws
+                .ui
+                .opencode_dropdown_search
+                .read(cx)
+                .text()
+                .trim()
+                .to_string();
+            let options = ws.current_opencode_dropdown_options(&search_query);
+
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .child(section_title(
+                    &t,
+                    i.t("tool_runtime.model_settings"),
+                    Some(i.t("tool_runtime.writes_opencode_json_models")),
+                ))
+                .child(button_l(
+                    "opencode-ms-save",
+                    i.t("tool_runtime.save_model_settings"),
+                    ButtonVariant::Primary,
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        let settings = OpenCodeModelSettings {
+                            model: ws.ui.opencode_ms_model.clone(),
+                            small_model: ws.ui.opencode_ms_small_model.clone(),
+                        };
+                        match write_model_settings(&ws.paths, &settings) {
+                            Ok(_) => {
+                                ws.ui.runtime_files_cache = None;
+                                ws.ui.opencode_ms_initialized = false;
+                                ws.ui.toast(
+                                    ws.i18n.t("tool_runtime.model_settings_saved").to_string(),
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                ws.ui.toast(format!("save failed: {e}"), true);
+                            }
+                        }
+                        cx.notify();
+                    },
+                ));
+
+            let row = div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .w_full()
+                .items_start()
+                .child(opencode_searchable_select(
+                    "opencode-ms-model-select",
+                    crate::pages::OpenCodeDropdownField::Model,
+                    options.clone(),
+                    ws,
+                    cx,
+                ))
+                .child(opencode_searchable_select(
+                    "opencode-ms-small-model-select",
+                    crate::pages::OpenCodeDropdownField::SmallModel,
+                    options,
+                    ws,
+                    cx,
+                ));
+
+            section = section.child(header).child(row);
+        }
+        Err(e) => {
+            section = section.child(crate::components::error_strip(
+                "opencode-cfg-read-err",
+                i.t("tool_runtime.config_read_failed"),
+                &e,
+                &t,
+                cx,
+                None,
+            ));
+        }
+    }
+
+    section.into_any_element()
+}
+
+fn opencode_searchable_select(
+    id: &'static str,
+    field: crate::pages::OpenCodeDropdownField,
+    options: Vec<aitoolplus_core::adapters::opencode::OpenCodeModelOption>,
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    let t = ws.theme.clone();
+    let i = ws.i18n;
+    let is_open = ws.ui.opencode_dropdown_open == Some(field);
+    let active_index = ws.ui.opencode_dropdown_active_index;
+
+    let current_value = match field {
+        crate::pages::OpenCodeDropdownField::Model => ws.ui.opencode_ms_model.clone(),
+        crate::pages::OpenCodeDropdownField::SmallModel => ws.ui.opencode_ms_small_model.clone(),
+    };
+    let current_display = current_value
+        .as_deref()
+        .map(|val| aitoolplus_core::adapters::opencode::format_model_display(val, &options));
+    let label = match field {
+        crate::pages::OpenCodeDropdownField::Model => i.t("tool_runtime.opencode_default_model"),
+        crate::pages::OpenCodeDropdownField::SmallModel => i.t("tool_runtime.opencode_small_model"),
+    };
+    let placeholder = match field {
+        crate::pages::OpenCodeDropdownField::Model => {
+            i.t("tool_runtime.opencode_default_model_placeholder")
+        }
+        crate::pages::OpenCodeDropdownField::SmallModel => {
+            i.t("tool_runtime.opencode_small_model_placeholder")
+        }
+    };
+    let items: Vec<components::ComboboxItem> = options
+        .iter()
+        .map(|opt| components::ComboboxItem {
+            value: opt.value.clone(),
+            label: opt.model_name.clone(),
+            badge: Some(opt.provider_name.clone()),
+            search_text: opt.search_text(),
+        })
+        .collect();
+
+    let search_input = ws.ui.opencode_dropdown_search.clone();
+    let search_input_open = search_input.clone();
+
+    components::searchable_combobox_items(
+        id,
+        Some(label),
+        current_value.as_deref(),
+        current_display.as_deref(),
+        placeholder,
+        &search_input,
+        is_open,
+        &items,
+        active_index,
+        Some(i.t("tool_runtime.no_matches_found")),
+        px(360.0),
+        &t,
+        cx,
+        move |ws, open, window, cx| {
+            if open {
+                if ws.ui.opencode_dropdown_pressed_while_open {
+                    ws.ui.opencode_dropdown_open = None;
+                    ws.ui.opencode_dropdown_pressed_while_open = false;
+                    cx.notify();
+                    return;
+                }
+                ws.ui.opencode_dropdown_open = Some(field);
+                ws.ui.opencode_dropdown_active_index = Some(0);
+                search_input_open.update(cx, |inp, cx| {
+                    inp.clear(cx);
+                    inp.focus_handle.focus(window, cx);
+                    inp.start_blink(cx);
+                });
+            } else if ws.ui.opencode_dropdown_open == Some(field) {
+                ws.ui.opencode_dropdown_open = None;
+                ws.ui.opencode_dropdown_active_index = None;
+            }
+            cx.notify();
+        },
+        move |ws, _cx| {
+            ws.ui.opencode_dropdown_pressed_while_open = ws.ui.opencode_dropdown_open == Some(field);
+        },
+        move |ws, opt, cx| {
+            match field {
+                crate::pages::OpenCodeDropdownField::Model => {
+                    ws.ui.opencode_ms_model = Some(opt);
+                }
+                crate::pages::OpenCodeDropdownField::SmallModel => {
+                    ws.ui.opencode_ms_small_model = Some(opt);
+                }
+            }
+            ws.ui.opencode_dropdown_open = None;
+            ws.ui.opencode_dropdown_active_index = None;
+            cx.notify();
+        },
+        Some(move |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            match field {
+                crate::pages::OpenCodeDropdownField::Model => {
+                    ws.ui.opencode_ms_model = None;
+                }
+                crate::pages::OpenCodeDropdownField::SmallModel => {
+                    ws.ui.opencode_ms_small_model = None;
+                }
+            }
+            ws.ui.opencode_dropdown_open = None;
+            ws.ui.opencode_dropdown_active_index = None;
+            cx.notify();
+        }),
+        Some(move |ws: &mut Workspace, active_pos, cx: &mut Context<Workspace>| {
+            ws.ui.opencode_dropdown_active_index = Some(active_pos);
+            cx.notify();
+        }),
+    )
+}
+
+/// Top-level `agents.defaults.model` (`primary` / `fallbacks`) selectors (`openclaw.json`).
+pub(super) fn openclaw_model_settings_section(
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    use aitoolplus_core::adapters::openclaw::{
+        OpenClawModelSettings, read_model_settings, write_model_settings,
+    };
+
+    let t = ws.theme.clone();
+    let i = ws.i18n;
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(t.card_bg)
+        .border_1()
+        .border_color(t.card_border);
+
+    match read_model_settings(&ws.paths) {
+        Ok(current) => {
+            if !ws.ui.openclaw_ms_initialized {
+                ws.ui.openclaw_ms_primary = current.primary.clone();
+                ws.ui.openclaw_ms_fallbacks = current.fallbacks.clone();
+                ws.ui.openclaw_ms_initialized = true;
+            }
+
+            let search_query = ws
+                .ui
+                .openclaw_dropdown_search
+                .read(cx)
+                .text()
+                .trim()
+                .to_string();
+            let options = ws.current_openclaw_dropdown_options(&search_query);
+
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .child(section_title(
+                    &t,
+                    i.t("tool_runtime.model_settings"),
+                    Some(i.t("tool_runtime.writes_openclaw_json_models")),
+                ))
+                .child(button_l(
+                    "openclaw-ms-save",
+                    i.t("tool_runtime.save_model_settings"),
+                    ButtonVariant::Primary,
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        let settings = OpenClawModelSettings {
+                            primary: ws.ui.openclaw_ms_primary.clone(),
+                            fallbacks: ws.ui.openclaw_ms_fallbacks.clone(),
+                        };
+                        match write_model_settings(&ws.paths, &settings) {
+                            Ok(_) => {
+                                ws.ui.runtime_files_cache = None;
+                                ws.ui.openclaw_ms_initialized = false;
+                                ws.ui.toast(
+                                    ws.i18n.t("tool_runtime.model_settings_saved").to_string(),
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                ws.ui.toast(format!("save failed: {e}"), true);
+                            }
+                        }
+                        cx.notify();
+                    },
+                ));
+
+            let row = div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .w_full()
+                .items_start()
+                .child(openclaw_searchable_select(
+                    "openclaw-ms-primary-select",
+                    crate::pages::OpenClawDropdownField::Primary,
+                    options.clone(),
+                    ws,
+                    cx,
+                ))
+                .child(openclaw_searchable_select(
+                    "openclaw-ms-fallback-select",
+                    crate::pages::OpenClawDropdownField::Fallback,
+                    options,
+                    ws,
+                    cx,
+                ));
+
+            section = section.child(header).child(row);
+        }
+        Err(e) => {
+            section = section.child(crate::components::error_strip(
+                "openclaw-cfg-read-err",
+                i.t("tool_runtime.config_read_failed"),
+                &e,
+                &t,
+                cx,
+                None,
+            ));
+        }
+    }
+
+    section.into_any_element()
+}
+
+fn openclaw_searchable_select(
+    id: &'static str,
+    field: crate::pages::OpenClawDropdownField,
+    options: Vec<aitoolplus_core::adapters::openclaw::OpenClawModelOption>,
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    let t = ws.theme.clone();
+    let i = ws.i18n;
+    let is_open = ws.ui.openclaw_dropdown_open == Some(field);
+    let active_index = ws.ui.openclaw_dropdown_active_index;
+
+    let current_value = match field {
+        crate::pages::OpenClawDropdownField::Primary => ws.ui.openclaw_ms_primary.clone(),
+        crate::pages::OpenClawDropdownField::Fallback => ws.ui.openclaw_ms_fallbacks.first().cloned(),
+    };
+    let current_display = current_value
+        .as_deref()
+        .map(|val| aitoolplus_core::adapters::openclaw::format_model_display(val, &options));
+    let label = match field {
+        crate::pages::OpenClawDropdownField::Primary => i.t("tool_runtime.openclaw_primary_model"),
+        crate::pages::OpenClawDropdownField::Fallback => i.t("tool_runtime.openclaw_fallback_model"),
+    };
+    let placeholder = match field {
+        crate::pages::OpenClawDropdownField::Primary => {
+            i.t("tool_runtime.openclaw_primary_model_placeholder")
+        }
+        crate::pages::OpenClawDropdownField::Fallback => {
+            i.t("tool_runtime.openclaw_fallback_model_placeholder")
+        }
+    };
+    let items: Vec<components::ComboboxItem> = options
+        .iter()
+        .map(|opt| components::ComboboxItem {
+            value: opt.value.clone(),
+            label: opt.model_name.clone(),
+            badge: Some(opt.provider_name.clone()),
+            search_text: opt.search_text(),
+        })
+        .collect();
+
+    let search_input = ws.ui.openclaw_dropdown_search.clone();
+    let search_input_open = search_input.clone();
+
+    components::searchable_combobox_items(
+        id,
+        Some(label),
+        current_value.as_deref(),
+        current_display.as_deref(),
+        placeholder,
+        &search_input,
+        is_open,
+        &items,
+        active_index,
+        Some(i.t("tool_runtime.no_matches_found")),
+        px(360.0),
+        &t,
+        cx,
+        move |ws, open, window, cx| {
+            if open {
+                if ws.ui.openclaw_dropdown_pressed_while_open {
+                    ws.ui.openclaw_dropdown_open = None;
+                    ws.ui.openclaw_dropdown_pressed_while_open = false;
+                    cx.notify();
+                    return;
+                }
+                ws.ui.openclaw_dropdown_open = Some(field);
+                ws.ui.openclaw_dropdown_active_index = Some(0);
+                search_input_open.update(cx, |inp, cx| {
+                    inp.clear(cx);
+                    inp.focus_handle.focus(window, cx);
+                    inp.start_blink(cx);
+                });
+            } else if ws.ui.openclaw_dropdown_open == Some(field) {
+                ws.ui.openclaw_dropdown_open = None;
+                ws.ui.openclaw_dropdown_active_index = None;
+            }
+            cx.notify();
+        },
+        move |ws, _cx| {
+            ws.ui.openclaw_dropdown_pressed_while_open =
+                ws.ui.openclaw_dropdown_open == Some(field);
+        },
+        move |ws, opt, cx| {
+            match field {
+                crate::pages::OpenClawDropdownField::Primary => {
+                    ws.ui.openclaw_ms_primary = Some(opt);
+                }
+                crate::pages::OpenClawDropdownField::Fallback => {
+                    ws.ui.openclaw_ms_fallbacks.retain(|v| v != &opt);
+                    ws.ui.openclaw_ms_fallbacks.insert(0, opt);
+                }
+            }
+            ws.ui.openclaw_dropdown_open = None;
+            ws.ui.openclaw_dropdown_active_index = None;
+            cx.notify();
+        },
+        Some(move |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            match field {
+                crate::pages::OpenClawDropdownField::Primary => {
+                    ws.ui.openclaw_ms_primary = None;
+                }
+                crate::pages::OpenClawDropdownField::Fallback => {
+                    ws.ui.openclaw_ms_fallbacks.clear();
+                }
+            }
+            ws.ui.openclaw_dropdown_open = None;
+            ws.ui.openclaw_dropdown_active_index = None;
+            cx.notify();
+        }),
+        Some(move |ws: &mut Workspace, active_pos, cx: &mut Context<Workspace>| {
+            ws.ui.openclaw_dropdown_active_index = Some(active_pos);
             cx.notify();
         }),
     )

@@ -34,66 +34,23 @@ pub fn load_pi_extensions(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     .detach();
 }
 
-pub fn load_omp_extensions(ws: &mut Workspace, cx: &mut Context<Workspace>) {
-    if ws.ui.omp_extensions_loading {
-        return;
-    }
-    ws.ui.omp_extensions_loading = true;
-    let paths = ws.paths.clone();
-    let weak = cx.entity().downgrade();
-    cx.spawn(async move |_this, cx| {
-        let result = cx
-            .background_spawn(async move {
-                aitoolplus_core::omp_extensions::list(&paths).map(|result| {
-                    aitoolplus_core::pi_extensions::PiExtensionListResult {
-                        extensions: result.extensions,
-                        cli_path: result.cli_path,
-                        cli_version: result.cli_version,
-                    }
-                })
-            })
-            .await;
-        let _ = weak.update(cx, |workspace, cx| {
-            workspace.ui.omp_extensions = Some(result);
-            workspace.ui.omp_extensions_loading = false;
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
 pub(super) fn extensions_section(
     tool: ToolId,
     ws: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> gpui::AnyElement {
-    if !matches!(tool, ToolId::Pi | ToolId::OhMyPi) {
+    if tool != ToolId::Pi {
         return div().into_any_element();
     }
     let t = ws.theme.clone();
     let i = ws.i18n;
 
-    let is_pi = tool == ToolId::Pi;
-    if is_pi {
-        if ws.ui.pi_extensions.is_none() && !ws.ui.pi_extensions_loading {
-            load_pi_extensions(ws, cx);
-        }
-    } else if ws.ui.omp_extensions.is_none() && !ws.ui.omp_extensions_loading {
-        load_omp_extensions(ws, cx);
+    if ws.ui.pi_extensions.is_none() && !ws.ui.pi_extensions_loading {
+        load_pi_extensions(ws, cx);
     }
 
-    let is_loading = if is_pi {
-        ws.ui.pi_extensions_loading
-    } else {
-        ws.ui.omp_extensions_loading
-    };
-
-    let cached_list = if is_pi {
-        ws.ui.pi_extensions.as_ref()
-    } else {
-        ws.ui.omp_extensions.as_ref()
-    };
-
+    let is_loading = ws.ui.pi_extensions_loading;
+    let cached_list = ws.ui.pi_extensions.as_ref();
     let refresh_label = i.t("tool_extensions.refresh");
 
     let mut section = div().flex().flex_col().gap(px(12.0)).child(
@@ -104,14 +61,10 @@ pub(super) fn extensions_section(
             .child(page_header(
                 &t,
                 i.t("tool_extensions.extensions"),
-                if is_pi {
-                    i.t("tool_extensions.pi_list_is_the")
-                } else {
-                    i.t("tool_extensions.omp_plugin_list_is")
-                },
+                i.t("tool_extensions.pi_list_is_the"),
             ))
             .child(button_with_icon_loading_l(
-                if is_pi { "pi-ext-refresh-btn" } else { "omp-ext-refresh-btn" },
+                "pi-ext-refresh-btn",
                 crate::icons::REFRESH_SVG,
                 refresh_label,
                 ButtonVariant::Secondary,
@@ -119,25 +72,16 @@ pub(super) fn extensions_section(
                 &t,
                 cx,
                 move |ws, _, _, cx| {
-                    if is_pi {
-                        ws.ui.pi_extensions = None;
-                        load_pi_extensions(ws, cx);
-                    } else {
-                        ws.ui.omp_extensions = None;
-                        load_omp_extensions(ws, cx);
-                    }
+                    ws.ui.pi_extensions = None;
+                    load_pi_extensions(ws, cx);
                     cx.notify();
                 },
             )),
     );
 
-    let install_input = if is_pi {
-        ws.ui.pi_extension_input.clone()
-    } else {
-        ws.ui.omp_extension_input.clone()
-    };
+    let install_input = ws.ui.pi_extension_input.clone();
 
-    if is_pi {
+    {
         let builtin_list = aitoolplus_core::pi_runtime::builtin_pi_extensions_status(
             &ws.paths,
             &ws.settings.enabled_builtin_extensions,
@@ -336,13 +280,7 @@ pub(super) fn extensions_section(
             let meta = match (&result.cli_path, &result.cli_version) {
                 (Some(p), Some(v)) => format!("pi_cli={p} \u{b7} pi --version → {v}"),
                 (Some(p), None) => format!("pi_cli={p}"),
-                _ => {
-                    if is_pi {
-                        i.t("tool_extensions.pi_cli_not_found").to_string()
-                    } else {
-                        i.t("tool_extensions.omp_cli_not_found").to_string()
-                    }
-                }
+                _ => i.t("tool_extensions.pi_cli_not_found").to_string(),
             };
             section = section.child(
                 div()
@@ -360,9 +298,7 @@ pub(super) fn extensions_section(
                 .extensions
                 .iter()
                 .filter(|ext| {
-                    !(is_pi
-                        && aitoolplus_core::pi_runtime::find_builtin_pi_extension(&ext.source)
-                            .is_some())
+                    aitoolplus_core::pi_runtime::find_builtin_pi_extension(&ext.source).is_none()
                 })
                 .collect();
 
@@ -424,20 +360,12 @@ pub(super) fn extensions_section(
                                         "扩展已更新".into(),
                                         "extension updated".into(),
                                         move |paths| {
-                                            let result = if tool == ToolId::Pi {
-                                                aitoolplus_core::pi_extensions::update_extension(
-                                                    &paths,
-                                                    Some(&source),
-                                                )
-                                                .map(|_| ())
-                                            } else {
-                                                aitoolplus_core::omp_extensions::update(
-                                                    &paths,
-                                                    Some(&source),
-                                                )
-                                            };
-                                            result
-                                                .map_err(|error| format!("update failed: {error}"))
+                                            aitoolplus_core::pi_extensions::update_extension(
+                                                &paths,
+                                                Some(&source),
+                                            )
+                                            .map(|_| ())
+                                            .map_err(|error| format!("update failed: {error}"))
                                         },
                                     );
                                 },
@@ -458,52 +386,15 @@ pub(super) fn extensions_section(
                                         format!("已移除 {source}"),
                                         format!("removed {source}"),
                                         move |paths| {
-                                            let result = if tool == ToolId::Pi {
-                                                aitoolplus_core::pi_extensions::remove_extension(
-                                                    &paths, &source,
-                                                )
-                                                .map(|_| ())
-                                            } else {
-                                                aitoolplus_core::omp_extensions::uninstall(
-                                                    &paths,
-                                                    &source,
-                                                    PiExtensionKind::Package,
-                                                    None,
-                                                )
-                                            };
-                                            result
-                                                .map_err(|error| format!("remove failed: {error}"))
+                                            aitoolplus_core::pi_extensions::remove_extension(
+                                                &paths, &source,
+                                            )
+                                            .map(|_| ())
+                                            .map_err(|error| format!("remove failed: {error}"))
                                         },
                                     );
                                 },
                             ));
-                    } else if !is_pi && !protected {
-                        let local_source = ext.source.clone();
-                        let local_path = ext.path.clone();
-                        let local_kind = ext.kind;
-                        actions = actions.child(button_l(
-                            gpui::SharedString::from(format!("omp-local-del-{}", ext.id)),
-                            i.t("tool_extensions.delete_local_extension"),
-                            ButtonVariant::Danger,
-                            &t,
-                            cx,
-                            move |ws, _, _, cx| {
-                                match aitoolplus_core::omp_extensions::uninstall(
-                                    &ws.paths,
-                                    &local_source,
-                                    local_kind,
-                                    local_path.as_deref(),
-                                ) {
-                                    Ok(()) => {
-                                        ws.ui.toast("local extension removed", false);
-                                        ws.ui.omp_extensions = None;
-                                        load_omp_extensions(ws, cx);
-                                    }
-                                    Err(error) => ws.ui.toast(error, true),
-                                }
-                                cx.notify();
-                            },
-                        ));
                     }
 
                     list_el = list_el.child(
@@ -608,13 +499,9 @@ pub(super) fn extensions_section(
                             let success_zh = format!("已安装 {src}");
                             let success_en = format!("installed {src}");
                             spawn_tool_action(Some(tool), ws, cx, success_zh, success_en, move |paths| {
-                                let result = if tool == ToolId::Pi {
-                                    aitoolplus_core::pi_extensions::install_extension(&paths, &src)
-                                        .map(|_| ())
-                                } else {
-                                    aitoolplus_core::omp_extensions::install(&paths, &src)
-                                };
-                                result.map_err(|error| format!("install failed: {error}"))
+                                aitoolplus_core::pi_extensions::install_extension(&paths, &src)
+                                    .map(|_| ())
+                                    .map_err(|error| format!("install failed: {error}"))
                             });
                         },
                     )),
@@ -629,11 +516,7 @@ pub(super) fn extensions_section(
                     "",
                 ))
                 .child(crate::components::error_strip(
-                    if is_pi {
-                        "pi-extensions-read-err"
-                    } else {
-                        "omp-extensions-read-err"
-                    },
+                    "pi-extensions-read-err",
                     i.t("tool_extensions.extensions_read_failed"),
                     &e,
                     &t,

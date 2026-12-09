@@ -823,6 +823,14 @@ fn default_backup_max_keep() -> u32 {
 impl AppSettings {
     pub fn load(path: &Path) -> Self {
         let mut settings = load_or_default::<Self>(path).unwrap_or_default();
+        if !settings.visible_tools.is_empty() {
+            settings.visible_tools.retain(|key| {
+                key == "antigravity" || crate::tools::ToolId::ALL.iter().any(|t| t.key() == key)
+            });
+            if settings.visible_tools.is_empty() {
+                settings.visible_tools = default_visible_tools();
+            }
+        }
         if settings.backup_retain_count == 0 {
             settings.backup_retain_count = 10;
         }
@@ -1071,5 +1079,20 @@ mod tests {
             Some("zh_CN")
         ));
         assert!(!parse_posix_locale_is_chinese(None, None, None, None));
+    }
+
+    #[test]
+    fn test_load_strips_removed_oh_my_pi_from_visible_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"visible_tools":["oh_my_pi","claude_code"]}"#).unwrap();
+        let loaded = AppSettings::load(&path);
+        assert_eq!(loaded.visible_tools, vec!["claude_code".to_string()]);
+
+        // If `oh_my_pi` was the sole entry, fallback to non-empty defaults
+        std::fs::write(&path, r#"{"visible_tools":["oh_my_pi"]}"#).unwrap();
+        let loaded_sole = AppSettings::load(&path);
+        assert!(!loaded_sole.visible_tools.is_empty());
+        assert!(!loaded_sole.visible_tools.iter().any(|t| t == "oh_my_pi"));
     }
 }

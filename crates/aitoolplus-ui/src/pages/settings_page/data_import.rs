@@ -598,7 +598,6 @@ pub(super) fn storage_card(
         let save_input = input.clone();
         let command = match tool {
             aitoolplus_core::ToolId::ClaudeCode => "claude",
-            aitoolplus_core::ToolId::OhMyPi => "omp",
             other => other.key(),
         };
         let cli_value = ws

@@ -83,6 +83,18 @@ pub enum PiDropdownField {
     Thinking,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCodeDropdownField {
+    Model,
+    SmallModel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenClawDropdownField {
+    Primary,
+    Fallback,
+}
+
 /// Active drag-and-drop item reorder state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragReorderState {
@@ -171,6 +183,22 @@ pub struct WorkspaceState {
     pub pi_ms_provider: Option<String>,
     pub pi_ms_model: Option<String>,
     pub pi_ms_thinking: Option<String>,
+    /// OpenCode top-level default model settings (`model` / `small_model`).
+    pub opencode_ms_initialized: bool,
+    pub opencode_ms_model: Option<String>,
+    pub opencode_ms_small_model: Option<String>,
+    pub opencode_dropdown_open: Option<OpenCodeDropdownField>,
+    pub opencode_dropdown_search: gpui::Entity<TextInput>,
+    pub opencode_dropdown_active_index: Option<usize>,
+    pub opencode_dropdown_pressed_while_open: bool,
+    /// OpenClaw default model settings (`agents.defaults.model`).
+    pub openclaw_ms_initialized: bool,
+    pub openclaw_ms_primary: Option<String>,
+    pub openclaw_ms_fallbacks: Vec<String>,
+    pub openclaw_dropdown_open: Option<OpenClawDropdownField>,
+    pub openclaw_dropdown_search: gpui::Entity<TextInput>,
+    pub openclaw_dropdown_active_index: Option<usize>,
+    pub openclaw_dropdown_pressed_while_open: bool,
     pub webdav_inputs: Option<WebDavInputs>,
     pub s3_inputs: Option<S3Inputs>,
     pub restore_conflict_strategy: aitoolplus_core::backup::ConflictStrategy,
@@ -205,10 +233,6 @@ pub struct WorkspaceState {
         Option<Result<aitoolplus_core::pi_extensions::PiExtensionListResult, String>>,
     pub pi_extensions_loading: bool,
     pub pi_extension_input: gpui::Entity<TextInput>,
-    pub omp_extensions:
-        Option<Result<aitoolplus_core::pi_extensions::PiExtensionListResult, String>>,
-    pub omp_extensions_loading: bool,
-    pub omp_extension_input: gpui::Entity<TextInput>,
     pub grok_plugins: Option<
         Result<
             (
@@ -820,8 +844,6 @@ impl WorkspaceState {
         let custom_api_input = cx.new(|cx| TextInput::new(aitoolplus_core::updater::DEFAULT_RELEASES_API, cx));
         let pi_extension_input =
             cx.new(|cx| TextInput::new("来源，如 npm:pi-mcp-adapter", cx));
-        let omp_extension_input =
-            cx.new(|cx| TextInput::new("来源，如 npm:context-mode", cx));
         let claude_marketplaces_input =
             cx.new(|cx| TextInput::new("来源，如 anthropics/claude-code", cx));
         let claude_installed_search = cx.new(|cx| TextInput::new("搜索已安装插件…", cx));
@@ -873,6 +895,60 @@ impl WorkspaceState {
                 crate::text_input::TextInputEvent::Escape => {
                     this.ui.pi_dropdown_open = None;
                     this.ui.pi_dropdown_active_index = None;
+                    cx.notify();
+                }
+            }
+        }).detach();
+        let opencode_dropdown_search = cx.new(|cx| {
+            let mut inp = TextInput::new("搜索或输入 <provider>/<model>…", cx);
+            inp.set_borderless(true);
+            inp
+        });
+        cx.subscribe(&opencode_dropdown_search, |this, _emitter, event: &crate::text_input::TextInputEvent, cx| {
+            match event {
+                crate::text_input::TextInputEvent::Change(_) => {
+                    this.ui.opencode_dropdown_active_index = Some(0);
+                    cx.notify();
+                }
+                crate::text_input::TextInputEvent::Up => {
+                    this.step_opencode_dropdown(-1, cx);
+                }
+                crate::text_input::TextInputEvent::Down => {
+                    this.step_opencode_dropdown(1, cx);
+                }
+                crate::text_input::TextInputEvent::Enter => {
+                    this.confirm_opencode_dropdown(cx);
+                }
+                crate::text_input::TextInputEvent::Escape => {
+                    this.ui.opencode_dropdown_open = None;
+                    this.ui.opencode_dropdown_active_index = None;
+                    cx.notify();
+                }
+            }
+        }).detach();
+        let openclaw_dropdown_search = cx.new(|cx| {
+            let mut inp = TextInput::new("搜索或输入 <provider>/<model>…", cx);
+            inp.set_borderless(true);
+            inp
+        });
+        cx.subscribe(&openclaw_dropdown_search, |this, _emitter, event: &crate::text_input::TextInputEvent, cx| {
+            match event {
+                crate::text_input::TextInputEvent::Change(_) => {
+                    this.ui.openclaw_dropdown_active_index = Some(0);
+                    cx.notify();
+                }
+                crate::text_input::TextInputEvent::Up => {
+                    this.step_openclaw_dropdown(-1, cx);
+                }
+                crate::text_input::TextInputEvent::Down => {
+                    this.step_openclaw_dropdown(1, cx);
+                }
+                crate::text_input::TextInputEvent::Enter => {
+                    this.confirm_openclaw_dropdown(cx);
+                }
+                crate::text_input::TextInputEvent::Escape => {
+                    this.ui.openclaw_dropdown_open = None;
+                    this.ui.openclaw_dropdown_active_index = None;
                     cx.notify();
                 }
             }
@@ -1056,6 +1132,20 @@ impl WorkspaceState {
             pi_ms_provider: None,
             pi_ms_model: None,
             pi_ms_thinking: None,
+            opencode_ms_initialized: false,
+            opencode_ms_model: None,
+            opencode_ms_small_model: None,
+            opencode_dropdown_open: None,
+            opencode_dropdown_search,
+            opencode_dropdown_active_index: None,
+            opencode_dropdown_pressed_while_open: false,
+            openclaw_ms_initialized: false,
+            openclaw_ms_primary: None,
+            openclaw_ms_fallbacks: Vec::new(),
+            openclaw_dropdown_open: None,
+            openclaw_dropdown_search,
+            openclaw_dropdown_active_index: None,
+            openclaw_dropdown_pressed_while_open: false,
             webdav_inputs: None,
             s3_inputs: None,
             restore_conflict_strategy: aitoolplus_core::backup::ConflictStrategy::Overwrite,
@@ -1088,9 +1178,6 @@ impl WorkspaceState {
             pi_extensions: None,
             pi_extensions_loading: false,
             pi_extension_input,
-            omp_extensions: None,
-            omp_extensions_loading: false,
-            omp_extension_input,
             grok_plugins: None,
             grok_plugins_loading: false,
             claude_marketplaces_input,
@@ -1461,7 +1548,7 @@ impl WorkspaceState {
             let valid_tab = match self.tool_tab {
                 ToolTab::Providers | ToolTab::Prompts | ToolTab::Runtime | ToolTab::Sessions => true,
                 ToolTab::Common => tool == aitoolplus_core::tools::ToolId::Pi,
-                ToolTab::Extensions => matches!(tool, aitoolplus_core::tools::ToolId::Pi | aitoolplus_core::tools::ToolId::OhMyPi),
+                ToolTab::Extensions => tool == aitoolplus_core::tools::ToolId::Pi,
                 ToolTab::Plugins => matches!(tool, aitoolplus_core::tools::ToolId::ClaudeCode | aitoolplus_core::tools::ToolId::Codex | aitoolplus_core::tools::ToolId::Grok),
                 ToolTab::Marketplace => matches!(tool, aitoolplus_core::tools::ToolId::ClaudeCode | aitoolplus_core::tools::ToolId::Codex | aitoolplus_core::tools::ToolId::Grok),
                 ToolTab::Addons => tool == aitoolplus_core::tools::ToolId::OpenCode,
@@ -2363,11 +2450,10 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                     }
                     ws.ui.pi_extensions = None;
                 }
-                aitoolplus_core::ToolId::OhMyPi => {
-                    let omp_paths = aitoolplus_core::oh_my_pi::OmpRuntimePaths::from_paths(&ws.paths);
-                    let key = id.strip_prefix("omp:").unwrap_or(&id);
-                    if let Err(e) = aitoolplus_core::oh_my_pi::remove_provider(&omp_paths, key) {
-                        tracing::warn!("failed to remove provider from OhMyPi runtime: {e}");
+                aitoolplus_core::ToolId::Mcode => {
+                    let paths = (*ws.paths).clone();
+                    if let Err(e) = aitoolplus_core::adapters::mcode::remove_provider(&paths, &id) {
+                        tracing::warn!("failed to remove provider from MCode runtime: {e}");
                     }
                 }
                 aitoolplus_core::ToolId::OpenCode => {
@@ -2375,12 +2461,14 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                     if let Err(e) = aitoolplus_core::adapters::opencode::remove_provider(&paths, &id) {
                         tracing::warn!("failed to remove provider from OpenCode runtime: {e}");
                     }
+                    ws.ui.opencode_ms_initialized = false;
                 }
                 aitoolplus_core::ToolId::OpenClaw => {
                     let paths = (*ws.paths).clone();
                     if let Err(e) = aitoolplus_core::adapters::openclaw::remove_provider(&paths, &id) {
                         tracing::warn!("failed to remove provider from OpenClaw runtime: {e}");
                     }
+                    ws.ui.openclaw_ms_initialized = false;
                 }
                 aitoolplus_core::ToolId::Hermes => {
                     let h = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&ws.paths);

@@ -65,7 +65,7 @@ pub fn parse(raw: &str) -> Result<DeepLinkImport, String> {
             "opencode" | "open_code" => Some(ToolId::OpenCode),
             "openclaw" | "open_claw" => Some(ToolId::OpenClaw),
             "pi" => Some(ToolId::Pi),
-            "oh_my_pi" | "omp" | "ohmypi" => Some(ToolId::OhMyPi),
+            "mcode" | "minimax" | "minimax_code" | "mavis" => Some(ToolId::Mcode),
             "claude_desktop" | "claudedesktop" => Some(ToolId::ClaudeDesktop),
             "hermes" => Some(ToolId::Hermes),
             "dsh" | "deepseek_harness" | "deepseek" => Some(ToolId::Dsh),
@@ -187,10 +187,18 @@ pub fn into_provider(request: DeepLinkImport) -> Result<ProviderRecord, String> 
                 "models": [{"id": model_name.clone(), "name": model_name}]
             })
         }
-        ToolId::OhMyPi => {
+        ToolId::Mcode => {
+            let model_name = request.model.unwrap_or_else(|| "MiniMax-M2".into());
             serde_json::json!({
                 "name": request.name,
-                "baseUrl": request.base_url.unwrap_or_else(|| "https://api.example.com/v1".into()),
+                "api": "anthropic-messages",
+                "options": {
+                    "baseURL": request.base_url.unwrap_or_else(|| "https://api.minimax.io/anthropic".into()),
+                    "apiKey": request.api_key.unwrap_or_default(),
+                },
+                "models": {
+                    model_name.clone(): { "name": model_name }
+                }
             })
         }
         ToolId::ClaudeDesktop => {

@@ -254,7 +254,7 @@ impl ProviderRecord {
                 }
                 (base_url, key)
             }
-            ToolId::OpenCode => {
+            ToolId::OpenCode | ToolId::Mcode => {
                 let options = val.get("options");
                 let mut u = first_non_empty(options, &["baseURL", "baseUrl", "base_url"]);
                 if u.is_empty() {
@@ -266,7 +266,7 @@ impl ProviderRecord {
                 }
                 (u, k)
             }
-            ToolId::Pi | ToolId::OhMyPi => {
+            ToolId::Pi => {
                 let mut u = first_non_empty(Some(&val), &["baseUrl", "base_url"]);
                 if u.is_empty() {
                     if let Some(arr) = val.get("models").and_then(Value::as_array) {
@@ -431,7 +431,7 @@ impl ProviderRecord {
                 }
                 String::new()
             }
-            ToolId::OpenCode => {
+            ToolId::OpenCode | ToolId::Mcode => {
                 if let Some(models) = val.get("models").and_then(Value::as_object) {
                     if let Some(first_key) = models.keys().next() {
                         return first_key.clone();
@@ -442,7 +442,7 @@ impl ProviderRecord {
                 }
                 String::new()
             }
-            ToolId::OpenClaw | ToolId::Pi | ToolId::OhMyPi => {
+            ToolId::OpenClaw | ToolId::Pi => {
                 if let Some(models) = val.get("models").and_then(Value::as_array) {
                     if let Some(first) = models.first() {
                         if let Some(id) = first.get("id").or_else(|| first.get("name")).and_then(Value::as_str) {
@@ -877,12 +877,16 @@ pub fn default_settings_for(tool: ToolId) -> Value {
             "apiKey": "sk-...",
             "models": [{"id": "model-1", "name": "Model 1"}]
         }),
-        ToolId::OhMyPi => serde_json::json!({
+        ToolId::Mcode => serde_json::json!({
             "name": "New Provider",
-            "baseUrl": "",
-            "apiKey": "",
-            "api": "openai-completions",
-            "models": []
+            "api": "anthropic-messages",
+            "options": {
+                "baseURL": "",
+                "apiKey": ""
+            },
+            "models": {
+                "MiniMax-M2": {"name": "MiniMax M2"}
+            }
         }),
         ToolId::ClaudeDesktop => serde_json::json!({
             "inferenceGatewayBaseUrl": "https://api.example.com",
@@ -944,40 +948,36 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
                     let _ = crate::pi_runtime::apply_provider(paths, p);
                 }
             }
-        } else if tool == ToolId::OhMyPi {
-            let omp_paths = crate::oh_my_pi::OmpRuntimePaths::from_paths(paths);
+        } else if tool == ToolId::Mcode {
             let active_keys: std::collections::HashSet<String> = section
                 .providers
                 .iter()
                 .filter(|p| p.is_applied)
-                .map(|p| p.id.strip_prefix("omp:").unwrap_or(&p.id).to_string())
+                .map(|p| crate::adapters::mcode::provider_key_for(p))
                 .collect();
-
-            if omp_paths.models.is_file() {
-                if let Ok(content) = std::fs::read_to_string(&omp_paths.models) {
-                    if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&content) {
-                        if let Some(map) = yaml.as_mapping() {
-                            let providers_map = map
-                                .get(&serde_yaml::Value::String("providers".into()))
-                                .and_then(|v| v.as_mapping())
-                                .unwrap_or(map);
-                            let to_remove: Vec<String> = providers_map
-                                .keys()
-                                .filter_map(|k| k.as_str())
-                                .filter(|k| *k != "providers" && !active_keys.contains(*k))
-                                .map(|s| s.to_string())
-                                .collect();
-                            for k in to_remove {
-                                let _ = crate::oh_my_pi::remove_provider(&omp_paths, &k);
-                            }
-                        }
-                    }
+            let config_path = crate::adapters::mcode::config_path(paths);
+            if config_path.is_file()
+                && let Ok(content) = std::fs::read_to_string(&config_path)
+                && let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&content)
+                && let Some(cp) = yaml
+                    .get("custom_provider")
+                    .and_then(|v| v.as_mapping())
+            {
+                let to_remove: Vec<String> = cp
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let key = k.as_str()?;
+                        let kind = v.get("kind").and_then(|kv| kv.as_str()).unwrap_or("custom");
+                        (kind == "custom" && !active_keys.contains(key)).then(|| key.to_string())
+                    })
+                    .collect();
+                for k in to_remove {
+                    let _ = crate::adapters::mcode::remove_provider(paths, &k);
                 }
             }
-
             for p in &section.providers {
                 if p.is_applied {
-                    let _ = crate::oh_my_pi::apply_provider(&omp_paths, p);
+                    let _ = crate::adapters::mcode::set_provider_enabled(paths, p, true);
                 }
             }
         } else if tool == ToolId::OpenCode {
@@ -1528,15 +1528,19 @@ mod tests {
         p_claude.settings_config = r#"{"env":{"ANTHROPIC_BASE_URL":"https://api.claude.test/v1","ANTHROPIC_API_KEY":"sk-ant-test"}}"#.into();
         store.tool_mut(ToolId::ClaudeCode).providers.push(p_claude);
 
-        // OhMyPi setup with ghost
-        let omp_paths = crate::oh_my_pi::OmpRuntimePaths::from_paths(&paths);
-        std::fs::create_dir_all(&omp_paths.root).unwrap();
-        std::fs::write(&omp_paths.models, "providers:\n  ghost:\n    baseUrl: https://g.com\n  keep_omp:\n    baseUrl: https://k.com\n").unwrap();
-        let mut p_omp = ProviderRecord::new("KeepOmp", "custom");
-        p_omp.id = "omp:keep_omp".into();
-        p_omp.is_applied = true;
-        p_omp.settings_config = r#"{"name":"KeepOmp","baseUrl":"https://k.com"}"#.into();
-        store.tool_mut(ToolId::OhMyPi).providers.push(p_omp);
+        // Mcode setup with ghost (leaving kind=minimax untouched)
+        let mcode_cfg = crate::adapters::mcode::config_path(&paths);
+        std::fs::create_dir_all(mcode_cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &mcode_cfg,
+            "custom_provider:\n  official:\n    kind: minimax\n    name: Official\n  ghost:\n    kind: custom\n    name: Ghost\n    api: anthropic-messages\n    options:\n      baseURL: https://g.com/v1\n      apiKey: sk-g\n    models:\n      m1: {}\n  keep_mcode:\n    kind: custom\n    name: KeepMcode\n    api: anthropic-messages\n    options:\n      baseURL: https://k.com/v1\n      apiKey: sk-k\n    models:\n      m1: {}\n",
+        )
+        .unwrap();
+        let mut p_mcode = ProviderRecord::new("KeepMcode", "custom");
+        p_mcode.id = "mcode:keep_mcode".into();
+        p_mcode.is_applied = true;
+        p_mcode.settings_config = r#"{"name":"KeepMcode","api":"anthropic-messages","options":{"baseURL":"https://k.com/v1","apiKey":"sk-k"},"models":{"m1":{"name":"m1"}}}"#.into();
+        store.tool_mut(ToolId::Mcode).providers.push(p_mcode);
 
         // Claude Desktop setup with ghost profile
         let cd_paths = crate::claude_desktop::ClaudeDesktopPaths::from_paths(&paths);
@@ -1567,10 +1571,11 @@ mod tests {
         let claude_content = std::fs::read_to_string(claude_cfg).unwrap();
         assert!(claude_content.contains("https://api.claude.test/v1"));
 
-        // Check OhMyPi models.yml
-        let omp_content = std::fs::read_to_string(&omp_paths.models).unwrap();
-        assert!(!omp_content.contains("ghost:"), "OMP ghost must be pruned");
-        assert!(omp_content.contains("keep_omp:"), "OMP keep must remain");
+        // Check Mcode config.yaml
+        let mcode_content = std::fs::read_to_string(&mcode_cfg).unwrap();
+        assert!(!mcode_content.contains("ghost:"), "Mcode ghost must be pruned");
+        assert!(mcode_content.contains("keep_mcode:"), "Mcode keep must remain");
+        assert!(mcode_content.contains("official:"), "Mcode non-custom provider must remain");
 
         // Check Claude Desktop configLibrary
         assert!(!cd_paths.config_library.join("ghost_cd.json").exists(), "ghost_cd must be deleted");

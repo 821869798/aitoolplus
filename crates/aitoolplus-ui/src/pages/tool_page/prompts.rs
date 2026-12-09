@@ -505,6 +505,17 @@ pub(super) fn apply_prompt(tool: ToolId, id: &str, ws: &mut Workspace, cx: &mut 
     let section = ws.store.store().tool(tool);
     let prompt = section.prompts.iter().find(|p| p.id == id).cloned();
     if let Some(prompt) = prompt {
+        if tool == ToolId::Mcode && prompt.content.len() > 32 * 1024 {
+            let msg = i
+                .raw(
+                    "MiniMax Code AGENTS.md 内容不能超过 32 KiB",
+                    "MiniMax Code AGENTS.md content exceeds 32 KiB limit",
+                )
+                .to_string();
+            ws.ui.toast(msg, true);
+            cx.notify();
+            return;
+        }
         let adapter = aitoolplus_core::adapters::adapter_for(tool);
         if let Some(file) = adapter.prompt_file(&ws.paths) {
             if let Some(parent) = file.parent() {
@@ -690,6 +701,18 @@ pub fn render_prompt_dialog(
                         let content_txt: String = content.update(cx, |ta, _| ta.text().to_string());
                         if name_txt.trim().is_empty() {
                             let msg = ws.i18n.t("tool_prompts.name_is_required").to_string();
+                            ws.ui.toast(msg, true);
+                            cx.notify();
+                            return;
+                        }
+                        if tool_owned == ToolId::Mcode && content_txt.len() > 32 * 1024 {
+                            let msg = ws
+                                .i18n
+                                .raw(
+                                    "MiniMax Code AGENTS.md 内容不能超过 32 KiB",
+                                    "MiniMax Code AGENTS.md content exceeds 32 KiB limit",
+                                )
+                                .to_string();
                             ws.ui.toast(msg, true);
                             cx.notify();
                             return;

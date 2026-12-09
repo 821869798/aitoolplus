@@ -980,7 +980,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     let mut in_tx = false;
     let reindex_tools = sync_usage_bridge_bindings(conn, paths, &cursors, &mut in_tx, &mut report)?;
 
-    // 1. Pi & OhMyPi
+    // 1. Pi
     let pi_session_override = if crate::paths::home_dir().as_deref() == Some(paths.home.as_path()) {
         std::env::var("PI_CODING_AGENT_SESSION_DIR")
             .ok()
@@ -990,23 +990,13 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
     } else {
         None
     };
-    for (tool, app_type, req_prefix, fallback_provider, dedup_ns) in [
-        (ToolId::Pi, "pi", "pi_session", "_pi_session", "pi_session"),
-        (
-            ToolId::OhMyPi,
-            "oh_my_pi",
-            "omp_session",
-            "_omp_session",
-            "omp_session",
-        ),
-    ] {
-        let sessions_dir = if tool == ToolId::Pi {
-            pi_session_override
-                .clone()
-                .unwrap_or_else(|| paths.tool_root(ToolId::Pi).join("sessions"))
-        } else {
-            paths.tool_root(tool).join("sessions")
-        };
+    {
+        let tool = ToolId::Pi;
+        let (app_type, req_prefix, fallback_provider, dedup_ns) =
+            ("pi", "pi_session", "_pi_session", "pi_session");
+        let sessions_dir = pi_session_override
+            .clone()
+            .unwrap_or_else(|| paths.tool_root(ToolId::Pi).join("sessions"));
         let files = collect_files(
             &sessions_dir,
             &["jsonl"],
@@ -1314,6 +1304,23 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
         });
     }
 
+    // 13. MiniMax Code (`<mcode_root>/v2/sqlite/runtime-state.sqlite`)
+    let mcode_db = crate::adapters::mcode::sqlite_db_path(paths);
+    if mcode_db.is_file() {
+        let stamp = FileStamp::from_sqlite_path(&mcode_db);
+        let key = format!("mcode:{}", mcode_db.display());
+        let last_id = cursors
+            .get(&key)
+            .map(|c| c.last_line_offset)
+            .unwrap_or(0);
+        report.files_scanned += 1;
+        if !cursors.get(&key).is_some_and(|c| stamp.matches(c)) {
+            begin_tx_once(conn, &mut in_tx);
+            let max_id = ingest_mcode_sqlite(conn, &pricing, &mcode_db, last_id, &mut report);
+            save_cursor(conn, &key, stamp, max_id.max(last_id));
+        }
+    }
+
     if in_tx {
         let _ = conn.execute_batch("COMMIT;");
     }
@@ -1386,15 +1393,6 @@ const USAGE_BRIDGE_ADAPTERS: &[UsageBridgeAdapter] = &[
         name: "pi-antigravity-bridge",
         parent_tool: ToolId::Pi,
         parent_app: "pi",
-        child_app: "agy",
-        bindings_rel_path: "antigravity-bridge/sessions.json",
-        message_apis: &["agy-bridge"],
-        parse_bindings: parse_antigravity_bridge_sessions,
-    },
-    UsageBridgeAdapter {
-        name: "omp-antigravity-bridge",
-        parent_tool: ToolId::OhMyPi,
-        parent_app: "oh_my_pi",
         child_app: "agy",
         bindings_rel_path: "antigravity-bridge/sessions.json",
         message_apis: &["agy-bridge"],
@@ -1522,12 +1520,7 @@ fn pi_request_identity(
     let entry_id = nonempty_str(entry.get("id"));
     let req_id = if let Some(eid) = entry_id {
         let mut h = Sha256::new();
-        let tag = if req_prefix == "pi_session" {
-            b"pi-session-request-v3".as_slice()
-        } else {
-            b"omp-session-request-v1".as_slice()
-        };
-        hash_field(&mut h, tag);
+        hash_field(&mut h, b"pi-session-request-v3");
         hash_field(&mut h, kind.as_bytes());
         hash_field(&mut h, eid.as_bytes());
         hash_json(&mut h, entry.get("timestamp").unwrap_or(&Value::Null));
@@ -5445,36 +5438,36 @@ mod tests {
     fn generic_bridge_dedup_works_for_multiple_app_pairs_and_scopes() {
         let tmp = tempdir().unwrap();
         let paths = Paths::new(tmp.path().join("home"), tmp.path().join("data"));
-        let omp = paths.tool_root(ToolId::OhMyPi);
+        let pi_root = paths.tool_root(ToolId::Pi);
         let db = UsageDb::open(&paths).unwrap();
         let summary = |app| db.get_usage_summary(None, None, app, None, None).unwrap();
 
-        // 1. Test declarative adapter for OhMyPi -> Antigravity
-        fs::create_dir_all(omp.join("sessions")).unwrap();
+        // 1. Test declarative adapter for Pi -> Antigravity
+        fs::create_dir_all(pi_root.join("sessions")).unwrap();
         fs::write(
-            omp.join("sessions/omp.jsonl"),
+            pi_root.join("sessions/pi-bridge.jsonl"),
             concat!(
-                r#"{"type":"session","id":"omp-1"}"#, "\n",
+                r#"{"type":"session","id":"pi-b1"}"#, "\n",
                 r#"{"type":"message","id":"m1","timestamp":1800001030,"message":{"role":"assistant","api":"agy-bridge","provider":"antigravity","model":"gemini-4-neon","timestamp":1800001001000,"usage":{"input":500,"output":50}}}"#, "\n",
             ),
         )
         .unwrap();
-        let native = paths.home.join(".gemini/antigravity-cli/brain/agy-from-omp/.system_generated/logs");
+        let native = paths.home.join(".gemini/antigravity-cli/brain/agy-from-pi/.system_generated/logs");
         fs::create_dir_all(&native).unwrap();
         fs::write(
             native.join("transcript.jsonl"),
             r#"{"step_index":1,"created_at":1800001015,"model":"Gemini 4 Neon","input_tokens":120,"output_tokens":30}"#,
         )
         .unwrap();
-        let omp_map = omp.join("antigravity-bridge/sessions.json");
-        fs::create_dir_all(omp_map.parent().unwrap()).unwrap();
-        fs::write(&omp_map, r#"{"sid:omp-1":{"conversationId":"agy-from-omp"}}"#).unwrap();
+        let pi_map = pi_root.join("antigravity-bridge/sessions.json");
+        fs::create_dir_all(pi_map.parent().unwrap()).unwrap();
+        fs::write(&pi_map, r#"{"sid:pi-b1":{"conversationId":"agy-from-pi"}}"#).unwrap();
 
         db.sync_session_usage(&paths).unwrap();
-        // Combined ("all") deduplicates OMP's 550 estimate in favor of agy's 150
+        // Combined ("all") deduplicates Pi's 550 estimate in favor of agy's 150
         assert_eq!(summary(Some("all")).real_total_tokens, 150);
         // Individual tool views keep their own raw counts
-        assert_eq!(summary(Some("oh_my_pi")).real_total_tokens, 550);
+        assert_eq!(summary(Some("pi")).real_total_tokens, 550);
         assert_eq!(summary(Some("agy")).real_total_tokens, 150);
 
         // 2. Test arbitrary non-hardcoded bridge pair (e.g. pi -> claude) directly in usage_bridge_* tables
@@ -5510,7 +5503,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pi_and_omp_sessions_rfc3339_fork_dedup_and_incremental_append() {
+    fn test_pi_sessions_rfc3339_fork_dedup_and_incremental_append() {
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
         let app_data = tmp.path().join("appdata");
@@ -5544,20 +5537,8 @@ mod tests {
         );
         fs::write(&fork_file, fork_lines).unwrap();
 
-        // OhMyPi session
-        let omp_dir = home.join(".omp").join("agent").join("sessions").join("proj-beta");
-        fs::create_dir_all(&omp_dir).unwrap();
-        fs::write(
-            omp_dir.join("omp-1.jsonl"),
-            concat!(
-                r#"{"type":"session","id":"omp-sess-1","timestamp":"2026-11-14T11:00:00Z"}"#, "\n",
-                r#"{"type":"message","id":"omp-e1","timestamp":"2026-11-14T11:00:10Z","message":{"role":"assistant","provider":"openai","model":"gpt-4o","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0}}}"#, "\n",
-            ),
-        )
-        .unwrap();
-
         let rep = db.sync_session_usage(&paths).unwrap();
-        assert_eq!(rep.imported, 6, "Expected 4 Pi parent + 1 Pi fork new + 1 OhMyPi = 6");
+        assert_eq!(rep.imported, 5, "Expected 4 Pi parent + 1 Pi fork new = 5");
         assert!(rep.skipped >= 1, "Forked repeat entry should be skipped");
 
         let conn = db.connect().unwrap();
@@ -6391,4 +6372,195 @@ mod tests {
         assert_eq!(dsh_sum.total_cache_read_tokens, 180);
         assert_eq!(dsh_sum.total_cache_creation_tokens, 0);
     }
+
+    #[test]
+    fn test_mcode_sqlite_usage_watermark_reasoning_and_costs() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_data = tmp.path().join("appdata");
+        let paths = Paths::new(home.clone(), app_data);
+        let db = UsageDb::open(&paths).unwrap();
+
+        let mcode_db = crate::adapters::mcode::sqlite_db_path(&paths);
+        fs::create_dir_all(mcode_db.parent().unwrap()).unwrap();
+        {
+            let mc = Connection::open(&mcode_db).unwrap();
+            mc.execute_batch(
+                "CREATE TABLE local_runtime_token_usage (
+                    id INTEGER PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    model TEXT,
+                    ts INTEGER NOT NULL,
+                    input_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL,
+                    reasoning_tokens INTEGER NOT NULL,
+                    cache_read_tokens INTEGER NOT NULL,
+                    cache_write_tokens INTEGER NOT NULL,
+                    cost_usd REAL
+                );
+                INSERT INTO local_runtime_token_usage VALUES
+                    (1, 'mc-s1', 'custom_provider:router/vendor/model-x', 1763201800000, 300, 40, 10, 50, 20, 0.0),
+                    (2, 'mc-s1', 'minimax_api/MiniMax-M2', 1763201805000, 200, 30, 5, 0, 0, NULL);",
+            )
+            .unwrap();
+        }
+
+        let rep = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep.imported, 2);
+        let sum = db.get_usage_summary(None, None, Some("mcode"), None, None).unwrap();
+        assert_eq!(sum.total_requests, 2);
+        assert_eq!(sum.total_input_tokens, 500);
+        assert_eq!(sum.total_output_tokens, 85); // 40+10 + 30+5
+        assert_eq!(sum.total_cache_read_tokens, 50);
+        assert_eq!(sum.total_cache_creation_tokens, 20);
+
+        let (m1, cost1): (String, String) = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT model, total_cost_usd FROM proxy_request_logs WHERE request_id = 'mcode:mc-s1:1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(m1, "vendor/model-x");
+        assert_eq!(cost1, "0.000000");
+
+        // Watermark prevents re-importing id<=2 even after pruning id=1, while id=3 imports cleanly
+        {
+            let mc = Connection::open(&mcode_db).unwrap();
+            mc.execute_batch(
+                "DELETE FROM local_runtime_token_usage WHERE id = 1;
+                 INSERT INTO local_runtime_token_usage VALUES
+                    (3, 'mc-s1', 'minimax_api/MiniMax-M2', 1763201810000, 100, 20, 0, 0, 0, 0.012);",
+            )
+            .unwrap();
+        }
+        let rep2 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep2.imported, 1);
+        let sum2 = db.get_usage_summary(None, None, Some("mcode"), None, None).unwrap();
+        assert_eq!(sum2.total_requests, 3);
+    }
+}
+
+fn ingest_mcode_sqlite(
+    conn: &Connection,
+    pricing: &PricingTable,
+    db_path: &Path,
+    last_id: i64,
+    report: &mut SessionSyncResult,
+) -> i64 {
+    let Ok(mc_conn) = open_readonly_sqlite(db_path) else {
+        return last_id;
+    };
+    if !table_has_columns(
+        &mc_conn,
+        "local_runtime_token_usage",
+        &["id", "session_id", "ts", "input_tokens", "output_tokens"],
+    ) {
+        return last_id;
+    }
+    let cols = table_columns(&mc_conn, "local_runtime_token_usage");
+    let reasoning_sel = if cols.contains("reasoning_tokens") {
+        "COALESCE(reasoning_tokens, 0)"
+    } else {
+        "0"
+    };
+    let cr_sel = if cols.contains("cache_read_tokens") {
+        "COALESCE(cache_read_tokens, 0)"
+    } else {
+        "0"
+    };
+    let cw_sel = if cols.contains("cache_write_tokens") {
+        "COALESCE(cache_write_tokens, 0)"
+    } else {
+        "0"
+    };
+    let cost_sel = if cols.contains("cost_usd") {
+        "cost_usd"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
+        "SELECT id, session_id, COALESCE(model, 'unknown'), ts, input_tokens, output_tokens, {reasoning_sel}, {cr_sel}, {cw_sel}, {cost_sel}
+         FROM local_runtime_token_usage
+         WHERE id > ?1
+         ORDER BY id ASC"
+    );
+    let mut max_id = last_id;
+    if let Ok(mut stmt) = mc_conn.prepare(&sql)
+        && let Ok(rows) = stmt.query_map([last_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, Option<f64>>(9)?,
+            ))
+        })
+    {
+        for (id, session_id, raw_model, ts, inp, out_base, reasoning, cr, cw, cost_opt) in
+            rows.flatten()
+        {
+            if id > max_id {
+                max_id = id;
+            }
+            let inp_u = inp.max(0) as u32;
+            let out_u = (out_base.max(0) as u32).saturating_add(reasoning.max(0) as u32);
+            let cr_u = cr.max(0) as u32;
+            let cw_u = cw.max(0) as u32;
+            let explicit_cost = cost_opt.filter(|c| c.is_finite() && *c >= 0.0).map(|c| {
+                CostBreakdown {
+                    total: c,
+                    authoritative_zero: c == 0.0,
+                    ..CostBreakdown::default()
+                }
+            });
+            if inp_u == 0 && out_u == 0 && cr_u == 0 && cw_u == 0 && explicit_cost.is_none() {
+                continue;
+            }
+            let model = raw_model
+                .trim()
+                .split_once('/')
+                .map(|(_, m)| m.trim())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| {
+                    let t = raw_model.trim();
+                    if t.is_empty() { "unknown" } else { t }
+                })
+                .to_string();
+            let rec = UsageRecord {
+                request_id: format!("mcode:{session_id}:{id}"),
+                alternate_request_ids: Vec::new(),
+                dedup_namespace: None,
+                semantic_id: None,
+                has_entry_id: true,
+                provider_id: "_mcode_session".to_string(),
+                app_type: "mcode".to_string(),
+                model: model.clone(),
+                request_model: model,
+                fresh_input_tokens: inp_u,
+                output_tokens: out_u,
+                cache_read_tokens: cr_u,
+                cache_creation_tokens: cw_u,
+                cache_creation_1h_tokens: 0,
+                explicit_cost,
+                status_code: 200,
+                error_message: None,
+                session_id: Some(session_id),
+                provider_type: "mcode_session",
+                data_source: "mcode_session",
+                is_streaming: false,
+                created_at: normalize_unix_ts(ts),
+                update_if_higher_output: false,
+            };
+            let _ = insert_or_update_record(conn, pricing, &rec, report);
+        }
+    }
+    max_id
 }

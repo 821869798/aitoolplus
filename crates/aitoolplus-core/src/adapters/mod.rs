@@ -19,7 +19,7 @@ pub mod dsh;
 pub mod grok;
 pub mod hermes;
 pub mod kimi;
-pub mod oh_my_pi;
+pub mod mcode;
 pub mod openclaw;
 pub mod opencode;
 pub mod pi;
@@ -119,7 +119,7 @@ pub fn adapter_for(tool: ToolId) -> Box<dyn ToolAdapter> {
         ToolId::OpenCode => Box::new(opencode::OpenCodeAdapter),
         ToolId::OpenClaw => Box::new(openclaw::OpenClawAdapter),
         ToolId::Pi => Box::new(pi::PiAdapter),
-        ToolId::OhMyPi => Box::new(oh_my_pi::OhMyPiAdapter),
+        ToolId::Mcode => Box::new(mcode::McodeAdapter),
         ToolId::ClaudeDesktop => Box::new(claude_desktop::ClaudeDesktopAdapter),
         ToolId::Hermes => Box::new(hermes::HermesAdapter),
         ToolId::Dsh => Box::new(dsh::DshAdapter),

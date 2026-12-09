@@ -109,6 +109,14 @@ pub fn remove_provider(paths: &Paths, provider_id: &str) -> Result<Vec<std::path
             }
         }
     }
+    if let Some(m) = config.get("small_model").and_then(Value::as_str) {
+        if m.starts_with(&format!("{key}/")) || m == key {
+            if let Some(obj) = config.as_object_mut() {
+                obj.remove("small_model");
+                changed = true;
+            }
+        }
+    }
 
     if changed {
         write_atomic(&path, &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?)
@@ -117,6 +125,251 @@ pub fn remove_provider(paths: &Paths, provider_id: &str) -> Result<Vec<std::path
     } else {
         Ok(vec![])
     }
+}
+
+/// Top-level default models stored in `opencode.json` / `opencode.jsonc`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenCodeModelSettings {
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+}
+
+fn clean_opt(opt: &Option<String>) -> Option<String> {
+    opt.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Read top-level `model` and `small_model` from `opencode.json` / `opencode.jsonc`.
+pub fn read_model_settings(paths: &Paths) -> Result<OpenCodeModelSettings, String> {
+    let path = resolve_config_file(paths);
+    if !path.exists() {
+        return Ok(OpenCodeModelSettings::default());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("read failed: {e}"))?;
+    let val = parse_jsonc(&raw)?;
+    Ok(OpenCodeModelSettings {
+        model: val
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        small_model: val
+            .get("small_model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    })
+}
+
+/// Persist top-level `model` and `small_model` to `opencode.json` / `opencode.jsonc`.
+/// `None` removes the corresponding key while leaving sibling settings untouched.
+pub fn write_model_settings(
+    paths: &Paths,
+    settings: &OpenCodeModelSettings,
+) -> Result<std::path::PathBuf, String> {
+    let model = clean_opt(&settings.model);
+    let small_model = clean_opt(&settings.small_model);
+
+    if let Some(m) = &model
+        && split_model_value(m).is_none()
+    {
+        return Err(format!(
+            "Invalid OpenCode model '{m}': expected <provider_id>/<model_id>"
+        ));
+    }
+    if let Some(m) = &small_model
+        && split_model_value(m).is_none()
+    {
+        return Err(format!(
+            "Invalid OpenCode small_model '{m}': expected <provider_id>/<model_id>"
+        ));
+    }
+
+    let path = resolve_config_file(paths);
+    let mut config = if path.exists() {
+        backup_file(paths, ToolId::OpenCode, &path);
+        let raw = std::fs::read_to_string(&path).map_err(|e| format!("read failed: {e}"))?;
+        parse_jsonc(&raw)?
+    } else {
+        serde_json::json!({ "$schema": "https://opencode.ai/config.json" })
+    };
+
+    let Some(obj) = config.as_object_mut() else {
+        return Err("OpenCode config root must be a JSON object".into());
+    };
+    if !obj.contains_key("$schema") {
+        obj.insert(
+            "$schema".into(),
+            Value::String("https://opencode.ai/config.json".into()),
+        );
+    }
+    match model {
+        Some(m) => {
+            obj.insert("model".into(), Value::String(m));
+        }
+        None => {
+            obj.remove("model");
+        }
+    }
+    match small_model {
+        Some(m) => {
+            obj.insert("small_model".into(), Value::String(m));
+        }
+        None => {
+            obj.remove("small_model");
+        }
+    }
+
+    let pretty = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    write_atomic(&path, &pretty).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Structured OpenCode model option with human-readable provider/model labels
+/// and the exact `<provider_key>/<model_id>` config value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeModelOption {
+    /// Exact value written to `opencode.json`: `<provider_key>/<model_id>`.
+    pub value: String,
+    pub provider_key: String,
+    /// Readable provider name (`provider.name` if present, else `provider_key`).
+    pub provider_name: String,
+    pub model_id: String,
+    /// Readable model name (`models[id].name` if present, else `model_id`).
+    pub model_name: String,
+}
+
+impl OpenCodeModelOption {
+    pub fn display_label(&self) -> String {
+        format!("{} · {}", self.model_name, self.provider_name)
+    }
+
+    pub fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.model_name, self.model_id, self.provider_name, self.value
+        )
+    }
+}
+
+/// Format an OpenCode `<provider_key>/<model_id>` config value using readable names when known.
+pub fn format_model_display(value: &str, entries: &[OpenCodeModelOption]) -> String {
+    if let Some(entry) = entries.iter().find(|e| e.value == value) {
+        return entry.display_label();
+    }
+    if let Some((prov, model)) = split_model_value(value) {
+        return format!("{model} · {prov}");
+    }
+    value.to_string()
+}
+
+/// Collect available `<provider_key>/<model_id>` entries from `opencode.json` / `opencode.jsonc`
+/// with readable provider/model names across both V1 (`provider`) and V2 (`providers`).
+pub fn models_catalog_entries(paths: &Paths) -> Result<Vec<OpenCodeModelOption>, String> {
+    let path = resolve_config_file(paths);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("read failed: {e}"))?;
+    let val = parse_jsonc(&raw)?;
+    let mut provider_names: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut by_value: std::collections::BTreeMap<String, OpenCodeModelOption> =
+        std::collections::BTreeMap::new();
+
+    for section_key in ["provider", "providers"] {
+        if let Some(providers) = val.get(section_key).and_then(Value::as_object) {
+            for (prov_key, prov_val) in providers {
+                let pk = prov_key.trim();
+                if pk.is_empty() {
+                    continue;
+                }
+                let prov_name = prov_val
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(pk)
+                    .to_string();
+                provider_names.insert(pk.to_string(), prov_name.clone());
+
+                if let Some(m_map) = prov_val.get("models").and_then(Value::as_object) {
+                    for (model_id, model_val) in m_map {
+                        let mid = model_id.trim();
+                        if mid.is_empty() {
+                            continue;
+                        }
+                        let model_name = model_val
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(mid)
+                            .to_string();
+                        let value = format!("{pk}/{mid}");
+                        by_value.insert(
+                            value.clone(),
+                            OpenCodeModelOption {
+                                value,
+                                provider_key: pk.to_string(),
+                                provider_name: prov_name.clone(),
+                                model_id: mid.to_string(),
+                                model_name,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for top_key in ["model", "small_model"] {
+        if let Some(v) = val.get(top_key).and_then(Value::as_str).map(str::trim)
+            && let Some((pk, mid)) = split_model_value(v)
+            && !by_value.contains_key(v)
+        {
+            let prov_name = provider_names
+                .get(&pk)
+                .cloned()
+                .unwrap_or_else(|| pk.clone());
+            by_value.insert(
+                v.to_string(),
+                OpenCodeModelOption {
+                    value: v.to_string(),
+                    provider_key: pk,
+                    provider_name: prov_name,
+                    model_id: mid.clone(),
+                    model_name: mid,
+                },
+            );
+        }
+    }
+
+    let mut entries: Vec<OpenCodeModelOption> = by_value.into_values().collect();
+    entries.sort_by(|a, b| {
+        a.provider_name
+            .to_ascii_lowercase()
+            .cmp(&b.provider_name.to_ascii_lowercase())
+            .then_with(|| {
+                a.model_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.model_name.to_ascii_lowercase())
+            })
+            .then_with(|| a.value.cmp(&b.value))
+    });
+    Ok(entries)
+}
+
+/// Collect available `<provider_key>/<model_id>` entries from `opencode.json` / `opencode.jsonc`
+/// across both V1 (`provider`) and V2 (`providers`) declarations, plus currently selected models.
+pub fn models_catalog(paths: &Paths) -> Result<Vec<String>, String> {
+    Ok(models_catalog_entries(paths)?
+        .into_iter()
+        .map(|e| e.value)
+        .collect())
 }
 
 /// Parse JSONC (strip line/block comments outside strings).
@@ -670,5 +923,153 @@ mod tests {
         assert_eq!(entry["options"]["baseURL"], "https://gt-token.zhuziplay.com/v1");
         assert_eq!(entry["options"]["apiKey"], "sk-legacy");
         assert_eq!(entry["models"]["gpt-6.2-astra"]["name"], "gpt-6.2-astra");
+    }
+
+    #[test]
+    fn model_settings_read_write_and_clear_individual_fields() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{"theme":"dark","provider":{"relay":{"models":{"gpt-6.2-astra":{"name":"GPT"}}}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(read_model_settings(&paths).unwrap(), OpenCodeModelSettings::default());
+
+        let both = OpenCodeModelSettings {
+            model: Some("relay/gpt-6.2-astra".into()),
+            small_model: Some("opencode/big-pickle".into()),
+        };
+        write_model_settings(&paths, &both).unwrap();
+        assert_eq!(read_model_settings(&paths).unwrap(), both);
+
+        // Clearing only `small_model` keeps `model` and unknown keys (`theme`, `provider`)
+        let only_main = OpenCodeModelSettings {
+            model: Some("relay/gpt-6.2-astra".into()),
+            small_model: None,
+        };
+        write_model_settings(&paths, &only_main).unwrap();
+        let raw = std::fs::read_to_string(root.join("opencode.json")).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["model"], "relay/gpt-6.2-astra");
+        assert!(v.get("small_model").is_none());
+        assert!(v["provider"]["relay"].is_object());
+
+        // Clearing `model` as well removes both keys cleanly
+        write_model_settings(&paths, &OpenCodeModelSettings::default()).unwrap();
+        let v2: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("opencode.json")).unwrap())
+                .unwrap();
+        assert!(v2.get("model").is_none());
+        assert!(v2.get("small_model").is_none());
+    }
+
+    #[test]
+    fn model_settings_rejects_bare_model_without_slash() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let err = write_model_settings(
+            &paths,
+            &OpenCodeModelSettings {
+                model: Some("gpt-6.2-astra".into()),
+                small_model: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("provider_id"));
+    }
+
+    #[test]
+    fn models_catalog_merges_v1_v2_and_active_models() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "model": "opencode/big-pickle",
+                "provider": {"p1": {"models": {"m1": {}, "openrouter/claude": {}}}},
+                "providers": {"p2": {"models": {"m2": {}}}}
+            }"#,
+        )
+        .unwrap();
+
+        let cat = models_catalog(&paths).unwrap();
+        assert_eq!(
+            cat,
+            vec![
+                "opencode/big-pickle".to_string(),
+                "p1/m1".to_string(),
+                "p1/openrouter/claude".to_string(),
+                "p2/m2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn remove_provider_also_clears_matching_small_model() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "provider": {"relay": {"models": {"m1": {}}}},
+                "model": "relay/m1",
+                "small_model": "relay/m-small"
+            }"#,
+        )
+        .unwrap();
+
+        remove_provider(&paths, "relay").unwrap();
+        let v = OpenCodeAdapter.read_current(&paths).unwrap();
+        assert!(v.get("model").is_none());
+        assert!(v.get("small_model").is_none());
+    }
+
+    #[test]
+    fn models_catalog_entries_uses_readable_provider_and_model_names() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "provider": {
+                    "4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c": {
+                        "name": "gt-token",
+                        "models": {
+                            "gpt-6.2-astra": {"name": "gpt-6.2-astra"},
+                            "deepseek/deepseek-flash": {"name": "deepseek/deepseek-flash"}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let entries = models_catalog_entries(&paths).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].display_label(), "deepseek/deepseek-flash · gt-token");
+        assert_eq!(
+            entries[0].value,
+            "4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/deepseek/deepseek-flash"
+        );
+        assert_eq!(entries[1].display_label(), "gpt-6.2-astra · gt-token");
+        assert_eq!(
+            entries[1].value,
+            "4b985aaf-ebfd-4dc0-99d1-7d7b7ce9e11c/gpt-6.2-astra"
+        );
+        assert_eq!(
+            format_model_display(&entries[1].value, &entries),
+            "gpt-6.2-astra · gt-token"
+        );
     }
 }
