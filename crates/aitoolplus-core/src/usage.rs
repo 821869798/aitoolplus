@@ -5,11 +5,10 @@
 //! - Multi-tool token usage aggregation (Claude, Codex, Gemini, Grok, OpenCode, Pi)
 //! - Provider breakdown, model breakdown, hourly/daily trends, and paginated logs.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
@@ -229,21 +228,33 @@ impl UsageDb {
         let instance = Self { db_path };
         instance.init_tables()?;
         instance.ensure_default_pricing()?;
-        let _ = instance.backfill_missing_costs();
 
         Ok(instance)
     }
 
-    /// Connect to the SQLite file.
+    /// Connect to the SQLite file for read-write operations.
     ///
-    /// Reads and the session scan now run on different threads, so a connection
-    /// has to wait out a brief write lock instead of failing immediately.
+    /// Reads and the session scan run on different threads, so a connection
+    /// waits out brief write locks rather than failing immediately.
     pub fn connect(&self) -> Result<Connection, String> {
         let conn = Connection::open(&self.db_path)
             .map_err(|e| format!("打开使用统计数据库失败: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+        let _ = conn.pragma_update(None, "cache_size", -2000);
+        Ok(conn)
+    }
+
+    /// Connect to the SQLite file in lock-free WAL read-only mode for dashboard queries.
+    pub fn connect_readonly(&self) -> Result<Connection, String> {
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("打开使用统计数据库失败: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
         let _ = conn.pragma_update(None, "cache_size", -2000);
         Ok(conn)
     }
@@ -251,6 +262,7 @@ impl UsageDb {
     /// Initialize SQLite schema if missing.
     fn init_tables(&self) -> Result<(), String> {
         let conn = self.connect()?;
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS proxy_request_logs (
@@ -583,7 +595,6 @@ impl UsageDb {
             return Err(format!("CC-Switch 数据库不存在: {}", cc_switch_db_path.display()));
         }
 
-        let mtime_stamp = Self::cc_switch_db_mtime(cc_switch_db_path);
         let conn = self.connect()?;
         let attach_path = cc_switch_db_path.to_string_lossy().replace('\\', "/");
 
@@ -616,11 +627,6 @@ impl UsageDb {
         let _ = conn.execute("INSERT OR IGNORE INTO main.session_log_sync SELECT * FROM src.session_log_sync;", []);
         let _ = conn.execute("DETACH DATABASE src;", []);
 
-        if mtime_stamp > 0 {
-            if let Ok(mut guard) = Self::cc_switch_mtime_cache().lock() {
-                guard.insert(cc_switch_db_path.to_path_buf(), mtime_stamp);
-            }
-        }
         drop(conn);
         let _ = self.ensure_default_pricing();
         let _ = self.backfill_missing_costs();
@@ -632,50 +638,19 @@ impl UsageDb {
         })
     }
 
-    /// Incrementally import from CC-Switch database only if its file (or WAL) mtime has changed
-    /// since the last import in this process.
-    pub fn import_from_cc_switch_if_changed(
-        &self,
-        cc_switch_db_path: &Path,
-    ) -> Result<Option<CcSwitchUsageImportReport>, String> {
-        if !cc_switch_db_path.is_file() {
-            return Ok(None);
-        }
-        let current_mtime = Self::cc_switch_db_mtime(cc_switch_db_path);
-        if current_mtime > 0 {
-            if let Ok(guard) = Self::cc_switch_mtime_cache().lock() {
-                if guard.get(cc_switch_db_path).copied() == Some(current_mtime) {
-                    return Ok(None);
-                }
-            }
-        }
-        self.import_from_cc_switch(cc_switch_db_path).map(Some)
-    }
-
-    fn cc_switch_mtime_cache() -> &'static std::sync::Mutex<HashMap<PathBuf, u128>> {
-        static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u128>>> =
-            std::sync::OnceLock::new();
-        CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-    }
-
-    fn cc_switch_db_mtime(cc_switch_db_path: &Path) -> u128 {
-        let file_mtime = |p: &Path| -> u128 {
-            p.metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0)
-        };
-        let main_mtime = file_mtime(cc_switch_db_path);
-        let wal_path = PathBuf::from(format!("{}-wal", cc_switch_db_path.display()));
-        let wal_mtime = file_mtime(&wal_path);
-        main_mtime.max(wal_mtime)
-    }
-
     // -----------------------------------------------------------------------
     // Reporting & Aggregation Queries
     // -----------------------------------------------------------------------
+
+    /// Latest unix timestamp (seconds) recorded for any session log sync run.
+    pub fn get_last_session_sync_at(&self) -> Option<i64> {
+        let conn = self.connect_readonly().ok()?;
+        conn.query_row("SELECT MAX(last_synced_at) FROM session_log_sync", [], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .ok()
+        .flatten()
+    }
 
     /// Get overall usage summary metrics.
     pub fn get_usage_summary(
@@ -699,7 +674,7 @@ impl UsageDb {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<UsageSummary, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let (where_clause, params_vec) = build_usage_where(
             start_date,
@@ -787,7 +762,7 @@ impl UsageDb {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<UsageSummaryByApp>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let (where_clause, params_vec) = build_usage_where(
             start_date,
@@ -890,7 +865,7 @@ impl UsageDb {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<DailyStats>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let now_ts = Local::now().timestamp();
         let end_ts = end_date.unwrap_or(now_ts);
@@ -1120,7 +1095,7 @@ impl UsageDb {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<ProviderStats>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let (where_clause, params_vec) = build_usage_where(
             start_date,
@@ -1207,7 +1182,7 @@ impl UsageDb {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<ModelStats>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let (where_clause, params_vec) = build_usage_where(
             start_date,
@@ -1271,7 +1246,7 @@ impl UsageDb {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedLogs, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
 
         let (where_clause, params_vec) = build_usage_where(
             filters.start_date,
@@ -1353,7 +1328,7 @@ impl UsageDb {
 
     /// List all configured model pricing entries.
     pub fn get_model_pricing(&self) -> Result<Vec<ModelPricingInfo>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
         let mut stmt = conn
             .prepare(
                 "SELECT model_id, display_name, input_cost_per_million, output_cost_per_million,
@@ -1418,7 +1393,7 @@ impl UsageDb {
 
     /// Get all application pricing defaults (multiplier & source).
     pub fn get_app_pricing_configs(&self) -> Result<Vec<AppPricingConfig>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
         let mut stmt = conn
             .prepare("SELECT app_type, cost_multiplier, pricing_model_source FROM app_pricing_config ORDER BY app_type ASC")
             .map_err(|e| format!("查询 app_pricing_config 失败: {e}"))?;
@@ -1476,7 +1451,7 @@ impl UsageDb {
     /// Return distinct model identifiers present in `proxy_request_logs` that currently lack
     /// a matching pricing rule in `model_pricing`.
     pub fn get_unpriced_used_models(&self) -> Result<Vec<String>, String> {
-        let conn = self.connect()?;
+        let conn = self.connect_readonly()?;
         get_unpriced_used_models_on_conn(&conn)
     }
 

@@ -683,16 +683,45 @@ impl Workspace {
         // and catches up immediately upon returning to foreground / Usage page.
         let weak_sync = cx.entity().downgrade();
         cx.spawn(async move |_this, cx| {
-            // Initial sync 3 seconds after startup only if visibly on Usage page.
+            // Initial sync 3 seconds after startup when visible:
+            // - on Usage page: sync immediately
+            // - off Usage page: only catch up if last sync is older than STARTUP_OFF_PAGE_USAGE_SYNC_COOLDOWN_SECS
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))
                 .await;
             if crate::window_on_screen() {
-                let _ = weak_sync.update(cx, |ws, cx| {
-                    if ws.page == Page::Usage && ws.settings.usage_auto_scan_sessions {
-                        ws.trigger_session_sync(cx, false);
-                    }
-                });
+                let check_db = weak_sync
+                    .update(cx, |ws, cx| {
+                        if !ws.settings.usage_auto_scan_sessions {
+                            return None;
+                        }
+                        if ws.page == Page::Usage {
+                            ws.trigger_session_sync(cx, false);
+                            None
+                        } else {
+                            ws.ensure_usage_db()
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(db) = check_db {
+                    let last_ts = cx
+                        .background_spawn(async move { db.get_last_session_sync_at() })
+                        .await;
+                    let now_secs = chrono::Local::now().timestamp();
+                    let _ = weak_sync.update(cx, |ws, cx| {
+                        if decide_startup_usage_sync(
+                            crate::window_on_screen(),
+                            ws.page,
+                            ws.settings.usage_auto_scan_sessions,
+                            last_ts,
+                            now_secs,
+                            STARTUP_OFF_PAGE_USAGE_SYNC_COOLDOWN_SECS,
+                        ) {
+                            ws.trigger_session_sync(cx, false);
+                        }
+                    });
+                }
             }
 
             // Wake every 10s so Usage Auto: 10s / 30s / 60s all work when foregrounded,
@@ -2634,7 +2663,6 @@ impl Workspace {
         let Some(db) = self.ensure_usage_db() else {
             return;
         };
-        let cc_switch_db = self.paths.home.join(".cc-switch").join("cc-switch.db");
         let (start_ts, end_ts) = self.ui.usage_range.timestamps();
         let allowed_apps =
             aitoolplus_core::usage::usage_app_types_for_visible_tools(&self.settings.visible_tools);
@@ -2662,9 +2690,6 @@ impl Workspace {
         cx.spawn(async move |_this, cx| {
             let snap = cx
                 .background_spawn(async move {
-                    if cc_switch_db.is_file() {
-                        let _ = db.import_from_cc_switch_if_changed(&cc_switch_db);
-                    }
                     let app = app_type.as_deref();
                     let allowed = Some(allowed_apps.as_slice());
                     let provider = provider_name.as_deref();
@@ -3468,6 +3493,25 @@ pub struct UsageRefreshDecision {
     pub run_dashboard_refresh: bool,
 }
 
+pub const STARTUP_OFF_PAGE_USAGE_SYNC_COOLDOWN_SECS: i64 = 60 * 60;
+
+pub fn decide_startup_usage_sync(
+    window_visible: bool,
+    page: Page,
+    auto_scan_sessions: bool,
+    last_synced_at: Option<i64>,
+    now_unix_secs: i64,
+    cooldown_secs: i64,
+) -> bool {
+    if !window_visible || !auto_scan_sessions {
+        return false;
+    }
+    if page == Page::Usage {
+        return true;
+    }
+    last_synced_at.is_none_or(|ts| now_unix_secs.saturating_sub(ts) >= cooldown_secs)
+}
+
 pub fn decide_periodic_usage_tick(
     window_visible: bool,
     page: Page,
@@ -3765,5 +3809,26 @@ mod tests {
             Some(true)
         );
         assert_eq!(parse_kdeglobals_is_dark(""), None);
+    }
+
+    #[test]
+    fn startup_off_page_usage_sync_respects_cooldown_and_visibility() {
+        let now = 1_800_000_000i64;
+        let cooldown = STARTUP_OFF_PAGE_USAGE_SYNC_COOLDOWN_SECS;
+
+        // Tray / hidden window or disabled auto-scan -> never sync
+        assert!(!decide_startup_usage_sync(false, Page::Usage, true, None, now, cooldown));
+        assert!(!decide_startup_usage_sync(false, Page::Antigravity, true, None, now, cooldown));
+        assert!(!decide_startup_usage_sync(true, Page::Usage, false, None, now, cooldown));
+        assert!(!decide_startup_usage_sync(true, Page::Antigravity, false, None, now, cooldown));
+
+        // On Usage page while visible -> always sync even if synced 10s ago
+        assert!(decide_startup_usage_sync(true, Page::Usage, true, Some(now - 10), now, cooldown));
+
+        // Off Usage page while visible -> skip within cooldown, sync once cooldown elapsed or never synced
+        assert!(!decide_startup_usage_sync(true, Page::Antigravity, true, Some(now - 60), now, cooldown));
+        assert!(!decide_startup_usage_sync(true, Page::Antigravity, true, Some(now - cooldown + 1), now, cooldown));
+        assert!(decide_startup_usage_sync(true, Page::Antigravity, true, Some(now - cooldown), now, cooldown));
+        assert!(decide_startup_usage_sync(true, Page::Antigravity, true, None, now, cooldown));
     }
 }

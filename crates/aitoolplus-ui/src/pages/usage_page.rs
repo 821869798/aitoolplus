@@ -812,28 +812,79 @@ fn render_usage_hero(ws: &Workspace, _cx: &mut Context<Workspace>) -> gpui::AnyE
     let i = ws.i18n;
     let is_zh = ws.settings.language == aitoolplus_core::settings::Language::Zh;
 
+    let is_loading = ws.ui.usage_summary.is_none() && ws.ui.usage_refreshing;
     let sum = ws.ui.usage_summary.clone().unwrap_or_default();
     let total_cost_num = sum.total_cost.parse::<f64>().unwrap_or(0.0);
 
-    let total_cost_display = if total_cost_num == 0.0 {
-        "$0.00".to_string()
-    } else if total_cost_num >= 0.01 {
-        format!("${:.2}", total_cost_num)
+    let (
+        total_cost_display,
+        total_cost_full,
+        total_requests_display,
+        real_total_short,
+        real_total_full,
+        hit_percent_label,
+        fresh_input_short,
+        fresh_input_full,
+        output_short,
+        output_full,
+        cache_write_short,
+        cache_write_full,
+        cache_write_muted,
+        cache_read_short,
+        cache_read_full,
+    ) = if is_loading {
+        (
+            "…".to_string(),
+            None,
+            "…".to_string(),
+            "…".to_string(),
+            None,
+            "…".to_string(),
+            "…".to_string(),
+            None,
+            "…".to_string(),
+            None,
+            "…".to_string(),
+            None,
+            true,
+            "…".to_string(),
+            None,
+        )
     } else {
-        format!("${:.4}", total_cost_num)
-    };
-    let total_cost_full = format!("${:.6}", total_cost_num);
-
-    let total_requests_display = format_tokens_number(sum.total_requests);
-
-    let real_total_short = format_tokens_short(sum.real_total_tokens, is_zh);
-    let real_total_full = format_tokens_number(sum.real_total_tokens);
-
-    let hit_rate_pct = (sum.cache_hit_rate * 100.0).clamp(0.0, 100.0);
-    let hit_percent_label = if hit_rate_pct >= 99.95 {
-        format!("{:.0}%", hit_rate_pct)
-    } else {
-        format!("{:.1}%", hit_rate_pct)
+        let total_cost_display = if total_cost_num == 0.0 {
+            "$0.00".to_string()
+        } else if total_cost_num >= 0.01 {
+            format!("${:.2}", total_cost_num)
+        } else {
+            format!("${:.4}", total_cost_num)
+        };
+        let total_cost_full = format!("${:.6}", total_cost_num);
+        let total_requests_display = format_tokens_number(sum.total_requests);
+        let real_total_short = format_tokens_short(sum.real_total_tokens, is_zh);
+        let real_total_full = format_tokens_number(sum.real_total_tokens);
+        let hit_rate_pct = (sum.cache_hit_rate * 100.0).clamp(0.0, 100.0);
+        let hit_percent_label = if hit_rate_pct >= 99.95 {
+            format!("{:.0}%", hit_rate_pct)
+        } else {
+            format!("{:.1}%", hit_rate_pct)
+        };
+        (
+            total_cost_display,
+            Some(total_cost_full.into()),
+            total_requests_display,
+            real_total_short,
+            Some(real_total_full.into()),
+            hit_percent_label,
+            format_tokens_short(sum.total_input_tokens, is_zh),
+            Some(format_tokens_number(sum.total_input_tokens).into()),
+            format_tokens_short(sum.total_output_tokens, is_zh),
+            Some(format_tokens_number(sum.total_output_tokens).into()),
+            format_tokens_short(sum.total_cache_creation_tokens, is_zh),
+            Some(format_tokens_number(sum.total_cache_creation_tokens).into()),
+            sum.total_cache_creation_tokens == 0,
+            format_tokens_short(sum.total_cache_read_tokens, is_zh),
+            Some(format_tokens_number(sum.total_cache_read_tokens).into()),
+        )
     };
 
     let primary_grid = div()
@@ -844,7 +895,7 @@ fn render_usage_hero(ws: &Workspace, _cx: &mut Context<Workspace>) -> gpui::AnyE
             "metric-total-cost",
             i.t("usage.total_cost"),
             total_cost_display,
-            Some(total_cost_full.into()),
+            total_cost_full,
             None,
             &t,
         ))
@@ -860,7 +911,7 @@ fn render_usage_hero(ws: &Workspace, _cx: &mut Context<Workspace>) -> gpui::AnyE
             "metric-real-total",
             i.t("usage.real_consumption_tokens"),
             real_total_short,
-            Some(real_total_full.into()),
+            real_total_full,
             Some(i.raw(
                 "真实消耗 Tokens = 新增输入 + 输出 + 缓存写入 + 缓存命中（和指标卡同口径）",
                 "Real Total Tokens = Fresh Input + Output + Cache Creation + Cache Read",
@@ -886,33 +937,33 @@ fn render_usage_hero(ws: &Workspace, _cx: &mut Context<Workspace>) -> gpui::AnyE
         .child(render_mini_metric(
             "mini-fresh-input",
             i.t("usage.fresh_input"),
-            format_tokens_short(sum.total_input_tokens, is_zh),
-            Some(format_tokens_number(sum.total_input_tokens).into()),
-            false,
+            fresh_input_short,
+            fresh_input_full,
+            is_loading,
             &t,
         ))
         .child(render_mini_metric(
             "mini-output",
             i.t("usage.output_2"),
-            format_tokens_short(sum.total_output_tokens, is_zh),
-            Some(format_tokens_number(sum.total_output_tokens).into()),
-            false,
+            output_short,
+            output_full,
+            is_loading,
             &t,
         ))
         .child(render_mini_metric(
             "mini-cache-write",
             i.t("usage.cache_write_2"),
-            format_tokens_short(sum.total_cache_creation_tokens, is_zh),
-            Some(format_tokens_number(sum.total_cache_creation_tokens).into()),
-            sum.total_cache_creation_tokens == 0,
+            cache_write_short,
+            cache_write_full,
+            cache_write_muted,
             &t,
         ))
         .child(render_mini_metric(
             "mini-cache-read",
             i.t("usage.cache_read"),
-            format_tokens_short(sum.total_cache_read_tokens, is_zh),
-            Some(format_tokens_number(sum.total_cache_read_tokens).into()),
-            false,
+            cache_read_short,
+            cache_read_full,
+            is_loading,
             &t,
         ));
 

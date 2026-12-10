@@ -845,6 +845,7 @@ struct CursorRow {
     last_modified: i64,
     last_line_offset: i64,
     last_byte_offset: Option<i64>,
+    last_tail_fingerprint: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -919,7 +920,7 @@ impl FileStamp {
 fn load_cursors(conn: &Connection) -> HashMap<String, CursorRow> {
     let mut map = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT file_path, last_modified, COALESCE(last_line_offset, 0), last_byte_offset
+        "SELECT file_path, last_modified, COALESCE(last_line_offset, 0), last_byte_offset, last_tail_fingerprint
          FROM session_log_sync",
     ) {
         if let Ok(rows) = stmt.query_map([], |r| {
@@ -929,6 +930,7 @@ fn load_cursors(conn: &Connection) -> HashMap<String, CursorRow> {
                     last_modified: r.get(1)?,
                     last_line_offset: r.get(2)?,
                     last_byte_offset: r.get(3)?,
+                    last_tail_fingerprint: r.get(4)?,
                 },
             ))
         }) {
@@ -940,27 +942,68 @@ fn load_cursors(conn: &Connection) -> HashMap<String, CursorRow> {
     map
 }
 
-fn save_cursor(conn: &Connection, key: &str, stamp: FileStamp, line_offset: i64) {
+fn save_cursor_full(
+    conn: &Connection,
+    key: &str,
+    mtime_millis: i64,
+    line_offset: i64,
+    byte_offset: i64,
+    tail_fingerprint: Option<i64>,
+) {
     let now_sec = Local::now().timestamp();
     let _ = conn.prepare_cached(
         "INSERT INTO session_log_sync
-            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset, last_tail_fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(file_path) DO UPDATE SET
             last_modified = excluded.last_modified,
             last_line_offset = excluded.last_line_offset,
             last_synced_at = excluded.last_synced_at,
-            last_byte_offset = excluded.last_byte_offset",
+            last_byte_offset = excluded.last_byte_offset,
+            last_tail_fingerprint = excluded.last_tail_fingerprint",
     )
     .and_then(|mut s| {
         s.execute(params![
             key,
-            stamp.mtime_millis,
+            mtime_millis,
             line_offset,
             now_sec,
-            stamp.byte_size
+            byte_offset,
+            tail_fingerprint,
         ])
     });
+}
+
+fn save_cursor(conn: &Connection, key: &str, stamp: FileStamp, line_offset: i64) {
+    save_cursor_full(
+        conn,
+        key,
+        stamp.mtime_millis,
+        line_offset,
+        stamp.byte_size,
+        None,
+    );
+}
+
+fn compute_tail_fingerprint(file: &mut File, end_offset: u64) -> Option<i64> {
+    if end_offset == 0 {
+        return None;
+    }
+    let window = end_offset.min(256) as usize;
+    let start = end_offset - window as u64;
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return None;
+    }
+    let mut buf = vec![0u8; window];
+    if file.read_exact(&mut buf).is_err() {
+        return None;
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in buf {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(hash as i64)
 }
 
 // ---------------------------------------------------------------------------
@@ -970,6 +1013,13 @@ fn save_cursor(conn: &Connection, key: &str, stamp: FileStamp, line_offset: i64)
 fn begin_tx_once(conn: &Connection, in_tx: &mut bool) {
     if !*in_tx && conn.execute_batch("BEGIN IMMEDIATE TRANSACTION;").is_ok() {
         *in_tx = true;
+    }
+}
+
+fn commit_tx_if_open(conn: &Connection, in_tx: &mut bool) {
+    if *in_tx {
+        let _ = conn.execute_batch("COMMIT;");
+        *in_tx = false;
     }
 }
 
@@ -1126,24 +1176,31 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
                 } else {
                     continue;
                 };
-                let combined_stamp = agy_combined_stamp(&target);
-                sync_file_step(
+                report.files_scanned += 1;
+                let stamp = FileStamp::from_path(&target);
+                let key = target.to_string_lossy().to_string();
+                let cursor = cursors.get(&key).copied();
+                if cursor.is_some_and(|c| stamp.matches(&c)) {
+                    continue;
+                }
+                begin_tx_once(conn, &mut in_tx);
+                let (line_offset, consumed_bytes, tail_fp) = ingest_antigravity_jsonl(
                     conn,
-                    &cursors,
-                    &mut in_tx,
+                    &pricing,
                     &target,
-                    Some(combined_stamp),
+                    cursor,
+                    &default_agy_model,
                     &mut report,
-                    |_, _, rep| {
-                        ingest_antigravity_jsonl(
-                            conn,
-                            &pricing,
-                            &target,
-                            &default_agy_model,
-                            rep,
-                        )
-                    },
                 );
+                save_cursor_full(
+                    conn,
+                    &key,
+                    stamp.mtime_millis,
+                    line_offset,
+                    consumed_bytes as i64,
+                    tail_fp,
+                );
+                commit_tx_if_open(conn, &mut in_tx);
             }
         }
     }
@@ -1165,6 +1222,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
             if !has_incomplete {
                 save_cursor(conn, &key, stamp, rows);
             }
+            commit_tx_if_open(conn, &mut in_tx);
         }
     }
     if !found_opencode_db {
@@ -1275,6 +1333,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
             begin_tx_once(conn, &mut in_tx);
             let rows = ingest_openclaw_sqlite(conn, &pricing, &openclaw_db, &mut report);
             save_cursor(conn, &key, stamp, rows);
+            commit_tx_if_open(conn, &mut in_tx);
         }
     }
 
@@ -1288,6 +1347,7 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
             begin_tx_once(conn, &mut in_tx);
             let rows = ingest_hermes_db(conn, &pricing, &hermes_db, &source_prefix, &mut report);
             save_cursor(conn, &key, stamp, rows);
+            commit_tx_if_open(conn, &mut in_tx);
         }
     }
 
@@ -1318,12 +1378,22 @@ pub(crate) fn sync_all(conn: &Connection, paths: &Paths) -> Result<SessionSyncRe
             begin_tx_once(conn, &mut in_tx);
             let max_id = ingest_mcode_sqlite(conn, &pricing, &mcode_db, last_id, &mut report);
             save_cursor(conn, &key, stamp, max_id.max(last_id));
+            commit_tx_if_open(conn, &mut in_tx);
         }
     }
 
-    if in_tx {
-        let _ = conn.execute_batch("COMMIT;");
-    }
+    commit_tx_if_open(conn, &mut in_tx);
+
+    // Record last run timestamp so startup cooldown skips redundant off-page scans
+    // even when 0 session files changed.
+    let now_sec = Local::now().timestamp();
+    let _ = conn.execute(
+        "INSERT INTO session_log_sync
+            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset, last_tail_fingerprint)
+         VALUES ('__sync_meta__:last_run', 0, 0, ?1, NULL, NULL)
+         ON CONFLICT(file_path) DO UPDATE SET last_synced_at = excluded.last_synced_at",
+        params![now_sec],
+    );
 
     // Backfill any previously stored zero-cost rows that now match available pricing.
     let _ = backfill_missing_usage_costs_on_conn(conn, None);
@@ -1352,6 +1422,7 @@ fn sync_file_step<F>(
     begin_tx_once(conn, in_tx);
     let line_offset = f(cursor, stamp, report);
     save_cursor(conn, &key, stamp, line_offset);
+    commit_tx_if_open(conn, in_tx);
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,6 +1526,7 @@ fn sync_usage_bridge_bindings(
                 .map_err(|e| e.to_string())?;
         }
         save_cursor(conn, &key, stamp, 0);
+        commit_tx_if_open(conn, in_tx);
         if cursor.is_none() {
             reindex_tools.insert(adapter.parent_tool);
         }
@@ -2869,45 +2941,60 @@ fn agy_native_db_path(transcript: &Path) -> Option<PathBuf> {
     db.is_file().then_some(db)
 }
 
-/// Bump this constant whenever Antigravity transcript/native model resolution changes
-/// so existing DB cursors re-scan stale corrupted / orchestrator rows once automatically.
-const AGY_PARSER_EPOCH_SALT: i64 = 3;
-
-fn agy_combined_stamp(transcript: &Path) -> FileStamp {
-    let mut stamp = FileStamp::from_path(transcript);
-    if let Some(native_db) = agy_native_db_path(transcript) {
-        let native = FileStamp::from_sqlite_path(&native_db);
-        stamp.mtime_nanos = stamp.mtime_nanos.max(native.mtime_nanos);
-        stamp.mtime_millis = stamp.mtime_millis.max(native.mtime_millis);
-        stamp.mtime_secs = stamp.mtime_secs.max(native.mtime_secs);
-        stamp.byte_size = stamp
-            .byte_size
-            .saturating_add(native.byte_size)
-            .saturating_add(AGY_PARSER_EPOCH_SALT);
-    } else {
-        stamp.byte_size = stamp.byte_size.saturating_add(AGY_PARSER_EPOCH_SALT);
-    }
-    stamp
+struct AgyNativeModelLookup {
+    transcript_path: PathBuf,
+    conn: Option<Option<Connection>>,
+    has_step_type_col: bool,
+    gen_cache: HashMap<u64, Option<String>>,
+    step_cache: HashMap<u64, Option<String>>,
 }
 
-fn agy_resolve_native_step_models(transcript: &Path) -> HashMap<u64, String> {
-    let mut resolved = HashMap::new();
-    let Some(db_path) = agy_native_db_path(transcript) else {
-        return resolved;
-    };
-    let Ok(agy_conn) = open_readonly_sqlite(&db_path) else {
-        return resolved;
-    };
+impl AgyNativeModelLookup {
+    fn new(transcript_path: &Path) -> Self {
+        Self {
+            transcript_path: transcript_path.to_path_buf(),
+            conn: None,
+            has_step_type_col: false,
+            gen_cache: HashMap::new(),
+            step_cache: HashMap::new(),
+        }
+    }
 
-    // Map generation idx -> resolved model string from `gen_metadata`
-    let mut gen_models: HashMap<u64, String> = HashMap::new();
-    if let Ok(mut stmt) = agy_conn.prepare("SELECT idx, data FROM gen_metadata")
-        && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
-    {
-        for (gen_idx, data) in rows.flatten() {
-            if gen_idx < 0 {
-                continue;
+    fn ensure_conn(&mut self) -> Option<&Connection> {
+        if self.conn.is_none() {
+            let opened = agy_native_db_path(&self.transcript_path)
+                .and_then(|db_path| open_readonly_sqlite(&db_path).ok());
+            if let Some(ref c) = opened {
+                self.has_step_type_col = c
+                    .prepare("SELECT 1 FROM steps WHERE step_type = 15 LIMIT 0")
+                    .is_ok();
             }
+            self.conn = Some(opened);
+        }
+        self.conn.as_ref().and_then(|opt| opt.as_ref())
+    }
+
+    fn lookup_gen_model(&mut self, gen_idx: u64) -> Option<String> {
+        if let Some(cached) = self.gen_cache.get(&gen_idx) {
+            return cached.clone();
+        }
+        let data_opt: Option<Vec<u8>> = {
+            let Some(agy_conn) = self.ensure_conn() else {
+                self.gen_cache.insert(gen_idx, None);
+                return None;
+            };
+            agy_conn
+                .query_row(
+                    "SELECT data FROM gen_metadata WHERE idx = ?1",
+                    [gen_idx as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+        };
+        let mut resolved = None;
+        if let Some(data) = data_opt {
             for top in agy_parse_proto_fields(&data) {
                 if top.number != 1 {
                     continue;
@@ -2922,7 +3009,9 @@ fn agy_resolve_native_step_models(transcript: &Path) -> HashMap<u64, String> {
                                 && let Ok(s) = String::from_utf8(b)
                             {
                                 let t = s.trim();
-                                if !t.is_empty() && t.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                                if !t.is_empty()
+                                    && t.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+                                {
                                     field19 = Some(t.to_string());
                                 }
                             }
@@ -2932,7 +3021,9 @@ fn agy_resolve_native_step_models(transcript: &Path) -> HashMap<u64, String> {
                                 && let Ok(s) = String::from_utf8(b)
                             {
                                 let t = s.trim();
-                                if !t.is_empty() && t.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                                if !t.is_empty()
+                                    && t.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+                                {
                                     field21 = Some(t.to_string());
                                 }
                             }
@@ -2957,32 +3048,44 @@ fn agy_resolve_native_step_models(transcript: &Path) -> HashMap<u64, String> {
                     .flatten()
                     .find(|m| !m.trim().is_empty() && !m.eq_ignore_ascii_case("unknown"));
                 if let Some(m) = picked {
-                    gen_models.insert(gen_idx as u64, m);
+                    resolved = Some(m);
                     break;
                 }
             }
         }
-    }
-    if gen_models.is_empty() {
-        return resolved;
+        self.gen_cache.insert(gen_idx, resolved.clone());
+        resolved
     }
 
-    // Map step_idx -> generation_idx via `steps (step_type = 15, metadata field 20 -> field 3)`
-    let query_with_type = agy_conn
-        .prepare("SELECT idx, metadata FROM steps WHERE step_type = 15")
-        .is_ok();
-    let sql = if query_with_type {
-        "SELECT idx, metadata FROM steps WHERE step_type = 15"
-    } else {
-        "SELECT idx, metadata FROM steps"
-    };
-    if let Ok(mut stmt) = agy_conn.prepare(sql)
-        && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
-    {
-        for (step_idx, meta) in rows.flatten() {
-            if step_idx < 0 {
-                continue;
-            }
+    fn lookup_step(&mut self, step_idx: u64) -> Option<String> {
+        if step_idx == 0 {
+            return None;
+        }
+        if let Some(cached) = self.step_cache.get(&step_idx) {
+            return cached.clone();
+        }
+        let meta_opt: Option<Vec<u8>> = {
+            let has_type = {
+                if self.ensure_conn().is_none() {
+                    self.step_cache.insert(step_idx, None);
+                    return None;
+                }
+                self.has_step_type_col
+            };
+            let agy_conn = self.ensure_conn()?;
+            let sql = if has_type {
+                "SELECT metadata FROM steps WHERE idx = ?1 AND step_type = 15"
+            } else {
+                "SELECT metadata FROM steps WHERE idx = ?1"
+            };
+            agy_conn
+                .query_row(sql, [step_idx as i64], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+        };
+        let mut resolved = None;
+        if let Some(meta) = meta_opt {
             for top in agy_parse_proto_fields(&meta) {
                 if top.number != 20 {
                     continue;
@@ -2997,25 +3100,29 @@ fn agy_resolve_native_step_models(transcript: &Path) -> HashMap<u64, String> {
                         gen_idx = v;
                     }
                 }
-                if let Some(model) = gen_models.get(&gen_idx) {
-                    resolved.insert(step_idx as u64, model.clone());
+                if let Some(model) = self.lookup_gen_model(gen_idx) {
+                    resolved = Some(model);
+                    break;
                 }
             }
         }
+        self.step_cache.insert(step_idx, resolved.clone());
+        resolved
     }
-    resolved
 }
 
 fn ingest_antigravity_jsonl(
     conn: &Connection,
     pricing: &PricingTable,
     path: &Path,
+    cursor: Option<CursorRow>,
     default_display_model: &str,
     report: &mut SessionSyncResult,
-) -> i64 {
-    let Ok(file) = File::open(path) else {
-        return 0;
+) -> (i64, u64, Option<i64>) {
+    let Ok(mut file) = File::open(path) else {
+        return (0, 0, None);
     };
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let cid = path
         .parent()
         .and_then(|p| p.parent())
@@ -3024,11 +3131,60 @@ fn ingest_antigravity_jsonl(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
-    let native_models = agy_resolve_native_step_models(path);
-    let mut current_request_model: Option<String> = None;
+    let mut start_offset: u64 = 0;
     let mut line_num: i64 = 0;
+    let mut current_request_model: Option<String> = None;
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    if let Some(c) = cursor
+        && let (Some(saved_off), Some(saved_fp)) = (c.last_byte_offset, c.last_tail_fingerprint)
+        && saved_off > 0
+        && (saved_off as u64) <= file_len
+        && compute_tail_fingerprint(&mut file, saved_off as u64) == Some(saved_fp)
+    {
+        start_offset = saved_off as u64;
+        line_num = c.last_line_offset;
+        current_request_model = conn
+            .query_row(
+                "SELECT request_model FROM proxy_request_logs
+                 WHERE app_type = 'agy' AND data_source = 'agy_session' AND session_id = ?1
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [&cid],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|m| {
+                let t = m.trim();
+                !t.is_empty() && !t.eq_ignore_ascii_case("unknown")
+            });
+    }
+
+    if file.seek(SeekFrom::Start(start_offset)).is_err() {
+        return (0, 0, None);
+    }
+
+    let mut native_lookup = AgyNativeModelLookup::new(path);
+    let mut consumed_bytes = start_offset;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let has_newline = buf.ends_with(b"\n");
+        let lossy = String::from_utf8_lossy(&buf);
+        let line = lossy.trim_end_matches(['\r', '\n']);
+        if !has_newline && !line.trim().is_empty() && serde_json::from_str::<Value>(line).is_err() {
+            // Trailing line is mid-write (incomplete JSON without newline); retry next sync.
+            break;
+        }
+        consumed_bytes = consumed_bytes.saturating_add(n as u64);
         line_num += 1;
         if line.is_empty() {
             continue;
@@ -3038,7 +3194,7 @@ fn ingest_antigravity_jsonl(
         if !has_model_change && !has_tokens {
             continue;
         }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
@@ -3071,7 +3227,12 @@ fn ingest_antigravity_jsonl(
                 .unwrap_or_else(|| Local::now().timestamp());
 
             let row_model = nonempty_str(val.get("model")).map(str::to_string);
-            let native_model = (step_idx > 0).then(|| native_models.get(&step_idx)).flatten().cloned();
+            let needs_native = step_idx > 0 && row_model.as_deref().is_none_or(is_agy_orchestrator);
+            let native_model = if needs_native {
+                native_lookup.lookup_step(step_idx)
+            } else {
+                None
+            };
             let chosen_display = row_model
                 .filter(|m| !is_agy_orchestrator(m))
                 .or(native_model)
@@ -3113,7 +3274,8 @@ fn ingest_antigravity_jsonl(
         }
     }
 
-    line_num
+    let final_fp = compute_tail_fingerprint(reader.get_mut(), consumed_bytes);
+    (line_num, consumed_bytes, final_fp)
 }
 
 const AGY_MAX_GENERATION_TOKENS: u64 = 100_000_000;
@@ -3444,6 +3606,7 @@ fn ingest_antigravity_dbs(
             }
         }
         save_cursor(conn, &key, stamp, rows_seen);
+        commit_tx_if_open(conn, in_tx);
     }
 }
 
@@ -6440,6 +6603,190 @@ mod tests {
         assert_eq!(rep2.imported, 1);
         let sum2 = db.get_usage_summary(None, None, Some("mcode"), None, None).unwrap();
         assert_eq!(sum2.total_requests, 3);
+    }
+
+    #[test]
+    fn test_antigravity_incremental_seek_fingerprint_and_lazy_native_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let app_data = dir.path().join("app");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        let paths = Paths::new(&home, &app_data);
+        let db = UsageDb::open(&paths).unwrap();
+
+        let agy_root = home.join(".gemini").join("antigravity-cli");
+        let cid = "agy-inc-1";
+        let logs_dir = agy_root.join("brain").join(cid).join(".system_generated").join("logs");
+        let conv_dir = agy_root.join("conversations");
+        fs::create_dir_all(&logs_dir).unwrap();
+        fs::create_dir_all(&conv_dir).unwrap();
+
+        // Native DB resolves step 2 -> gemini-4-carbon (even if transcript omits model / says Orchestrator)
+        {
+            let step2_ref = pb_field_varint(3, 0);
+            let step2_meta = pb_field_bytes(20, &step2_ref);
+            let gen0_resp = pb_field_bytes(19, b"gemini-pro-orchestrator");
+            let gen0_data = pb_field_bytes(1, &gen0_resp);
+
+            let agy_conn = Connection::open(conv_dir.join(format!("{cid}.db"))).unwrap();
+            agy_conn
+                .execute_batch(
+                    "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+                     CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+                )
+                .unwrap();
+            agy_conn
+                .execute("INSERT INTO steps VALUES (2, 15, ?1)", params![step2_meta])
+                .unwrap();
+            agy_conn
+                .execute("INSERT INTO gen_metadata VALUES (0, ?1)", params![gen0_data])
+                .unwrap();
+        }
+
+        let transcript = logs_dir.join("transcript.jsonl");
+        let pad_comment = "A".repeat(400);
+        let line1 = format!(
+            r#"{{"step_index":1,"type":"GENERIC","content":"{pad_comment}","created_at":"2026-12-10T01:00:00Z"}}"#
+        );
+        let line2 = r#"{"step_index":1,"type":"USER_INPUT","content":"changed setting `Model Selection` from Gemini 4 Argon (High) to Gemini 4 Hydrogen (XHigh)","created_at":"2026-12-10T01:00:01Z"}"#;
+        let line3 = r#"{"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":1000,"output_tokens":100,"cache_read_tokens":0,"created_at":"2026-12-10T01:00:02Z"}"#;
+        let padding_end = line1.len();
+        let initial_content = format!("{line1}\n{line2}\n{line3}\n");
+        fs::write(&transcript, &initial_content).unwrap();
+
+        let rep1 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep1.imported, 1);
+        let t_first = db.get_last_session_sync_at().expect("sync timestamp recorded");
+
+        // Verify cursor stores exact consumed byte offset and non-null tail fingerprint
+        let (boff, fp): (Option<i64>, Option<i64>) = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT last_byte_offset, last_tail_fingerprint FROM session_log_sync WHERE file_path = ?1",
+                [transcript.to_string_lossy().as_ref()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(boff, Some(initial_content.len() as i64));
+        assert!(fp.is_some());
+
+        // Overwrite an early non-tail section (outside last 256 bytes) with an extra token row
+        // WITHOUT touching the tail fingerprint, and append two new lines:
+        // - line4: same-length overwrite in early padding (must be skipped because seek jumps over prefix!)
+        // - step 2 (Orchestrator -> lazy native DB resolves gemini-4-carbon)
+        // - step 3 (falls back to seeded `current_request_model` = Gemini 4 Hydrogen)
+        let mut bytes = initial_content.into_bytes();
+        let fake_early = r#"{"step_index":99,"type":"PLANNER_RESPONSE","input_tokens":99999,"output_tokens":999,"created_at":"2026-12-10T01:00:00Z"}"#;
+        assert!(fake_early.len() < padding_end - 260 || bytes.len() - padding_end >= 256);
+        // Replace bytes [40 .. 40+fake_early.len()] cleanly while keeping total prefix length & last 256 bytes identical
+        // Note: overwrite stays inside line1's GENERIC content bytes (`pad_comment`), far before tail window.
+        let mut modified_prefix = format!(
+            "{fake_early}\n{}",
+            " ".repeat(padding_end - fake_early.len() - 1)
+        )
+        .into_bytes();
+        bytes[..padding_end].swap_with_slice(&mut modified_prefix);
+
+        let step2 = r#"{"step_index":2,"type":"PLANNER_RESPONSE","model":"Orchestrator (Carbon)","input_tokens":2000,"output_tokens":200,"cache_read_tokens":0,"created_at":"2026-12-10T01:00:05Z"}"#;
+        let step3 = r#"{"step_index":3,"type":"PLANNER_RESPONSE","input_tokens":3000,"output_tokens":300,"cache_read_tokens":0,"created_at":"2026-12-10T01:00:06Z"}"#;
+        let appended = format!("{step2}\n{step3}\n");
+        bytes.extend_from_slice(appended.as_bytes());
+        // Ensure mtime moves forward cleanly on Windows
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&transcript, &bytes).unwrap();
+
+        let rep2 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep2.imported, 2, "must seek to tail and NOT re-read overwritten prefix");
+
+        let rows: Vec<(String, String)> = {
+            let conn = db.connect().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT request_id, model FROM proxy_request_logs
+                     WHERE app_type = 'agy' ORDER BY created_at ASC",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .flatten()
+                .collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (format!("agy:{cid}:1"), "gemini-4-hydrogen-xhigh".to_string()),
+                (format!("agy:{cid}:2"), "gemini-4-carbon".to_string()),
+                (format!("agy:{cid}:3"), "gemini-4-hydrogen-xhigh".to_string()),
+            ]
+        );
+
+        // Truncate/rewrite file -> tail fingerprint mismatches -> full scan picks up step 99
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rewritten = format!("{fake_early}\n{line2}\n{line3}\n");
+        fs::write(&transcript, &rewritten).unwrap();
+        let rep3 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep3.imported, 1, "fingerprint mismatch triggers full re-scan");
+
+        // Simulate legacy cursor with inflated combined byte_size + NULL tail_fingerprint ->
+        // safely transitions once to exact transcript byte_size + non-null fingerprint with 0 duplicates.
+        {
+            let conn = db.connect().unwrap();
+            conn.execute(
+                "UPDATE session_log_sync
+                 SET last_byte_offset = ?1, last_tail_fingerprint = NULL
+                 WHERE file_path = ?2",
+                params![rewritten.len() as i64 + 500_000_000, transcript.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        }
+        let rep4 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep4.imported, 0);
+        let (boff4, fp4): (Option<i64>, Option<i64>) = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT last_byte_offset, last_tail_fingerprint FROM session_log_sync WHERE file_path = ?1",
+                [transcript.to_string_lossy().as_ref()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(boff4, Some(rewritten.len() as i64));
+        assert!(fp4.is_some());
+
+        // Mid-write partial JSON line (no '\n', invalid JSON) must NOT advance cursor past completed prefix,
+        // and once finished with '\n' on the next sync it imports cleanly.
+        let mut with_partial = rewritten.as_bytes().to_vec();
+        let partial_head = r#"{"step_index":4,"type":"PLANNER_RESPONSE","input_tokens":4000,"#;
+        let partial_tail = r#""output_tokens":400,"created_at":"2026-12-10T01:00:10Z"}"#;
+        with_partial.extend_from_slice(partial_head.as_bytes());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&transcript, &with_partial).unwrap();
+        let rep5 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep5.imported, 0);
+        let boff5: Option<i64> = db
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT last_byte_offset FROM session_log_sync WHERE file_path = ?1",
+                [transcript.to_string_lossy().as_ref()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(boff5, Some(rewritten.len() as i64));
+
+        with_partial.extend_from_slice(partial_tail.as_bytes());
+        with_partial.push(b'\n');
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&transcript, &with_partial).unwrap();
+        let rep6 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep6.imported, 1);
+
+        // Re-sync with 0 changed files still keeps last run timestamp available
+        let rep7 = db.sync_session_usage(&paths).unwrap();
+        assert_eq!(rep7.imported, 0);
+        assert!(db.get_last_session_sync_at().unwrap() >= t_first);
     }
 }
 
