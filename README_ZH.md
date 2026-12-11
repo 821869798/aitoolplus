@@ -7,7 +7,7 @@
   <p>
     <a href="https://github.com/821869798/aitoolplus/releases/latest"><img src="https://img.shields.io/github/v/release/821869798/aitoolplus?style=for-the-badge&color=2563eb" alt="Latest Release" /></a>
     <a href="https://github.com/821869798/aitoolplus/releases"><img src="https://img.shields.io/github/downloads/821869798/aitoolplus/total?style=for-the-badge&color=10b981" alt="Downloads" /></a>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.91+)-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust Edition 2024" /></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.100+)-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust Edition 2024" /></a>
     <a href="https://github.com/zed-industries/zed"><img src="https://img.shields.io/badge/UI-GPUI%20Kit-7c3aed?style=for-the-badge" alt="GPUI Kit" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=for-the-badge" alt="License: GPL-3.0-or-later" /></a>
   </p>
@@ -27,7 +27,7 @@
   <p><img src="docs/screenshots/banner-zh.png" alt="AIToolPlus 主界面概览" width="860" /></p>
 </div>
 
-`AIToolPlus` 是一款面向开发者的**原生高性能 AI 编程工具工作台**。深度解决多 AI 命令行工具（Claude Code、Codex、Pi、Grok、OpenCode 等）配置分散、切换繁琐、API 成本与 Token 无法直观监控、Antigravity 配额容易超限等痛点。
+`AIToolPlus` 是一款面向开发者的**原生高性能 AI 编程工具工作台**。深度解决多 AI 命令行工具（Claude Code、Codex、OpenCode、OpenClaw、Pi、MiniMax Code、Grok 等）配置分散、切换繁琐、API 成本与 Token 无法直观监控、Antigravity 配额容易超限等痛点。
 
 本项目采用纯 **Rust** 开发，基于 Zed 同款的 **GPUI Kit** 框架进行 GPU 原生渲染，具有极快的响应速度与极低的系统常驻资源占用。
 
@@ -40,14 +40,16 @@
 | AI 编程工具 / 环境 | 核心功能支持 |
 | :--- | :--- |
 | **Claude Code** | 提供商预设/切换、模型映射、Prompt 注入、插件管理、历史会话解析 |
-| **Codex** | TOML 预设配置管理、模型重定向、插件生命周期与 MCP 联动 |
-| **Grok** | 独立提供商管理、端点路由、会话树查看与缓存清理 |
-| **Kimi** | Kimi 编程助手生态对接与配置同步 |
-| **OpenCode / OpenClaw** | 提供商层级结构管理、Add-ons 本地桥接与预设应用 |
-| **Pi / Oh My Pi (OMP)** | Extensions 本地扫描/保护、Model/Other 复合设置合并、多包保留 |
 | **Claude Desktop** | 多 Profile 配置文件切换与原生配置监控 |
-| **Hermes / DSH** | 记忆配置 (Memory Settings)、运行环境切换 |
-| **Antigravity (专区)** | 多账号配额监控、Gemini 5小时/周配额、Claude/GPT 配额、周配额耗尽预警 |
+| **Codex** | TOML 预设配置管理、模型重定向/目录管理、推理强度预设、插件生命周期与 MCP 联动 |
+| **Grok** | 独立提供商管理、端点路由、会话树查看与缓存清理 |
+| **Kimi** | Kimi 编程助手生态对接、模型目录与配置同步 |
+| **OpenCode / OpenClaw** | 提供商层级管理、默认/回退模型设置、Add-ons 本地桥接、SQLite V2 会话与用量统计 |
+| **Pi** | Extensions 与内置扩展管理、Model/Other 复合设置合并、多包保留与会话用量 |
+| **MiniMax Code (MCode)** | `~/.minimax` `config.yaml` 自定义供应商（含 `defaultModel` 防护）、`mcp.json`、Skills、32 KiB `AGENTS.md` 与 SQLite 会话用量 |
+| **Hermes / DSH** | 多提供商目录、DSH 推理强度与凭据隔离、记忆配置、历史会话与用量解析 |
+| **通用 Agent (`~/.agents`)** | 跨工具共享 Skills 与 MCP 目录集中分发同步 |
+| **Antigravity (专区)** | 多账号配额监控、Gemini 5小时/周配额、Claude/GPT 配额、增量会话用量同步与周配额耗尽预警 |
 
 ---
 
@@ -59,7 +61,7 @@
 ### Windows 安装包与便携版
 
 前往 [GitHub Releases 最新发布页](https://github.com/821869798/aitoolplus/releases/latest) 下载：
-- **官方安装程序**：`aitoolplus-setup.exe`（标准 NSIS 打包，内置安全静默升级与卸载支持）
+- **官方安装程序**：`aitoolplus-windows-x64-setup.exe`（基于 Inno Setup 打包，支持安全升级与卸载）
 - **免安装便携版**：`aitoolplus-windows-x86_64.zip`
 - **支持应用内自动更新**：支持一键检查新版本，并内置国内高速 CDN 镜像加速下载。
 
@@ -106,7 +108,7 @@
 ## 主要特性
 
 ### 1. ⚡ 原生性能取向与极低资源开销
-- **纯 Rust + GPUI Kit 渲染**：彻底抛弃基于 Electron 或 WebView 的庞大运行时依赖，启动时间小于 100 毫秒，常驻内存仅为传统工具的 $1/5$。
+- **纯 Rust + GPUI Kit 渲染**：彻底抛弃基于 Electron 或 WebView 的庞大运行时依赖，启动时间小于 100 毫秒，常驻内存仅为传统工具的 1/5。
 - **非阻塞异步调度**：基于 Tokio 与非阻塞 Channel 实现后台任务调度，配置监听、网络测速、用量同步与大文件扫描均在后台完成，界面永不掉帧。
 
 ### 2. 🛡️ Antigravity 专区：多账号配额管理与精细化预警
@@ -134,7 +136,7 @@
 - **双模 API 适配**：同时兼容 GitHub Releases API 与轻量级 `latest.json` 清单。
 - **一键切换国内镜像加速**：内置 `GitHub 官方`、`ghproxy.net (推荐)`、`mirror.ghproxy`、`gh-proxy.com` 以及自定义 CDN 前缀，国内用户无需配置翻墙代理即可享受 10~50 MB/s 高速更新。
 - **EMA 指数平滑测速**：采用与 `ai-toolbox` 一致的移动均值测速算法，消除瞬时网络抖动，直观呈现真实下载进度与速率。
-- **原子安全更新**：通过 SHA-256 校验并采用原子重命名，下载完成后一键拉起官方 NSIS 安装器无缝重启。
+- **原子安全更新**：通过 SHA-256 校验并采用原子重命名，下载完成后一键拉起官方安装器无缝重启。
 
 ### 6. 🔒 数据安全、备份与云端同步
 - **本地多版本快照**：支持一键创建本地全量备份，记录配置快照，随时按需回滚。
@@ -145,13 +147,13 @@
 
 ## 技术栈
 
-- **编程语言**：[Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.91+)
+- **编程语言**：[Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.100+)
 - **UI 框架**：[GPUI Kit](https://github.com/zed-industries/zed) (基于 GPU 原生渲染的跨平台现代桌面界面系统)
 - **异步运行时**：[Tokio](https://tokio.rs/) & [async-channel](https://crates.io/crates/async-channel)
 - **网络与传输**：[Reqwest](https://crates.io/crates/reqwest) (连接池、流式分块、自定义代理支持)
 - **数据序列化与配置**：[Serde](https://serde.rs/)、[serde_json](https://crates.io/crates/serde_json)、[toml_edit](https://crates.io/crates/toml_edit)
 - **安全与加密**：[sha2](https://crates.io/crates/sha2)、[hmac](https://crates.io/crates/hmac)、Windows DPAPI
-- **打包分发**：[NSIS (Nullsoft Scriptable Install System)](https://nsis.sourceforge.io/)
+- **打包分发**：[Inno Setup](https://jrsoftware.org/isinfo.php)（可选 `-Nsis` 兼容旧版 NSIS）
 
 ---
 
@@ -159,9 +161,9 @@
 
 ### 1. 环境准备
 
-- 安装 [Rust 构建工具链](https://rustup.rs/)（建议 1.91 或更高版本）。
+- 安装 [Rust 构建工具链](https://rustup.rs/)（建议 1.100 或更高版本）。
 - Windows 环境需要安装带 C++ 支持的 Visual Studio Build Tools（MSVC）。
-- 如需编译正式安装包，系统需已安装 [NSIS](https://nsis.sourceforge.io/)（并确保 `makensis` 位于 PATH 环境变量中）。
+- 如需编译正式安装包，系统需已安装 [Inno Setup](https://jrsoftware.org/isinfo.php)（确保 `ISCC.exe` 可用；如需旧版 NSIS 则安装 `makensis` 并传 `-Nsis`）。
 
 ### 2. 运行与本地测试
 
@@ -169,7 +171,7 @@
 # 启动本地开发调试
 cargo run -p aitoolplus
 
-# 运行全工作区单元测试（231 个测试覆盖）
+# 运行全工作区单元测试
 cargo test --workspace
 
 # 代码质量与 Clippy 零警告校验
@@ -179,7 +181,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ### 3. 发布版本编译与多平台打包
 
 ```powershell
-# Windows：编译 Release 二进制并打包 NSIS 安装包（输出至 target/dist/aitoolplus-setup.exe）
+# Windows：编译 Release 二进制并打包 Inno Setup 安装包（输出至 target/dist/aitoolplus-windows-x64-setup.exe）
 cargo build --release
 powershell -ExecutionPolicy Bypass -File tools/build-installer.ps1
 ```

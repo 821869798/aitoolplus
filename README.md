@@ -7,7 +7,7 @@
   <p>
     <a href="https://github.com/821869798/aitoolplus/releases/latest"><img src="https://img.shields.io/github/v/release/821869798/aitoolplus?style=for-the-badge&color=2563eb" alt="Latest Release" /></a>
     <a href="https://github.com/821869798/aitoolplus/releases"><img src="https://img.shields.io/github/downloads/821869798/aitoolplus/total?style=for-the-badge&color=10b981" alt="Downloads" /></a>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.91+)-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust Edition 2024" /></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.100+)-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust Edition 2024" /></a>
     <a href="https://github.com/zed-industries/zed"><img src="https://img.shields.io/badge/UI-GPUI%20Kit-7c3aed?style=for-the-badge" alt="GPUI Kit" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=for-the-badge" alt="License: GPL-3.0-or-later" /></a>
   </p>
@@ -27,7 +27,7 @@
   <p><img src="docs/screenshots/banner-en.png" alt="AIToolPlus Overview Banner" width="860" /></p>
 </div>
 
-`AIToolPlus` is a **native, ultra-fast desktop workbench designed for developers using AI coding assistants**. It addresses fragmented configurations across multiple AI CLI tools (Claude Code, Codex, Pi, Grok, OpenCode, etc.), tedious endpoint switching, lack of real-time Token and cost monitoring, and quota exhaustion issues in multi-account environments.
+`AIToolPlus` is a **native, ultra-fast desktop workbench designed for developers using AI coding assistants**. It addresses fragmented configurations across multiple AI CLI tools (Claude Code, Codex, OpenCode, OpenClaw, Pi, MiniMax Code, Grok, etc.), tedious endpoint switching, lack of real-time Token and cost monitoring, and quota exhaustion issues in multi-account environments.
 
 Built with **pure Rust** and powered by the **GPUI Kit** framework (the same engine backing the Zed editor), AIToolPlus delivers instant UI responsiveness, GPU hardware-accelerated rendering, and a fraction of the system memory footprint compared to Electron or WebView-based alternatives.
 
@@ -40,14 +40,16 @@ Built with **pure Rust** and powered by the **GPUI Kit** framework (the same eng
 | Tool / Environment | Core Capabilities |
 | :--- | :--- |
 | **Claude Code** | Provider presets, endpoint switching, model mappings, prompt injection, plugin lifecycle, rich session parsing |
-| **Codex** | TOML config management, model redirection, plugin manager, and MCP interoperability |
-| **Grok** | Dedicated provider management, endpoint routing, session tree navigation, and cache clearing |
-| **Kimi** | Kimi assistant configuration sync and endpoint management |
-| **OpenCode / OpenClaw** | Provider hierarchy, local add-on bridging, and preset application |
-| **Pi / Oh My Pi (OMP)** | Local extension scanning & protection, composite settings merge, multi-package retention |
 | **Claude Desktop** | Multi-profile switching and native configuration monitoring |
-| **Hermes / DSH** | Memory settings, environment variable overrides |
-| **Antigravity (Dedicated)** | Multi-account quota tracking, Gemini 5-hour/weekly quotas, Claude/GPT quotas, exhaustion alerts |
+| **Codex** | TOML config management, model redirection/catalog, reasoning effort presets, plugin manager, MCP interoperability |
+| **Grok** | Dedicated provider management, endpoint routing, session tree navigation, and cache clearing |
+| **Kimi** | Kimi assistant configuration sync, model catalog, and endpoint management |
+| **OpenCode / OpenClaw** | Provider hierarchy, default/fallback model selection, local add-on bridging, SQLite V2 session & usage analytics |
+| **Pi** | Extensions & built-in extensions lifecycle, composite settings merge, multi-package retention, session usage |
+| **MiniMax Code (MCode)** | `~/.minimax` `config.yaml` custom providers with `defaultModel` guard, `mcp.json`, Skills, 32 KiB `AGENTS.md`, SQLite sessions & usage |
+| **Hermes / DSH** | Multi-provider catalog, DSH reasoning effort & credential isolation, memory settings, session & usage parsing |
+| **Universal Agent (`~/.agents`)** | Shared cross-tool Skills and MCP directory synchronization |
+| **Antigravity (Dedicated)** | Multi-account quota tracking, Gemini 5-hour/weekly quotas, Claude/GPT quotas, incremental session usage sync, exhaustion alerts |
 
 ---
 
@@ -59,7 +61,7 @@ Built with **pure Rust** and powered by the **GPUI Kit** framework (the same eng
 ### Windows (`x64 / x86_64`) Official Installer & Portable Archive
 
 Download directly from the [GitHub Releases Page](https://github.com/821869798/aitoolplus/releases/latest):
-- **Installer (`x64`)**: `aitoolplus-windows-x64-setup.exe` (NSIS setup, supports clean upgrades and uninstallation)
+- **Installer (`x64`)**: `aitoolplus-windows-x64-setup.exe` (Inno Setup installer, supports clean upgrades and uninstallation)
 - **Portable (`x64`)**: `aitoolplus-windows-x86_64.zip`
 - **In-App Auto Update**: Features one-click update checks, real-time download progress with EMA smoothing, and domestic CDN mirror acceleration.
 
@@ -133,8 +135,8 @@ Download the package matching your architecture from the [GitHub Releases Page](
 ### 5. 🚀 In-App Updates with Domestic CDN Mirror Support
 - **Dual API Compatibility**: Supports both standard GitHub Releases API and lightweight `latest.json` manifests.
 - **Fast Regional Mirrors**: Built-in 1-click switching between `GitHub Official`, `ghproxy.net (Recommended)`, `mirror.ghproxy`, `gh-proxy.com`, and custom CDN proxies, delivering 10–50 MB/s download speeds in mainland China.
-- **EMA Smooth Speed Calculation**: Employs an exponential moving average ($\text{speed} = \text{speed} \times 0.7 + \text{speed\_calc} \times 0.3$) to eliminate bandwidth display jitter.
-- **Atomic Safe Replacement**: Validates SHA-256 integrity, streams into `.tmp` files, and automatically launches the official NSIS installer.
+- **EMA Smooth Speed Calculation**: Employs an exponential moving average (`speed = speed * 0.7 + speed_calc * 0.3`) to eliminate bandwidth display jitter.
+- **Atomic Safe Replacement**: Validates SHA-256 integrity, streams into `.tmp` files, and automatically launches the official Windows installer.
 
 ### 6. 🔒 Data Privacy, Snapshots & Cloud Backup
 - **Local Multi-Version Snapshots**: Create full configuration snapshots and rollback at any time.
@@ -145,13 +147,13 @@ Download the package matching your architecture from the [GitHub Releases Page](
 
 ## Technology Stack
 
-- **Core Language**: [Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.91+)
+- **Core Language**: [Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.100+)
 - **UI Framework**: [GPUI Kit](https://github.com/zed-industries/zed) (GPU hardware-accelerated desktop UI engine)
 - **Async Runtime**: [Tokio](https://tokio.rs/) & [async-channel](https://crates.io/crates/async-channel)
 - **Networking**: [Reqwest](https://crates.io/crates/reqwest) (Connection pooling, streaming chunk downloads, proxy auto-discovery)
 - **Serialization**: [Serde](https://serde.rs/), [serde_json](https://crates.io/crates/serde_json), [toml_edit](https://crates.io/crates/toml_edit)
 - **Security & Crypto**: [sha2](https://crates.io/crates/sha2), [hmac](https://crates.io/crates/hmac), Windows DPAPI
-- **Distribution Packaging**: [NSIS (Nullsoft Scriptable Install System)](https://nsis.sourceforge.io/)
+- **Distribution Packaging**: [Inno Setup](https://jrsoftware.org/isinfo.php) (with optional legacy NSIS support)
 
 ---
 
@@ -159,9 +161,9 @@ Download the package matching your architecture from the [GitHub Releases Page](
 
 ### 1. Prerequisites
 
-- [Rust Toolchain](https://rustup.rs/) (1.91 or later).
+- [Rust Toolchain](https://rustup.rs/) (1.100 or later).
 - Windows MSVC C++ Build Tools (via Visual Studio Installer).
-- [NSIS](https://nsis.sourceforge.io/) installed with `makensis` available in your system `PATH` (for building Windows installer packages).
+- [Inno Setup](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) installed or on `PATH` (or NSIS `makensis` with `-Nsis` for packaging Windows installer packages).
 
 ### 2. Local Testing & Verification
 
@@ -169,7 +171,7 @@ Download the package matching your architecture from the [GitHub Releases Page](
 # Run local debug build
 cargo run -p aitoolplus
 
-# Run all 231 workspace unit tests
+# Run all workspace unit tests
 cargo test --workspace
 
 # Validate code quality with zero compiler warnings
@@ -179,7 +181,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ### 3. Production Release & Multi-Platform Packaging
 
 ```powershell
-# Windows: compile release binary and package NSIS installer (target/dist/aitoolplus-windows-x64-setup.exe)
+# Windows: compile release binary and package Inno Setup installer (target/dist/aitoolplus-windows-x64-setup.exe)
 cargo build --release
 powershell -ExecutionPolicy Bypass -File tools/build-installer.ps1
 ```
