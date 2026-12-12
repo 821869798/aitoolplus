@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_RELEASES_API: &str =
-    "https://api.github.com/repos/821869798/aitoolplus/releases/latest";
+    "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -145,6 +145,8 @@ struct TauriPlatformInfo {
     #[serde(default)]
     #[allow(dead_code)]
     pub signature: Option<String>,
+    #[serde(default)]
+    pub size: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,7 +168,9 @@ enum ReleasePayload {
 }
 
 pub fn fallback_static_url(api: &str) -> Option<String> {
-    if api.contains("api.github.com/repos/") && api.ends_with("/releases/latest") {
+    if api.ends_with("/releases/latest/download/latest.json") {
+        Some(api.to_string())
+    } else if api.contains("api.github.com/repos/") && api.ends_with("/releases/latest") {
         Some(
             api.replace("https://api.github.com/repos/", "https://github.com/")
                 .replace("/releases/latest", "/releases/latest/download/latest.json"),
@@ -224,11 +228,9 @@ fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) 
                 if static_url.starts_with("https://github.com/") {
                     push_unique(format!("https://gh-proxy.org/{static_url}"));
                 }
-                push_unique(api.to_string());
                 push_unique(static_url);
             }
             UpdateMirror::Official => {
-                push_unique(api.to_string());
                 push_unique(static_url.clone());
                 if static_url.starts_with("https://github.com/") {
                     push_unique(format!("https://gh-proxy.com/{static_url}"));
@@ -516,7 +518,7 @@ fn check_latest_at_single(api: &str, current_version: &str) -> Result<UpdateInfo
                         assets.push(UpdateAsset {
                             name: setup_name.clone(),
                             download_url: setup_url,
-                            size: 0,
+                            size: info.size,
                         });
                         assets.push(UpdateAsset {
                             name: format!("{setup_name}.sha256"),
@@ -535,7 +537,7 @@ fn check_latest_at_single(api: &str, current_version: &str) -> Result<UpdateInfo
                         assets.push(UpdateAsset {
                             name: name.clone(),
                             download_url,
-                            size: 0,
+                            size: info.size,
                         });
                         assets.push(UpdateAsset {
                             name: format!("{name}.sha256"),
@@ -554,7 +556,7 @@ fn check_latest_at_single(api: &str, current_version: &str) -> Result<UpdateInfo
                         assets.push(UpdateAsset {
                             name: name.clone(),
                             download_url,
-                            size: 0,
+                            size: info.size,
                         });
                         assets.push(UpdateAsset {
                             name: format!("{name}.sha256"),
@@ -2808,22 +2810,30 @@ mod tests {
             vec![
                 "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
                 "https://gh-proxy.org/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
-                DEFAULT_RELEASES_API,
                 "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
             ]
         );
+        assert!(ghproxy_candidates.iter().all(|u| !u.contains("api.github.com")));
 
         let official_candidates =
             build_check_candidates(DEFAULT_RELEASES_API, UpdateMirror::Official, "");
         assert_eq!(
             official_candidates,
             vec![
-                DEFAULT_RELEASES_API,
                 "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
                 "https://gh-proxy.com/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
                 "https://gh-proxy.org/https://github.com/821869798/aitoolplus/releases/latest/download/latest.json",
             ]
         );
+        assert!(official_candidates.iter().all(|u| !u.contains("api.github.com")));
+
+        // Legacy api.github.com override normalizes to static latest.json mirrors without calling REST API
+        let legacy_candidates = build_check_candidates(
+            "https://api.github.com/repos/821869798/aitoolplus/releases/latest",
+            UpdateMirror::GhProxy,
+            "",
+        );
+        assert_eq!(legacy_candidates, ghproxy_candidates);
 
         let custom_candidates = build_check_candidates(
             "https://example.com/custom-releases.json",

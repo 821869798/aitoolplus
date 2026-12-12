@@ -218,10 +218,12 @@ jobs:
               "linux-aarch64-rpm": "aitoolplus-linux-aarch64.rpm",
           }
           for key, filename in mapping.items():
-              if (dist / filename).is_file():
+              file_path = dist / filename
+              if file_path.is_file():
                   platforms[key] = {
                       "url": f"https://github.com/{repo}/releases/download/{tag}/{filename}",
                       "sha256": read_sha(filename),
+                      "size": file_path.stat().st_size,
                   }
 
           manifest = {
