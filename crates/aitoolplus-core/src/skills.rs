@@ -1370,6 +1370,176 @@ pub fn delete(store: &mut SkillsStore, id: &str) -> bool {
     true
 }
 
+/// Check which candidate skill names already exist in the SkillsStore or central repository.
+pub fn find_existing_skill_conflicts(
+    store: &SkillsStore,
+    paths: &Paths,
+    candidate_names: &[String],
+) -> Vec<String> {
+    let mut existing_lower: std::collections::HashSet<String> = store
+        .skills
+        .iter()
+        .flat_map(|s| {
+            [
+                s.name.trim().to_lowercase(),
+                s.central_path
+                    .trim()
+                    .trim_end_matches(DISABLED_SUFFIX)
+                    .to_lowercase(),
+            ]
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let repo = central_repo_path(&store.settings, paths);
+    if let Ok(entries) = std::fs::read_dir(&repo) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                let raw = entry.file_name().to_string_lossy().to_string();
+                let cleaned = raw.trim().trim_end_matches(DISABLED_SUFFIX).to_lowercase();
+                if !cleaned.is_empty() {
+                    existing_lower.insert(cleaned);
+                }
+            }
+        }
+    }
+
+    let mut seen_conflicts = std::collections::HashSet::new();
+    let mut conflicts = Vec::new();
+    for cand in candidate_names {
+        let key = cand.trim().trim_end_matches(DISABLED_SUFFIX).to_lowercase();
+        if !key.is_empty() && existing_lower.contains(&key) && seen_conflicts.insert(key) {
+            conflicts.push(cand.trim().to_string());
+        }
+    }
+    conflicts
+}
+
+/// Inspect a local ZIP archive and return the normalized skill directory names without
+/// extracting files to disk. Mirrors `install_from_zip` discovery rules.
+pub fn inspect_zip_skill_names(zip_path: &Path) -> Result<Vec<String>, String> {
+    if !zip_path.exists() {
+        return Err(format!("指定的 ZIP 文件不存在: {}", zip_path.display()));
+    }
+
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("打开 ZIP 文件失败: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("解析 ZIP 压缩包失败: {e}"))?;
+
+    let mut skill_dirs: Vec<Vec<String>> = Vec::new();
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            continue;
+        };
+        let is_skill_md = enclosed
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+        if !is_skill_md {
+            continue;
+        }
+        let parent_comps: Vec<String> = enclosed
+            .parent()
+            .map(|p| {
+                p.components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if parent_comps.len() <= 5 {
+            skill_dirs.push(parent_comps);
+        }
+    }
+
+    if skill_dirs.is_empty() {
+        return Err("ZIP 压缩包中未找到包含 SKILL.md 的有效技能目录".to_string());
+    }
+
+    // Mirror `scan_skill_dirs` stopping at the shallowest directory containing `SKILL.md`.
+    skill_dirs.sort_by_key(|p| p.len());
+    let mut top_skill_dirs: Vec<Vec<String>> = Vec::new();
+    for dir in skill_dirs {
+        let has_ancestor = top_skill_dirs
+            .iter()
+            .any(|anc| dir.len() > anc.len() && dir.starts_with(anc.as_slice()));
+        if !has_ancestor && !top_skill_dirs.contains(&dir) {
+            top_skill_dirs.push(dir);
+        }
+    }
+
+    let zip_stem = zip_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("skill")
+        .to_string();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for dir in top_skill_dirs {
+        let raw_name = dir.last().cloned().unwrap_or_else(|| zip_stem.clone());
+        let install_name = raw_name
+            .trim()
+            .trim_end_matches(DISABLED_SUFFIX)
+            .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
+        if !install_name.is_empty() && seen.insert(install_name.to_lowercase()) {
+            names.push(install_name);
+        }
+    }
+
+    if names.is_empty() {
+        return Err("ZIP 压缩包中未找到有效技能名称".to_string());
+    }
+    Ok(names)
+}
+
+/// Remove the specified skills from every enabled tool, delete their central repository
+/// directories and `.skill-lock.json` entries, and remove their store records.
+/// Returns the names (or IDs) of skills that were deleted.
+pub fn delete_skills_by_ids(store: &mut SkillsStore, paths: &Paths, ids: &[String]) -> Vec<String> {
+    let settings = store.settings.clone();
+    let repo = central_repo_path(&settings, paths);
+    let mut seen = std::collections::HashSet::new();
+    let mut deleted_names = Vec::new();
+
+    for id in ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(pos) = store.skills.iter().position(|s| s.id == *id) else {
+            continue;
+        };
+        let mut skill = store.skills[pos].clone();
+        let display_name = if skill.name.trim().is_empty() {
+            id.clone()
+        } else {
+            skill.name.clone()
+        };
+        for tool in skills_tools().iter().copied() {
+            let _ = remove_skill_from_tool(&settings, paths, &mut skill, tool);
+        }
+        if !skill.central_path.trim().is_empty() {
+            let skill_dir = repo.join(&skill.central_path);
+            if skill_dir.exists() {
+                let _ = remove_path(&skill_dir);
+            }
+            remove_skill_from_agents_lockfile(paths, &skill.central_path);
+        }
+        if delete(store, id) {
+            deleted_names.push(display_name);
+        }
+    }
+
+    deleted_names
+}
+
 pub fn toggle_tool(store: &mut SkillsStore, id: &str, tool: ToolId) -> Option<bool> {
     let skill = store.skills.iter_mut().find(|s| s.id == id)?;
     let key = tool.key().to_string();
@@ -1867,7 +2037,7 @@ fn is_zip_symlink_entry(file: &zip::read::ZipFile<'_>) -> bool {
         .is_some_and(|mode| (mode & 0o170000) == 0o120000)
 }
 
-fn has_valid_skill_md(dir: &Path) -> bool {
+pub(crate) fn has_valid_skill_md(dir: &Path) -> bool {
     let probe = if dir.join("SKILL.md").is_file() {
         dir.join("SKILL.md")
     } else if dir.join("skill.md").is_file() {
@@ -2722,8 +2892,6 @@ struct SkillsShApiItem {
 
 #[derive(Debug, Deserialize)]
 struct SkillsShApiResponse {
-    pub count: usize,
-    pub query: String,
     #[serde(default)]
     pub skills: Vec<SkillsShApiItem>,
 }
@@ -2878,6 +3046,148 @@ pub fn map_skills_request_error(e: &ureq::Error, action: &str) -> String {
     }
 }
 
+pub const SKILLS_SH_MAX_FETCH_LIMIT: usize = 200;
+
+pub fn normalize_store_search_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let without_scheme = if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+
+    let without_scheme_lower = without_scheme.to_ascii_lowercase();
+    let github_rest = if without_scheme_lower.starts_with("www.github.com/") {
+        Some(&without_scheme[15..])
+    } else if without_scheme_lower.starts_with("github.com/") {
+        Some(&without_scheme[11..])
+    } else {
+        None
+    };
+
+    if let Some(rest) = github_rest {
+        let path_only = rest.split(['?', '#']).next().unwrap_or(rest);
+        let mut parts = path_only.split('/').filter(|s| !s.is_empty());
+        if let (Some(owner), Some(raw_repo)) = (parts.next(), parts.next()) {
+            let repo = if raw_repo.to_ascii_lowercase().ends_with(".git") && raw_repo.len() > 4 {
+                &raw_repo[..raw_repo.len() - 4]
+            } else {
+                raw_repo
+            };
+            if !owner.is_empty() && !repo.is_empty() {
+                return format!("{owner}/{repo}");
+            }
+        }
+    }
+
+    trimmed.to_string()
+}
+
+fn canonicalize_search_separators(s: &str) -> String {
+    s.replace(['-', '_', '/', ':'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn rank_store_skills(query: &str, skills: Vec<StoreSkillItem>) -> Vec<StoreSkillItem> {
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<StoreSkillItem> = skills
+        .into_iter()
+        .filter(|s| seen.insert(s.id.to_lowercase()))
+        .collect();
+
+    let query_lower = query.trim().to_lowercase();
+    if query_lower.is_empty() {
+        return deduped;
+    }
+
+    let query_canon = canonicalize_search_separators(&query_lower);
+    let query_tokens: Vec<&str> = query_canon.split_whitespace().collect();
+
+    let mut scored_skills: Vec<(StoreSkillItem, i32)> = deduped
+        .into_iter()
+        .map(|item| {
+            let id_lower = item.id.to_lowercase();
+            let name_lower = item.name.to_lowercase();
+            let source_lower = item.source.to_lowercase();
+            let skill_id_lower = item.skill_id.to_lowercase();
+            let repo_name_lower = item.repo_name.to_lowercase();
+
+            let mut score = 0i32;
+
+            if name_lower == query_lower
+                || skill_id_lower == query_lower
+                || source_lower == query_lower
+                || id_lower == query_lower
+            {
+                score += 1500;
+            }
+
+            if repo_name_lower == query_lower {
+                score += 300;
+            }
+
+            if !query_canon.is_empty()
+                && (canonicalize_search_separators(&name_lower) == query_canon
+                    || canonicalize_search_separators(&skill_id_lower) == query_canon
+                    || canonicalize_search_separators(&repo_name_lower) == query_canon)
+            {
+                score += 1000;
+            }
+
+            if id_lower.contains(&query_lower)
+                || name_lower.contains(&query_lower)
+                || source_lower.contains(&query_lower)
+            {
+                score += 500;
+            }
+
+            let mut matched_count = 0usize;
+            for token in &query_tokens {
+                let in_id = id_lower.contains(token);
+                let in_name = name_lower.contains(token);
+                let in_source = source_lower.contains(token);
+                let in_skill_id = skill_id_lower.contains(token);
+
+                if in_id || in_name || in_source || in_skill_id {
+                    matched_count += 1;
+                    score += 100;
+                    if in_name || in_skill_id {
+                        score += 80;
+                    }
+                    if in_source {
+                        score += 60;
+                    }
+                }
+            }
+
+            if matched_count == query_tokens.len() && !query_tokens.is_empty() {
+                score += 1000;
+            }
+
+            // 安装量热度轻微加权作为平局加分
+            score += ((item.installs as f64 + 1.0).log10() * 5.0) as i32;
+
+            (item, score)
+        })
+        .collect();
+
+    scored_skills.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.0.installs.cmp(&a.0.installs))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    scored_skills.into_iter().map(|(s, _)| s).collect()
+}
+
 pub fn search_skills_store(
     query: &str,
     limit: usize,
@@ -2887,11 +3197,12 @@ pub fn search_skills_store(
     if q.is_empty() {
         let curated = curated_skills();
         let total = curated.len();
-        let paged: Vec<StoreSkillItem> = curated
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect();
+        let iter = curated.into_iter().skip(offset);
+        let paged: Vec<StoreSkillItem> = if limit > 0 {
+            iter.take(limit).collect()
+        } else {
+            iter.collect()
+        };
         return Ok(StoreSearchResult {
             count: total,
             query: String::new(),
@@ -2899,12 +3210,12 @@ pub fn search_skills_store(
         });
     }
 
+    let normalized = normalize_store_search_query(q);
     let mut url =
         url::Url::parse("https://skills.sh/api/search").map_err(|e| e.to_string())?;
     url.query_pairs_mut()
-        .append_pair("q", q)
-        .append_pair("limit", &limit.to_string())
-        .append_pair("offset", &offset.to_string());
+        .append_pair("q", &normalized)
+        .append_pair("limit", &SKILLS_SH_MAX_FETCH_LIMIT.to_string());
 
     let agent = skills_http_agent(15);
     let resp: SkillsShApiResponse = agent
@@ -2938,63 +3249,19 @@ pub fn search_skills_store(
         })
         .collect();
 
-    // 智能关键词相关度重排序（解决 skills.sh 语义检索噪音、精准命中优先）
-    let query_lower = q.to_lowercase();
-    let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
-
-    let mut scored_skills: Vec<(StoreSkillItem, i32)> = skills
-        .into_iter()
-        .map(|item| {
-            let id_lower = item.id.to_lowercase();
-            let name_lower = item.name.to_lowercase();
-            let source_lower = item.source.to_lowercase();
-            let skill_id_lower = item.skill_id.to_lowercase();
-
-            let mut score = 0i32;
-            let mut matched_count = 0;
-
-            for token in &query_tokens {
-                let in_id = id_lower.contains(token);
-                let in_name = name_lower.contains(token);
-                let in_source = source_lower.contains(token);
-                let in_skill_id = skill_id_lower.contains(token);
-
-                if in_id || in_name || in_source || in_skill_id {
-                    matched_count += 1;
-                    score += 100;
-                    if in_name || in_skill_id {
-                        score += 80;
-                    }
-                    if in_source {
-                        score += 60;
-                    }
-                }
-            }
-
-            // 搜索所有 token 均匹配（例如 tencent + browser 均存在）给予巨额置顶加分
-            if matched_count == query_tokens.len() && !query_tokens.is_empty() {
-                score += 1000;
-            }
-
-            // 完整短语匹配加分
-            if id_lower.contains(&query_lower) || name_lower.contains(&query_lower) || source_lower.contains(&query_lower) {
-                score += 500;
-            }
-
-            // 安装量热度轻微加权作为平局加分
-            score += ((item.installs as f64 + 1.0).log10() * 5.0) as i32;
-
-            (item, score)
-        })
-        .collect();
-
-    scored_skills.sort_by(|a, b| b.1.cmp(&a.1));
-    let ranked_skills = scored_skills.into_iter().map(|(s, _)| s).collect();
+    let ranked_skills = rank_store_skills(&normalized, skills);
+    let total = ranked_skills.len();
+    let iter = ranked_skills.into_iter().skip(offset);
+    let paged: Vec<StoreSkillItem> = if limit > 0 {
+        iter.take(limit).collect()
+    } else {
+        iter.collect()
+    };
 
     Ok(StoreSearchResult {
-        count: resp.count,
-        query: resp.query,
-        skills: ranked_skills,
+        count: total,
+        query: normalized,
+        skills: paged,
     })
 }
 
@@ -3219,7 +3486,7 @@ pub(crate) fn remove_path(path: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     let mut visited = std::collections::HashSet::new();
     copy_dir_inner(src, dst, &mut visited, 0)
 }
@@ -3602,6 +3869,74 @@ mod tests {
         }
         assert!(!res.skills.is_empty());
         assert!(res.skills[0].source.to_lowercase().contains("tencent") || res.skills[0].name.to_lowercase().contains("tencent"));
+    }
+
+    #[test]
+    #[ignore]
+    fn test_online_search_lark_suite_finds_oianthony() {
+        let res = search_skills_store("lark-suite", SKILLS_SH_MAX_FETCH_LIMIT, 0)
+            .expect("search skills store");
+        let pos = res
+            .skills
+            .iter()
+            .position(|s| s.source.eq_ignore_ascii_case("oianthony/lark-suite"));
+        assert!(
+            matches!(pos, Some(idx) if idx < 4),
+            "expected oianthony/lark-suite in top 4 results, got pos={pos:?}"
+        );
+    }
+
+    #[test]
+    fn test_normalize_store_search_query() {
+        assert_eq!(normalize_store_search_query("lark-suite"), "lark-suite");
+        assert_eq!(
+            normalize_store_search_query("  OiAnthony/lark-suite  "),
+            "OiAnthony/lark-suite"
+        );
+        assert_eq!(
+            normalize_store_search_query("https://github.com/OiAnthony/lark-suite"),
+            "OiAnthony/lark-suite"
+        );
+        assert_eq!(
+            normalize_store_search_query("https://github.com/OiAnthony/lark-suite.git"),
+            "OiAnthony/lark-suite"
+        );
+        assert_eq!(
+            normalize_store_search_query("http://www.github.com/OiAnthony/lark-suite/tree/main"),
+            "OiAnthony/lark-suite"
+        );
+    }
+
+    #[test]
+    fn test_rank_store_skills_prioritizes_exact_lark_suite_over_high_install_partials() {
+        let make_item = |id: &str, name: &str, owner: &str, repo: &str, installs: u64| StoreSkillItem {
+            id: id.to_string(),
+            name: name.to_string(),
+            skill_id: name.to_string(),
+            source: format!("{owner}/{repo}"),
+            installs,
+            description: String::new(),
+            repo_owner: owner.to_string(),
+            repo_name: repo.to_string(),
+            repo_branch: None,
+        };
+        let items = vec![
+            make_item("larksuite/cli/lark-doc", "lark-doc", "larksuite", "cli", 520_126),
+            make_item("larksuite/cli/lark-base", "lark-base", "larksuite", "cli", 516_892),
+            make_item("larksuite/cli/lark-suite", "lark-suite", "larksuite", "cli", 34),
+            make_item("oianthony/lark-suite/lark-suite", "lark-suite", "oianthony", "lark-suite", 10),
+        ];
+
+        let ranked_hyphen = rank_store_skills("lark-suite", items.clone());
+        assert_eq!(ranked_hyphen[0].source, "oianthony/lark-suite");
+        let idx_oa = ranked_hyphen.iter().position(|s| s.source == "oianthony/lark-suite").unwrap();
+        let idx_doc = ranked_hyphen.iter().position(|s| s.id == "larksuite/cli/lark-doc").unwrap();
+        assert!(idx_oa < idx_doc);
+
+        let ranked_space = rank_store_skills("lark suite", items);
+        let idx_oa_space = ranked_space.iter().position(|s| s.source == "oianthony/lark-suite").unwrap();
+        let idx_doc_space = ranked_space.iter().position(|s| s.id == "larksuite/cli/lark-doc").unwrap();
+        assert!(idx_oa_space < idx_doc_space);
     }
 
     #[test]
@@ -3989,6 +4324,107 @@ mod tests {
             std::fs::read_to_string(skill_dir.join("references/hig/buttons.md")).unwrap();
         assert_eq!(ref_doc, "# Buttons HIG");
         assert!(!skill_dir.join("escape").exists());
+    }
+
+    #[test]
+    fn test_delete_skills_by_ids_removes_central_and_tool_links() {
+        let (_dir, paths, mut store) = setup();
+        let repo = central_repo_path(&store.settings, &paths);
+        let codex_skills = paths.skills_dir(ToolId::Codex).unwrap();
+        std::fs::create_dir_all(&codex_skills).unwrap();
+
+        for name in ["alpha", "beta", "gamma"] {
+            let dir = repo.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), format!("# {name}\n")).unwrap();
+            let linked = codex_skills.join(name);
+            std::fs::create_dir_all(&linked).unwrap();
+            std::fs::write(linked.join("SKILL.md"), format!("# {name}\n")).unwrap();
+
+            let mut skill = Skill::new(name, name);
+            skill.id = format!("id-{name}");
+            skill.enabled_tools = vec!["codex".into()];
+            upsert(&mut store, skill);
+        }
+
+        let deleted = delete_skills_by_ids(
+            &mut store,
+            &paths,
+            &["id-alpha".into(), "id-gamma".into(), "id-alpha".into()],
+        );
+        assert_eq!(deleted, vec!["alpha".to_string(), "gamma".to_string()]);
+        assert_eq!(store.skills.len(), 1);
+        assert_eq!(store.skills[0].id, "id-beta");
+
+        assert!(!repo.join("alpha").exists());
+        assert!(!repo.join("gamma").exists());
+        assert!(repo.join("beta").exists());
+        assert!(!codex_skills.join("alpha").exists());
+        assert!(!codex_skills.join("gamma").exists());
+        assert!(codex_skills.join("beta").exists());
+    }
+
+    #[test]
+    fn test_find_existing_skill_conflicts_checks_store_and_central_dir() {
+        let (_dir, paths, mut store) = setup();
+        let repo = central_repo_path(&store.settings, &paths);
+        std::fs::create_dir_all(repo.join("disk-only-skill")).unwrap();
+        upsert(&mut store, Skill::new("store-skill", "store-skill"));
+
+        let conflicts = find_existing_skill_conflicts(
+            &store,
+            &paths,
+            &[
+                "Store-Skill".into(),
+                "disk-only-skill".into(),
+                "fresh-skill".into(),
+                "store-skill".into(),
+            ],
+        );
+        assert_eq!(
+            conflicts,
+            vec!["Store-Skill".to_string(), "disk-only-skill".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_inspect_zip_skill_names_detects_nested_and_root_skills() {
+        use std::io::Write;
+        let temp_dir = tempfile::tempdir().unwrap();
+
+        let nested_zip = temp_dir.path().join("bundle.zip");
+        {
+            let file = std::fs::File::create(&nested_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("repo-main/skills/alpha/SKILL.md", opts).unwrap();
+            zw.write_all(b"# Alpha\n").unwrap();
+            zw.start_file("repo-main/skills/alpha/references/guide.md", opts)
+                .unwrap();
+            zw.write_all(b"Guide").unwrap();
+            zw.start_file("repo-main/skills/beta.disabled/skill.md", opts)
+                .unwrap();
+            zw.write_all(b"# Beta\n").unwrap();
+            zw.finish().unwrap();
+        }
+        assert_eq!(
+            inspect_zip_skill_names(&nested_zip).unwrap(),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+
+        let root_zip = temp_dir.path().join("my-root-skill.zip");
+        {
+            let file = std::fs::File::create(&root_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("SKILL.md", opts).unwrap();
+            zw.write_all(b"# Root\n").unwrap();
+            zw.finish().unwrap();
+        }
+        assert_eq!(
+            inspect_zip_skill_names(&root_zip).unwrap(),
+            vec!["my-root-skill".to_string()]
+        );
     }
 }
 

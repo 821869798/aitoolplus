@@ -175,6 +175,7 @@ pub fn button_with_icon_loading_l<V: 'static>(
     let label: SharedString = label.into();
     let spin_id = SharedString::from(format!("{label}-spin"));
     let id = id.into();
+    let group_name = SharedString::from(format!("btn-icon-grp-{id:?}"));
     let on_click = std::rc::Rc::new(on_click);
 
     let icon_fg = match variant {
@@ -182,9 +183,15 @@ pub fn button_with_icon_loading_l<V: 'static>(
         ButtonVariant::Danger => t.danger,
         _ => t.text_secondary,
     };
+    let icon_hover_fg = match variant {
+        ButtonVariant::Danger => Some(WHITE),
+        ButtonVariant::Ghost => Some(t.text_primary),
+        _ => None,
+    };
 
     let base = div()
         .id(id)
+        .group(group_name.clone())
         .cursor_pointer()
         .h(px(30.0))
         .px(px(12.0))
@@ -233,12 +240,14 @@ pub fn button_with_icon_loading_l<V: 'static>(
 
     styled
         .when(!loading, |this| {
-            this.child(
-                gpui::svg()
-                    .data(icon_svg)
-                    .size(px(14.0))
-                    .text_color(icon_fg),
-            )
+            let mut icon = gpui::svg()
+                .data(icon_svg)
+                .size(px(14.0))
+                .text_color(icon_fg);
+            if let Some(hover_fg) = icon_hover_fg {
+                icon = icon.group_hover(group_name.clone(), move |s| s.text_color(hover_fg));
+            }
+            this.child(icon)
         })
         .when(loading, |this| this.child(spinner(spin_id, icon_fg)))
         .child(label)

@@ -11,7 +11,10 @@ use crate::components::{
 use crate::text_input::TextInput;
 use crate::workspace::Workspace;
 
-use super::{SkillDetailState, SkillsPageTab, SkillStoreSource, modal_scaffold_custom, modal_scaffold_sized};
+use super::{
+    SkillDetailState, SkillMultiSelectItem, SkillMultiSelectModalState, SkillMultiSelectMode,
+    SkillStoreSource, SkillsPageTab, modal_scaffold_custom, modal_scaffold_sized,
+};
 
 pub const RECOMMENDED_SKILLS: &[(&str, &str, &str)] = &[
     ("ponytail", "极简开发原则", "https://github.com/ponytail-ai/ponytail.git"),
@@ -851,7 +854,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                         &t,
                         cx,
                         |ws, _, _, cx| {
-                            let git_input = cx.new(|cx| TextInput::new("https://github.com/owner/repo.git", cx));
+                            let git_input = cx.new(|cx| TextInput::new("https://github.com/owner/repo 或 .../tree/branch/skills/xxx", cx));
                             let git_inp_for_enter = git_input.clone();
                             cx.subscribe(&git_input, move |ws, _emitter, event: &crate::text_input::TextInputEvent, cx| {
                                 if let crate::text_input::TextInputEvent::Enter = event {
@@ -1003,8 +1006,28 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                                         .child(i.t("skills.open_skills_directory"))
                                         .on_click(cx.listener(move |ws, _, _, cx| {
                                             ws.ui.skills_more_actions_open = false;
-                                            super::open_path_in_default_manager(&repo_for_open);
+                                            super::open_dir_ensuring_exists(&repo_for_open);
                                             cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("skills-menu-batch-delete")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(12.5))
+                                        .text_color(t.danger)
+                                        .hover(|h| h.bg(t.row_hover))
+                                        .child(crate::icons::svg_icon(crate::icons::TRASH_SVG, px(13.0), t.danger))
+                                        .child(i.raw("批量删除技能", "Batch delete skills"))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.ui.skills_more_actions_open = false;
+                                            open_batch_delete_skills_modal(ws, cx);
                                         })),
                                 ),
                         )
@@ -1039,6 +1062,25 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 }),
         );
 
+    let installed_count = all_skills.len();
+    let mut search_right = div().flex().items_center().gap(px(10.0)).child(
+        div()
+            .text_size(px(12.0))
+            .text_color(t.text_muted)
+            .child(format!("共 {installed_count} 个已安装技能")),
+    );
+    if installed_count > 0 {
+        search_right = search_right.child(button_with_icon_l(
+            "skills-batch-delete-btn",
+            crate::icons::TRASH_SVG,
+            i.raw("批量删除", "Batch Delete"),
+            ButtonVariant::Danger,
+            &t,
+            cx,
+            |ws, _, _, cx| open_batch_delete_skills_modal(ws, cx),
+        ));
+    }
+
     let search_bar = div()
         .flex()
         .items_center()
@@ -1048,12 +1090,7 @@ fn render_installed_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui
                 .w(px(320.0))
                 .child(input_container(&t, ws.ui.skill_search.clone())),
         )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(t.text_muted)
-                .child(format!("共 {} 个已安装技能", all_skills.len())),
-        );
+        .child(search_right);
 
     section = section
         .child(header_card)
@@ -2353,6 +2390,175 @@ pub fn render_skill_detail_dialog(
     })
 }
 
+fn open_batch_delete_skills_modal(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+    let all_skills = skills::list(&ws.store.store().skills);
+    if all_skills.is_empty() {
+        ws.ui.toast(
+            ws.i18n
+                .raw("当前没有已安装技能", "No installed skills to delete")
+                .to_string(),
+            false,
+        );
+        cx.notify();
+        return;
+    }
+
+    let items: Vec<SkillMultiSelectItem> = all_skills
+        .into_iter()
+        .map(|s| {
+            let tool_count = s.enabled_tools.len();
+            let subtitle = ws
+                .i18n
+                .raw(
+                    &format!("{} · 已启用 {tool_count} 个工具", s.source_type),
+                    &format!("{} · {tool_count} tools enabled", s.source_type),
+                )
+                .to_string();
+            SkillMultiSelectItem {
+                key: s.id,
+                name: s.name,
+                subtitle,
+                description: s.description.or(s.user_note),
+                badge: None,
+            }
+        })
+        .collect();
+
+    let search_input = cx.new(|cx| TextInput::new("搜索待删除技能…", cx));
+    ws.ui.close_skill_multi_select_modal();
+    ws.ui.skill_multi_select_modal = Some(SkillMultiSelectModalState {
+        title: ws
+            .i18n
+            .raw("批量删除技能", "Batch Delete Skills")
+            .to_string(),
+        subtitle: ws
+            .i18n
+            .raw(
+                "勾选要删除的技能（将从中央仓库及所有已启用工具目录中移除）",
+                "Select skills to delete (removed from central repository and all enabled tools)",
+            )
+            .to_string(),
+        mode: SkillMultiSelectMode::BatchDelete,
+        items,
+        selected_keys: std::collections::HashSet::new(),
+        search_input,
+        busy: false,
+    });
+    cx.notify();
+}
+
+fn should_auto_install_git_clone(cloned: &aitoolplus_core::skill_git::ClonedGitSkillRepo) -> bool {
+    cloned.candidates.len() == 1
+        && (cloned.requested_subpath.is_some() || cloned.candidates[0].subpath.is_empty())
+}
+
+fn invert_selected_keys(
+    selected: &mut std::collections::HashSet<String>,
+    visible_keys: &[String],
+) {
+    for k in visible_keys {
+        if !selected.remove(k) {
+            selected.insert(k.clone());
+        }
+    }
+}
+
+fn format_duplicate_skill_message(i: crate::i18n::I18n, duplicates: &[String]) -> String {
+    let count = duplicates.len();
+    let sample_zh = duplicates.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+    let sample_en = duplicates.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    let suffix_zh = if count > 5 {
+        format!(" 等 {count} 个")
+    } else {
+        String::new()
+    };
+    let suffix_en = if count > 5 {
+        format!(" and {} more", count - 5)
+    } else {
+        String::new()
+    };
+    i.raw(
+        &format!("本地已存在同名技能：{sample_zh}{suffix_zh}，继续安装将覆盖现有目录与配置。是否确认覆盖？"),
+        &format!("Skill(s) already exist locally: {sample_en}{suffix_en}. Installing again will overwrite existing files. Continue?"),
+    )
+    .to_string()
+}
+
+pub(crate) fn execute_install_git_candidates(
+    ws: &mut Workspace,
+    cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+    selected_subpaths: Vec<String>,
+    overwrite: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let paths = ws.paths.clone();
+    let settings = ws.store.store().skills.settings.clone();
+    let weak = cx.entity().downgrade();
+    cx.spawn(async move |_this, cx| {
+        let res = cx
+            .background_spawn(async move {
+                let mut temporary = aitoolplus_core::skills::SkillsStore {
+                    settings,
+                    ..Default::default()
+                };
+                let install_res = aitoolplus_core::skill_git::install_candidates_from_clone(
+                    &mut temporary,
+                    &paths,
+                    &cloned,
+                    &selected_subpaths,
+                    None,
+                );
+                aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+                install_res.map(|names| (names, temporary.skills))
+            })
+            .await;
+
+        let _ = weak.update(cx, |ws, cx| {
+            ws.ui.skill_multi_select_modal = None;
+            match res {
+                Ok((names, mut skills)) => {
+                    for skill in skills.drain(..) {
+                        aitoolplus_core::skills::upsert(&mut ws.store.store_mut().skills, skill);
+                    }
+                    ws.persist_store();
+                    let count = names.len();
+                    let sample = names.into_iter().take(3).collect::<Vec<_>>().join("、");
+                    let msg = if overwrite {
+                        ws.i18n.raw(
+                            &format!("已覆盖安装 {count} 个技能：{sample}"),
+                            &format!("Overwrote {count} skill(s): {sample}"),
+                        )
+                    } else if count == 1 {
+                        ws.i18n.raw(
+                            &format!("已安装技能 {sample}"),
+                            &format!("Installed skill {sample}"),
+                        )
+                    } else {
+                        ws.i18n.raw(
+                            &format!("已成功安装 {count} 个技能：{sample}"),
+                            &format!("Installed {count} skills: {sample}"),
+                        )
+                    }
+                    .to_string();
+                    ws.ui.toast(msg, false);
+                }
+                Err(err) => ws.ui.toast(err, true),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+enum GitInstallOutcome {
+    AutoInstall {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+    },
+    ChooseMultiple {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+    },
+}
+
 fn install_git_skill_action(ws: &mut Workspace, url: String, cx: &mut Context<Workspace>) {
     ws.ui.skill_git_modal = None;
     ws.ui.toast(
@@ -2361,36 +2567,98 @@ fn install_git_skill_action(ws: &mut Workspace, url: String, cx: &mut Context<Wo
             .to_string(),
         false,
     );
-    let paths = ws.paths.clone();
-    let settings = ws.store.store().skills.settings.clone();
     let weak = cx.entity().downgrade();
     cx.spawn(async move |_this, cx| {
-        let result = cx
+        let result: Result<GitInstallOutcome, String> = cx
             .background_spawn(async move {
-                let mut temporary = aitoolplus_core::skills::SkillsStore {
-                    settings,
-                    ..Default::default()
-                };
-                aitoolplus_core::skill_git::install(
-                    &mut temporary,
-                    &paths,
-                    &url,
-                    None,
-                )
-                .map(|name| (name, temporary.skills))
+                let cloned = aitoolplus_core::skill_git::clone_and_inspect(&url)?;
+                if should_auto_install_git_clone(&cloned) {
+                    Ok(GitInstallOutcome::AutoInstall { cloned })
+                } else {
+                    Ok(GitInstallOutcome::ChooseMultiple { cloned })
+                }
             })
             .await;
         let _ = weak.update(cx, |ws, cx| {
             match result {
-                Ok((name, mut skills)) => {
-                    for skill in skills.drain(..) {
-                        aitoolplus_core::skills::upsert(
-                            &mut ws.store.store_mut().skills,
-                            skill,
-                        );
+                Ok(GitInstallOutcome::AutoInstall { cloned }) => {
+                    let cand = cloned.candidates[0].clone();
+                    let conflicts = skills::find_existing_skill_conflicts(
+                        &ws.store.store().skills,
+                        &ws.paths,
+                        &[cand.name],
+                    );
+                    if !conflicts.is_empty() {
+                        ws.ui.dismiss_confirm();
+                        ws.ui.confirm = Some(super::ConfirmState {
+                            title: ws.i18n.raw("技能已存在", "Skill Already Exists").to_string(),
+                            message: format_duplicate_skill_message(ws.i18n, &conflicts),
+                            action: super::ConfirmAction::OverwriteGitSkills {
+                                cloned,
+                                selected_subpaths: vec![cand.subpath],
+                            },
+                        });
+                    } else {
+                        execute_install_git_candidates(ws, cloned, vec![cand.subpath], false, cx);
                     }
-                    ws.persist_store();
-                    ws.ui.toast(format!("installed {name}"), false);
+                }
+                Ok(GitInstallOutcome::ChooseMultiple { cloned }) => {
+                    let existing_names: std::collections::HashSet<String> = ws
+                        .store
+                        .store()
+                        .skills
+                        .skills
+                        .iter()
+                        .flat_map(|s| [s.name.to_lowercase(), s.central_path.to_lowercase()])
+                        .collect();
+                    let installed_badge = ws.i18n.raw("已安装", "Installed").to_string();
+
+                    let mut items = Vec::with_capacity(cloned.candidates.len());
+                    let mut selected_keys = std::collections::HashSet::new();
+                    for cand in &cloned.candidates {
+                        let already_installed =
+                            existing_names.contains(&cand.name.to_lowercase());
+                        if !already_installed {
+                            selected_keys.insert(cand.subpath.clone());
+                        }
+                        let subtitle = if cand.subpath.is_empty() {
+                            ws.i18n
+                                .raw("仓库根目录", "Repository root")
+                                .to_string()
+                        } else {
+                            cand.subpath.clone()
+                        };
+                        items.push(SkillMultiSelectItem {
+                            key: cand.subpath.clone(),
+                            name: cand.name.clone(),
+                            subtitle,
+                            description: cand.description.clone(),
+                            badge: already_installed.then(|| installed_badge.clone()),
+                        });
+                    }
+
+                    let repo_display = cloned.source_url.clone();
+                    let count = items.len();
+                    let search_input = cx.new(|cx| TextInput::new("搜索仓库中的技能…", cx));
+                    ws.ui.close_skill_multi_select_modal();
+                    ws.ui.skill_multi_select_modal = Some(SkillMultiSelectModalState {
+                        title: ws
+                            .i18n
+                            .raw("选择要安装的技能", "Select Skills to Install")
+                            .to_string(),
+                        subtitle: ws
+                            .i18n
+                            .raw(
+                                &format!("仓库 {repo_display} 共发现 {count} 个技能，请勾选要安装的项"),
+                                &format!("Found {count} skills in {repo_display}; select items to install"),
+                            )
+                            .to_string(),
+                        mode: SkillMultiSelectMode::InstallFromGit { cloned },
+                        items,
+                        selected_keys,
+                        search_input,
+                        busy: false,
+                    });
                 }
                 Err(error) => ws.ui.toast(error, true),
             }
@@ -2399,6 +2667,420 @@ fn install_git_skill_action(ws: &mut Workspace, url: String, cx: &mut Context<Wo
     })
     .detach();
     cx.notify();
+}
+
+pub(crate) fn render_skill_multi_select_modal(
+    state: SkillMultiSelectModalState,
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    let t = ws.theme.clone();
+    let i = ws.i18n;
+    let is_delete = matches!(state.mode, SkillMultiSelectMode::BatchDelete);
+    let accent_color = if is_delete { t.danger } else { t.accent };
+
+    let q = state.search_input.read(cx).text().trim().to_lowercase();
+    let filtered_items: Vec<SkillMultiSelectItem> = state
+        .items
+        .iter()
+        .filter(|item| {
+            q.is_empty()
+                || item.name.to_lowercase().contains(&q)
+                || item.subtitle.to_lowercase().contains(&q)
+                || item
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.to_lowercase().contains(&q))
+        })
+        .cloned()
+        .collect();
+
+    let total_count = state.items.len();
+    let selected_count = state.selected_keys.len();
+    let visible_keys: Vec<String> = filtered_items.iter().map(|it| it.key.clone()).collect();
+    let visible_keys_for_all = visible_keys.clone();
+    let visible_keys_for_invert = visible_keys;
+    let busy = state.busy;
+
+    let toolbar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(button_l(
+                    "skill-multi-select-all",
+                    i.raw("全选", "Select all"),
+                    ButtonVariant::Secondary,
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        if let Some(modal) = ws.ui.skill_multi_select_modal.as_mut() {
+                            if modal.busy {
+                                return;
+                            }
+                            for k in &visible_keys_for_all {
+                                modal.selected_keys.insert(k.clone());
+                            }
+                            cx.notify();
+                        }
+                    },
+                ))
+                .child(button_l(
+                    "skill-multi-invert",
+                    i.raw("反选", "Invert"),
+                    ButtonVariant::Secondary,
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        if let Some(modal) = ws.ui.skill_multi_select_modal.as_mut() {
+                            if modal.busy {
+                                return;
+                            }
+                            invert_selected_keys(&mut modal.selected_keys, &visible_keys_for_invert);
+                            cx.notify();
+                        }
+                    },
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(t.text_secondary)
+                .child(
+                    i.raw(
+                        &format!("已选 {selected_count} / {total_count}"),
+                        &format!("Selected {selected_count} / {total_count}"),
+                    )
+                    .to_string(),
+                ),
+        );
+
+    let mut list = div()
+        .id("skill-multi-select-list")
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .max_h(px(340.0))
+        .overflow_y_scroll()
+        .pr(px(4.0));
+
+    if filtered_items.is_empty() {
+        list = list.child(
+            div()
+                .py(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.5))
+                .text_color(t.text_muted)
+                .child(i.raw("没有匹配的技能", "No matching skills")),
+        );
+    } else {
+        for (idx, item) in filtered_items.iter().enumerate() {
+            let is_checked = state.selected_keys.contains(&item.key);
+            let key_for_click = item.key.clone();
+            let row_id = gpui::SharedString::from(format!("skill-multi-row-{idx}"));
+
+            let checkbox_box = div()
+                .size(px(16.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if is_checked {
+                    accent_color
+                } else {
+                    t.input_border
+                })
+                .bg(if is_checked { accent_color } else { t.input_bg })
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .children(is_checked.then(|| {
+                    crate::icons::svg_icon(crate::icons::CHECK_SVG, px(11.0), gpui::white().into())
+                }));
+
+            let mut title_row = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .truncate()
+                        .child(item.name.clone()),
+                );
+            if let Some(ref b) = item.badge {
+                title_row = title_row.child(badge(&t, b.clone(), BadgeKind::Accent));
+            }
+
+            let mut info_col = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(title_row)
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_muted)
+                        .truncate()
+                        .child(item.subtitle.clone()),
+                );
+            if let Some(ref desc) = item.description {
+                let desc_trimmed = desc.trim();
+                if !desc_trimmed.is_empty() {
+                    info_col = info_col.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_secondary)
+                            .truncate()
+                            .child(desc_trimmed.to_string()),
+                    );
+                }
+            }
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(if is_checked {
+                        t.row_selected
+                    } else {
+                        t.card_bg
+                    })
+                    .border_1()
+                    .border_color(if is_checked {
+                        accent_color
+                    } else {
+                        t.card_border
+                    })
+                    .hover(|h| h.bg(t.row_hover))
+                    .child(checkbox_box)
+                    .child(info_col)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(modal) = ws.ui.skill_multi_select_modal.as_mut() {
+                            if modal.busy {
+                                return;
+                            }
+                            if !modal.selected_keys.remove(&key_for_click) {
+                                modal.selected_keys.insert(key_for_click.clone());
+                            }
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+    }
+
+    let action_btn = match &state.mode {
+        SkillMultiSelectMode::InstallFromGit { .. } => {
+            let label = i
+                .raw(
+                    &format!("安装选中 ({selected_count})"),
+                    &format!("Install selected ({selected_count})"),
+                )
+                .to_string();
+            button_with_icon_loading_l(
+                "skill-multi-confirm-install",
+                crate::icons::DOWNLOAD_SVG,
+                label,
+                ButtonVariant::Primary,
+                busy,
+                &t,
+                cx,
+                |ws, _, _, cx| {
+                    let Some(modal) = ws.ui.skill_multi_select_modal.as_mut() else {
+                        return;
+                    };
+                    if modal.busy {
+                        return;
+                    }
+                    let selected_items: Vec<(String, String)> = modal
+                        .items
+                        .iter()
+                        .filter(|it| modal.selected_keys.contains(&it.key))
+                        .map(|it| (it.key.clone(), it.name.clone()))
+                        .collect();
+                    if selected_items.is_empty() {
+                        ws.ui.toast(
+                            ws.i18n
+                                .raw("请至少选择一个技能", "Select at least one skill")
+                                .to_string(),
+                            true,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let selected_keys: Vec<String> =
+                        selected_items.iter().map(|(k, _)| k.clone()).collect();
+                    let selected_names: Vec<String> =
+                        selected_items.iter().map(|(_, n)| n.clone()).collect();
+                    let conflicts = skills::find_existing_skill_conflicts(
+                        &ws.store.store().skills,
+                        &ws.paths,
+                        &selected_names,
+                    );
+                    let cloned = match &modal.mode {
+                        SkillMultiSelectMode::InstallFromGit { cloned } => cloned.clone(),
+                        SkillMultiSelectMode::BatchDelete => return,
+                    };
+                    if !conflicts.is_empty() {
+                        // Move cloned repo ownership into ConfirmAction without deleting `temp_dir`.
+                        ws.ui.skill_multi_select_modal = None;
+                        ws.ui.dismiss_confirm();
+                        ws.ui.confirm = Some(super::ConfirmState {
+                            title: ws.i18n.raw("存在重复技能", "Duplicate Skills Detected").to_string(),
+                            message: format_duplicate_skill_message(ws.i18n, &conflicts),
+                            action: super::ConfirmAction::OverwriteGitSkills {
+                                cloned,
+                                selected_subpaths: selected_keys,
+                            },
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    modal.busy = true;
+                    cx.notify();
+                    execute_install_git_candidates(ws, cloned, selected_keys, false, cx);
+                },
+            )
+        }
+        SkillMultiSelectMode::BatchDelete => {
+            let label = i
+                .raw(
+                    &format!("删除选中 ({selected_count})"),
+                    &format!("Delete selected ({selected_count})"),
+                )
+                .to_string();
+            button_with_icon_l(
+                "skill-multi-confirm-delete",
+                crate::icons::TRASH_SVG,
+                label,
+                ButtonVariant::Danger,
+                &t,
+                cx,
+                |ws, _, _, cx| {
+                    let Some(modal) = ws.ui.skill_multi_select_modal.as_ref() else {
+                        return;
+                    };
+                    let selected_items: Vec<(String, String)> = modal
+                        .items
+                        .iter()
+                        .filter(|it| modal.selected_keys.contains(&it.key))
+                        .map(|it| (it.key.clone(), it.name.clone()))
+                        .collect();
+                    if selected_items.is_empty() {
+                        ws.ui.toast(
+                            ws.i18n
+                                .raw("请至少选择一个技能", "Select at least one skill")
+                                .to_string(),
+                            true,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let count = selected_items.len();
+                    let sample_names: Vec<String> = selected_items
+                        .iter()
+                        .take(5)
+                        .map(|(_, name)| name.clone())
+                        .collect();
+                    let suffix = if count > 5 {
+                        format!(" 等共 {count} 个")
+                    } else {
+                        format!("（共 {count} 个）")
+                    };
+                    let ids: Vec<String> = selected_items.into_iter().map(|(id, _)| id).collect();
+                    ws.ui.close_skill_multi_select_modal();
+                    ws.ui.confirm = Some(super::ConfirmState {
+                        title: ws
+                            .i18n
+                            .raw("确认批量删除技能", "Confirm Batch Delete")
+                            .to_string(),
+                        message: ws
+                            .i18n
+                            .raw(
+                                &format!(
+                                    "确定要删除以下技能吗？此操作将移除中央仓库及各工具目录中的对应技能：{}{}。",
+                                    sample_names.join("、"),
+                                    suffix
+                                ),
+                                &format!(
+                                    "Delete {} selected skill(s) ({}) from the central repository and all enabled tool directories?",
+                                    count,
+                                    sample_names.join(", ")
+                                ),
+                            )
+                            .to_string(),
+                        action: super::ConfirmAction::BatchDeleteSkills { ids },
+                    });
+                    cx.notify();
+                },
+            )
+        }
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .w(px(520.0))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(t.text_secondary)
+                .line_height(gpui::relative(1.4))
+                .child(state.subtitle.clone()),
+        )
+        .child(input_container(&t, state.search_input))
+        .child(toolbar)
+        .child(list)
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(4.0))
+                .child(button_l(
+                    "skill-multi-cancel",
+                    i.t("skills.cancel"),
+                    ButtonVariant::Secondary,
+                    &t,
+                    cx,
+                    |ws, _, _, cx| {
+                        ws.ui.close_skill_multi_select_modal();
+                        cx.notify();
+                    },
+                ))
+                .child(action_btn),
+        );
+
+    modal_scaffold_sized(
+        &t,
+        &state.title,
+        px(560.0),
+        None,
+        body.into_any_element(),
+        cx,
+        |ws, _, _, cx| {
+            ws.ui.close_skill_multi_select_modal();
+            cx.notify();
+        },
+    )
 }
 
 pub(crate) fn render_skill_git_modal(
@@ -2421,7 +3103,12 @@ pub(crate) fn render_skill_git_modal(
                 .text_size(px(12.5))
                 .text_color(t.text_secondary)
                 .line_height(gpui::relative(1.4))
-                .child(i.t("skills.enter_a_git_repository")),
+                .child(
+                    i.raw(
+                        "支持仓库根目录（如 https://github.com/owner/repo）或具体技能子目录链接（如 .../tree/master/skills/lark-suite）；若仓库根目录不是 SKILL.md，会扫描子目录并弹出多选确认。",
+                        "Supports repository root URLs (e.g. https://github.com/owner/repo) or skill subdirectory links (e.g. .../tree/master/skills/lark-suite). If the root has no SKILL.md, subdirectories are scanned for multi-select.",
+                    ),
+                ),
         )
         .child(
             div()
@@ -3049,7 +3736,10 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
                     |ws, _, _, cx| {
                         ws.ui.skill_store_search.update(cx, |inp, cx| inp.set_text_silent("", cx));
                         ws.ui.skill_store_query = String::new();
+                        ws.ui.skill_store_loading = false;
+                        ws.ui.skill_store_error = None;
                         ws.ui.skill_store_results = skills::curated_skills();
+                        ws.ui.skill_store_scroll_handle.scroll_to_item(0, gpui::ScrollStrategy::Top);
                         cx.notify();
                     },
                 ));
@@ -3152,7 +3842,8 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
                 ));
             } else {
                 let results = ws.ui.skill_store_results.clone();
-                let rows_count = (results.len() + 1) / 2;
+                let results_len = results.len();
+                let rows_count = (results_len + 1) / 2;
                 let skills_arc = std::sync::Arc::new(results);
                 let store_arc = std::sync::Arc::new(store.clone());
                 let ws_entity = cx.entity();
@@ -3229,6 +3920,7 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
                         row_elements
                     },
                 )
+                .track_scroll(&ws.ui.skill_store_scroll_handle)
                 .size_full();
 
                 section = section.child(
@@ -3241,40 +3933,42 @@ fn render_store_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::An
                         .child(v_list),
                 );
 
-                // Footer with Load More + Powered by skills.sh
-                let mut footer = div()
+                // Footer with result count status + Powered by skills.sh
+                let status_text = if ws.ui.skill_store_query.trim().is_empty() {
+                    i.raw(
+                        &format!("精选推荐 · 共 {results_len} 个"),
+                        &format!("Curated · {results_len} skills"),
+                    )
+                } else if results_len >= skills::SKILLS_SH_MAX_FETCH_LIMIT {
+                    i.raw(
+                        &format!("已显示前 {results_len} 个结果（接口上限 {}，可输入 owner/repo 精确查找）", skills::SKILLS_SH_MAX_FETCH_LIMIT),
+                        &format!("Showing top {results_len} results (API cap {}; use owner/repo to narrow)", skills::SKILLS_SH_MAX_FETCH_LIMIT),
+                    )
+                } else {
+                    i.raw(
+                        &format!("共找到 {results_len} 个结果"),
+                        &format!("Found {results_len} results"),
+                    )
+                };
+
+                let footer = div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .pt(px(2.0))
-                    .px(px(4.0));
-
-                if ws.ui.skill_store_has_more {
-                    footer = footer.child(button_with_icon_l(
-                        "store-load-more-btn",
-                        crate::icons::CHEVRON_DOWN_SVG,
-                        if ws.ui.skill_store_loading {
-                            i.t("skills.loading")
-                        } else {
-                            i.t("skills.load_more")
-                        },
-                        ButtonVariant::Secondary,
-                        &t,
-                        cx,
-                        |ws, _, _, cx| {
-                            load_more_store_search(ws, cx);
-                        },
-                    ));
-                } else {
-                    footer = footer.child(div());
-                }
-
-                footer = footer.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(t.text_muted)
-                        .child(i.t("skills.powered_by_skills_sh")),
-                );
+                    .px(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_muted)
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_muted)
+                            .child(i.t("skills.powered_by_skills_sh")),
+                    );
 
                 section = section.child(footer);
             }
@@ -3860,27 +4554,33 @@ fn scan_and_import_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 
 pub(crate) fn trigger_store_search(ws: &mut Workspace, query: String, cx: &mut Context<Workspace>) {
+    let expected_query = query.clone();
     ws.ui.skill_store_query = query.clone();
-    ws.ui.skill_store_offset = 0;
     ws.ui.skill_store_loading = true;
     ws.ui.skill_store_error = None;
     ws.ui.skill_store_results.clear();
+    ws.ui.skill_store_scroll_handle.scroll_to_item(0, gpui::ScrollStrategy::Top);
     cx.notify();
 
     let weak = cx.entity().downgrade();
     cx.spawn(async move |_this, cx| {
         let q = query.clone();
         let res = cx
-            .background_spawn(async move { skills::search_skills_store(&q, 20, 0) })
+            .background_spawn(async move {
+                skills::search_skills_store(&q, skills::SKILLS_SH_MAX_FETCH_LIMIT, 0)
+            })
             .await;
 
         let _ = weak.update(cx, |ws, cx| {
+            if ws.ui.skill_store_query != expected_query {
+                return;
+            }
             ws.ui.skill_store_loading = false;
             match res {
                 Ok(result) => {
                     ws.ui.skill_store_error = None;
-                    ws.ui.skill_store_has_more = result.skills.len() >= 20;
                     ws.ui.skill_store_results = result.skills;
+                    ws.ui.skill_store_scroll_handle.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 }
                 Err(e) => {
                     ws.ui.skill_store_error = Some(e.clone());
@@ -3893,48 +4593,38 @@ pub(crate) fn trigger_store_search(ws: &mut Workspace, query: String, cx: &mut C
     .detach();
 }
 
-pub(crate) fn load_more_store_search(ws: &mut Workspace, cx: &mut Context<Workspace>) {
-    if ws.ui.skill_store_loading {
-        return;
-    }
-    let next_offset = ws.ui.skill_store_offset + 20;
-    ws.ui.skill_store_offset = next_offset;
-    ws.ui.skill_store_loading = true;
-    cx.notify();
-
-    let weak = cx.entity().downgrade();
-    let query = ws.ui.skill_store_query.clone();
-    cx.spawn(async move |_this, cx| {
-        let q = query.clone();
-        let res = cx
-            .background_spawn(async move { skills::search_skills_store(&q, 20, next_offset) })
-            .await;
-
-        let _ = weak.update(cx, |ws, cx| {
-            ws.ui.skill_store_loading = false;
-            match res {
-                Ok(result) => {
-                    let len = result.skills.len();
-                    ws.ui.skill_store_has_more = len >= 20;
-                    for skill in result.skills {
-                        if !ws.ui.skill_store_results.iter().any(|s| s.id == skill.id) {
-                            ws.ui.skill_store_results.push(skill);
-                        }
-                    }
-                }
-                Err(e) => {
-                    ws.ui.toast(format!("加载更多失败: {e}"), true);
-                }
-            }
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
 fn install_store_skill_action(
     ws: &mut Workspace,
     item: StoreSkillItem,
+    cx: &mut Context<Workspace>,
+) {
+    let install_name = if item.skill_id.is_empty() {
+        item.name.clone()
+    } else {
+        item.skill_id.clone()
+    };
+    let conflicts = skills::find_existing_skill_conflicts(
+        &ws.store.store().skills,
+        &ws.paths,
+        &[install_name],
+    );
+    if !conflicts.is_empty() {
+        ws.ui.dismiss_confirm();
+        ws.ui.confirm = Some(super::ConfirmState {
+            title: ws.i18n.raw("技能已存在", "Skill Already Exists").to_string(),
+            message: format_duplicate_skill_message(ws.i18n, &conflicts),
+            action: super::ConfirmAction::OverwriteStoreSkill { item },
+        });
+        cx.notify();
+        return;
+    }
+    run_install_store_skill(ws, item, false, cx);
+}
+
+pub(crate) fn run_install_store_skill(
+    ws: &mut Workspace,
+    item: StoreSkillItem,
+    overwrite: bool,
     cx: &mut Context<Workspace>,
 ) {
     let id = item.id.clone();
@@ -3969,10 +4659,12 @@ fn install_store_skill_action(
                     }
                     skills::scan_central(&mut ws.store.store_mut().skills, &ws.paths);
                     ws.persist_store();
-                    ws.ui.toast(
-                        format!("技能 “{}” 安装成功！已添加至中央仓库", installed_name),
-                        false,
-                    );
+                    let msg = if overwrite {
+                        format!("技能 “{}” 已覆盖更新！", installed_name)
+                    } else {
+                        format!("技能 “{}” 安装成功！已添加至中央仓库", installed_name)
+                    };
+                    ws.ui.toast(msg, false);
                 }
                 Err(e) => {
                     ws.ui.toast(format!("安装失败: {e}"), true);
@@ -3984,35 +4676,78 @@ fn install_store_skill_action(
     .detach();
 }
 
-fn import_skill_dir(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+fn import_skill_dir(_ws: &mut Workspace, cx: &mut Context<Workspace>) {
     let weak = cx.entity().downgrade();
-    let paths = ws.paths.clone();
-    let settings = ws.store.store().skills.settings.clone();
 
     cx.spawn(async move |_this, cx| {
         let dialog = rfd::AsyncFileDialog::new().set_title("选择包含 SKILL.md 的目录");
         if let Some(folder) = dialog.pick_folder().await {
             let path = folder.path().to_path_buf();
-            let result = cx
-                .background_spawn(async move {
-                    skills::install_into_central(&settings, &paths, &path)
-                })
-                .await;
-
             let _ = weak.update(cx, |ws, cx| {
-                match result {
-                    Ok(name) => {
-                        skills::scan_central(&mut ws.store.store_mut().skills, &ws.paths);
-                        ws.persist_store();
-                        ws.ui.toast(format!("已导入技能 “{name}”"), false);
-                    }
-                    Err(e) => {
-                        ws.ui.toast(format!("导入失败: {e}"), true);
-                    }
+                let folder_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.trim_end_matches(skills::DISABLED_SUFFIX).to_string())
+                    .unwrap_or_default();
+                let conflicts = if folder_name.is_empty() {
+                    Vec::new()
+                } else {
+                    skills::find_existing_skill_conflicts(
+                        &ws.store.store().skills,
+                        &ws.paths,
+                        &[folder_name],
+                    )
+                };
+                if !conflicts.is_empty() {
+                    ws.ui.dismiss_confirm();
+                    ws.ui.confirm = Some(super::ConfirmState {
+                        title: ws.i18n.raw("技能已存在", "Skill Already Exists").to_string(),
+                        message: format_duplicate_skill_message(ws.i18n, &conflicts),
+                        action: super::ConfirmAction::OverwriteImportSkillDir { path },
+                    });
+                    cx.notify();
+                } else {
+                    run_import_skill_dir(ws, path, false, cx);
                 }
-                cx.notify();
             });
         }
+    })
+    .detach();
+}
+
+pub(crate) fn run_import_skill_dir(
+    ws: &mut Workspace,
+    path: std::path::PathBuf,
+    overwrite: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let weak = cx.entity().downgrade();
+    let paths = ws.paths.clone();
+    let settings = ws.store.store().skills.settings.clone();
+
+    cx.spawn(async move |_this, cx| {
+        let result = cx
+            .background_spawn(async move { skills::install_into_central(&settings, &paths, &path) })
+            .await;
+
+        let _ = weak.update(cx, |ws, cx| {
+            match result {
+                Ok(name) => {
+                    skills::scan_central(&mut ws.store.store_mut().skills, &ws.paths);
+                    ws.persist_store();
+                    let msg = if overwrite {
+                        format!("已覆盖导入技能 “{name}”")
+                    } else {
+                        format!("已导入技能 “{name}”")
+                    };
+                    ws.ui.toast(msg, false);
+                }
+                Err(e) => {
+                    ws.ui.toast(format!("导入失败: {e}"), true);
+                }
+            }
+            cx.notify();
+        });
     })
     .detach();
 }
@@ -4022,7 +4757,6 @@ fn install_from_zip_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
         return;
     }
     let weak = cx.entity().downgrade();
-    let paths = ws.paths.clone();
 
     cx.spawn(async move |_this, cx| {
         let dialog = rfd::AsyncFileDialog::new()
@@ -4030,42 +4764,95 @@ fn install_from_zip_action(ws: &mut Workspace, cx: &mut Context<Workspace>) {
             .add_filter("ZIP 压缩包 (*.zip)", &["zip"]);
         if let Some(file_handle) = dialog.pick_file().await {
             let zip_path = file_handle.path().to_path_buf();
-            let store = weak.update(cx, |ws, cx| {
-                if ws.ui.skills_busy {
-                    return None;
-                }
+            let _ = weak.update(cx, |ws, cx| {
                 ws.ui.skills_busy = true;
                 cx.notify();
-                let skills = ws.store.store().skills.clone();
-                Some((skills.clone(), skills))
             });
-            let Some((original, mut store)) = store.ok().flatten() else {
-                return;
-            };
-            let result = cx
-                .background_spawn(async move {
-                    skills::install_from_zip(&paths, &mut store, &zip_path)
-                        .map(|installed| (installed, store))
-                })
+            let zip_for_inspect = zip_path.clone();
+            let inspect_res = cx
+                .background_spawn(async move { skills::inspect_zip_skill_names(&zip_for_inspect) })
                 .await;
             let _ = weak.update(cx, |ws, cx| {
                 ws.ui.skills_busy = false;
-                match result {
-                    Ok((installed, store)) => {
-                        let _ = ws.store.update(|db| {
-                            merge_skill_snapshot(&mut db.skills, store, &original);
-                            skills::scan_central(&mut db.skills, &ws.paths);
-                        });
-                        ws.persist_store();
-                        let count = installed.len();
-                        let names = installed.join(", ");
-                        ws.ui.toast(format!("成功从 ZIP 安装 {count} 个技能: {names}"), false);
+                match inspect_res {
+                    Ok(candidate_names) => {
+                        let conflicts = skills::find_existing_skill_conflicts(
+                            &ws.store.store().skills,
+                            &ws.paths,
+                            &candidate_names,
+                        );
+                        if !conflicts.is_empty() {
+                            ws.ui.dismiss_confirm();
+                            ws.ui.confirm = Some(super::ConfirmState {
+                                title: ws
+                                    .i18n
+                                    .raw("存在重复技能", "Duplicate Skills Detected")
+                                    .to_string(),
+                                message: format_duplicate_skill_message(ws.i18n, &conflicts),
+                                action: super::ConfirmAction::OverwriteInstallSkillZip { zip_path },
+                            });
+                            cx.notify();
+                        } else {
+                            run_install_from_zip(ws, zip_path, false, cx);
+                        }
                     }
-                    Err(e) => ws.ui.toast(format!("ZIP 安装失败: {e}"), true),
+                    Err(e) => {
+                        ws.ui.toast(format!("ZIP 安装失败: {e}"), true);
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             });
         }
+    })
+    .detach();
+}
+
+pub(crate) fn run_install_from_zip(
+    ws: &mut Workspace,
+    zip_path: std::path::PathBuf,
+    overwrite: bool,
+    cx: &mut Context<Workspace>,
+) {
+    if ws.ui.skills_busy {
+        return;
+    }
+    ws.ui.skills_busy = true;
+    cx.notify();
+
+    let original = ws.store.store().skills.clone();
+    let mut store = original.clone();
+    let paths = ws.paths.clone();
+    let weak = cx.entity().downgrade();
+
+    cx.spawn(async move |_this, cx| {
+        let result = cx
+            .background_spawn(async move {
+                skills::install_from_zip(&paths, &mut store, &zip_path)
+                    .map(|installed| (installed, store))
+            })
+            .await;
+        let _ = weak.update(cx, |ws, cx| {
+            ws.ui.skills_busy = false;
+            match result {
+                Ok((installed, store)) => {
+                    let _ = ws.store.update(|db| {
+                        merge_skill_snapshot(&mut db.skills, store, &original);
+                        skills::scan_central(&mut db.skills, &ws.paths);
+                    });
+                    ws.persist_store();
+                    let count = installed.len();
+                    let names = installed.join(", ");
+                    let msg = if overwrite {
+                        format!("成功从 ZIP 覆盖安装 {count} 个技能: {names}")
+                    } else {
+                        format!("成功从 ZIP 安装 {count} 个技能: {names}")
+                    };
+                    ws.ui.toast(msg, false);
+                }
+                Err(e) => ws.ui.toast(format!("ZIP 安装失败: {e}"), true),
+            }
+            cx.notify();
+        });
     })
     .detach();
 }
@@ -4307,5 +5094,65 @@ fn check_and_update_all_action(ws: &mut Workspace, cx: &mut Context<Workspace>) 
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aitoolplus_core::skill_git::{ClonedGitSkillRepo, GitRepoSkillCandidate};
+
+    #[test]
+    fn test_should_auto_install_git_clone_rules() {
+        let make_clone = |requested_subpath: Option<&str>, subpaths: &[&str]| ClonedGitSkillRepo {
+            temp_dir: std::path::PathBuf::from("aitoolplus-git-skill-test"),
+            source_url: "https://github.com/OiAnthony/lark-suite".into(),
+            branch: Some("master".into()),
+            requested_subpath: requested_subpath.map(String::from),
+            candidates: subpaths
+                .iter()
+                .map(|sub| GitRepoSkillCandidate {
+                    name: "lark-suite".into(),
+                    subpath: (*sub).into(),
+                    description: None,
+                })
+                .collect(),
+        };
+
+        // Root URL whose SKILL.md lives in a subdirectory -> must open selection modal
+        assert!(!should_auto_install_git_clone(&make_clone(
+            None,
+            &["skills/lark-suite"],
+        )));
+        // Explicit tree subpath URL pointing directly to the skill -> auto-install
+        assert!(should_auto_install_git_clone(&make_clone(
+            Some("skills/lark-suite"),
+            &["skills/lark-suite"],
+        )));
+        // Root URL whose SKILL.md is directly at repository root -> auto-install
+        assert!(should_auto_install_git_clone(&make_clone(None, &[""])));
+        // Multi-skill repo -> must open selection modal
+        assert!(!should_auto_install_git_clone(&make_clone(
+            None,
+            &["skills/a", "skills/b"],
+        )));
+    }
+
+    #[test]
+    fn test_invert_selected_keys_behavior() {
+        let visible = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut selected: std::collections::HashSet<String> =
+            ["a".to_string(), "hidden".to_string()].into_iter().collect();
+
+        invert_selected_keys(&mut selected, &visible);
+        assert!(!selected.contains("a"));
+        assert!(selected.contains("b"));
+        assert!(selected.contains("c"));
+        assert!(selected.contains("hidden"));
+
+        invert_selected_keys(&mut selected, &visible);
+        assert!(selected.contains("a"));
+        assert!(!selected.contains("b"));
+        assert!(!selected.contains("c"));
+    }
 }
 

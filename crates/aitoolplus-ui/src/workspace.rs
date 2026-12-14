@@ -380,7 +380,7 @@ impl Workspace {
         }
 
         if std::env::var("AITOOLPLUS_OPEN_SKILL_GIT_MODAL").ok().as_deref() == Some("1") {
-            let git_input = cx.new(|cx| TextInput::new("https://github.com/owner/repo.git", cx));
+            let git_input = cx.new(|cx| TextInput::new("https://github.com/owner/repo 或 .../tree/branch/skills/xxx", cx));
             ws.ui.skill_git_modal = Some(git_input);
         }
 
@@ -2478,6 +2478,7 @@ impl Render for Workspace {
             let skill_editing_metadata = self.ui.skill_editing_metadata.clone();
             let skill_adding_tag = self.ui.skill_adding_tag.clone();
             let skill_git_modal = self.ui.skill_git_modal.clone();
+            let skill_multi_select_modal = self.ui.skill_multi_select_modal.clone();
             let skill_store_repo_manager_open = self.ui.skill_store_repo_manager_open;
             let selected_mcp_id = self.ui.selected_mcp_id.clone();
             let mcp_import_json = self.ui.mcp_import_json_modal.clone();
@@ -2553,6 +2554,11 @@ impl Render for Workspace {
             if let Some(input) = skill_git_modal {
                 out.push(pages::skills_page::render_skill_git_modal(
                     input, self, cx,
+                ));
+            }
+            if let Some(multi_modal) = skill_multi_select_modal {
+                out.push(pages::skills_page::render_skill_multi_select_modal(
+                    multi_modal, self, cx,
                 ));
             }
             if skill_store_repo_manager_open {

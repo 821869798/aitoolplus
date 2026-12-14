@@ -139,6 +139,34 @@ pub fn render_drop_indicator_line(t: &Theme) -> impl IntoElement {
         )
 }
 
+#[derive(Clone)]
+pub struct SkillMultiSelectItem {
+    pub key: String,
+    pub name: String,
+    pub subtitle: String,
+    pub description: Option<String>,
+    pub badge: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum SkillMultiSelectMode {
+    InstallFromGit {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+    },
+    BatchDelete,
+}
+
+#[derive(Clone)]
+pub struct SkillMultiSelectModalState {
+    pub title: String,
+    pub subtitle: String,
+    pub mode: SkillMultiSelectMode,
+    pub items: Vec<SkillMultiSelectItem>,
+    pub selected_keys: std::collections::HashSet<String>,
+    pub search_input: gpui::Entity<TextInput>,
+    pub busy: bool,
+}
+
 /// All transient UI state owned by the workspace.
 pub struct WorkspaceState {
     pub drag_reorder: Option<DragReorderState>,
@@ -277,9 +305,8 @@ pub struct WorkspaceState {
     pub skill_store_repo_manager_open: bool,
     pub skill_store_new_repo_url: gpui::Entity<TextInput>,
     pub skill_store_new_repo_branch: gpui::Entity<TextInput>,
-    pub skill_store_offset: usize,
-    pub skill_store_has_more: bool,
     pub skill_store_results: Vec<aitoolplus_core::skills::StoreSkillItem>,
+    pub skill_store_scroll_handle: gpui::UniformListScrollHandle,
     pub skill_store_loading: bool,
     pub skill_store_error: Option<String>,
     pub skill_store_query: String,
@@ -290,6 +317,7 @@ pub struct WorkspaceState {
     pub skill_editing_metadata: Option<(String, gpui::Entity<TextInput>, gpui::Entity<TextInput>)>,
     pub skill_adding_tag: Option<(String, gpui::Entity<TextInput>)>,
     pub skill_git_modal: Option<gpui::Entity<TextInput>>,
+    pub skill_multi_select_modal: Option<SkillMultiSelectModalState>,
     pub expanded_prompts: std::collections::HashSet<String>,
     pub pi_ms_initialized: bool,
     pub pi_ms_provider_input: gpui::Entity<TextInput>,
@@ -830,6 +858,20 @@ pub enum ConfirmAction {
     DeleteSession { tool: ToolId, id: String },
     DeleteMcp { id: String },
     DeleteSkill { id: String },
+    BatchDeleteSkills { ids: Vec<String> },
+    OverwriteGitSkills {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+        selected_subpaths: Vec<String>,
+    },
+    OverwriteStoreSkill {
+        item: aitoolplus_core::skills::StoreSkillItem,
+    },
+    OverwriteImportSkillDir {
+        path: std::path::PathBuf,
+    },
+    OverwriteInstallSkillZip {
+        zip_path: std::path::PathBuf,
+    },
     DeleteAntigravityAccount { id: String },
     DeleteAntigravitySession { session: aitoolplus_core::antigravity::AntigravitySessionMeta },
     DeleteModelPricing { model_id: String, display_name: String },
@@ -851,7 +893,7 @@ impl WorkspaceState {
         let prompt_search = cx.new(|cx| TextInput::new("搜索全局提示词…", cx));
         let mcp_search = cx.new(|cx| TextInput::new("搜索 MCP 服务器…", cx));
         let skill_search = cx.new(|cx| TextInput::new("搜索已安装 Skill…", cx));
-        let skill_store_search = cx.new(|cx| TextInput::new("搜索 skills.sh 技能库（例如：git, rust, claude, review...）", cx));
+        let skill_store_search = cx.new(|cx| TextInput::new("搜索 skills.sh 技能库（支持关键词、owner/repo 或 GitHub 链接）", cx));
         cx.subscribe(&skill_store_search, |this, _emitter, event: &crate::text_input::TextInputEvent, cx| {
             match event {
                 crate::text_input::TextInputEvent::Enter => {
@@ -861,8 +903,10 @@ impl WorkspaceState {
                 crate::text_input::TextInputEvent::Change(text) => {
                     if text.trim().is_empty() && !this.ui.skill_store_query.is_empty() {
                         this.ui.skill_store_query.clear();
+                        this.ui.skill_store_loading = false;
                         this.ui.skill_store_error = None;
                         this.ui.skill_store_results = aitoolplus_core::skills::curated_skills();
+                        this.ui.skill_store_scroll_handle.scroll_to_item(0, gpui::ScrollStrategy::Top);
                         cx.notify();
                     }
                 }
@@ -1213,9 +1257,8 @@ impl WorkspaceState {
             skill_store_repo_manager_open: false,
             skill_store_new_repo_url,
             skill_store_new_repo_branch,
-            skill_store_offset: 0,
-            skill_store_has_more: false,
             skill_store_results: vec![],
+            skill_store_scroll_handle: gpui::UniformListScrollHandle::new(),
             skill_store_loading: false,
             skill_store_error: None,
             skill_store_query: String::new(),
@@ -1226,6 +1269,7 @@ impl WorkspaceState {
             skill_editing_metadata: None,
             skill_adding_tag: None,
             skill_git_modal: None,
+            skill_multi_select_modal: None,
             expanded_prompts: std::collections::HashSet::new(),
             pi_dropdown_open: None,
             pi_dropdown_typing: false,
@@ -1534,10 +1578,30 @@ impl WorkspaceState {
         self.s3_inputs.as_ref().expect("s3 inputs initialized")
     }
 
+    pub fn close_skill_multi_select_modal(&mut self) {
+        if let Some(modal) = self.skill_multi_select_modal.take() {
+            if !modal.busy {
+                if let SkillMultiSelectMode::InstallFromGit { cloned } = modal.mode {
+                    aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+                }
+            }
+        }
+    }
+
+    pub fn dismiss_confirm(&mut self) {
+        if let Some(confirm) = self.confirm.take() {
+            if let ConfirmAction::OverwriteGitSkills { cloned, .. } = confirm.action {
+                aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+            }
+        }
+    }
+
     pub fn on_page_change(&mut self, page: Page, _cx: &mut Context<Workspace>) {
         self.toast = None;
+        self.dismiss_confirm();
         self.session_cleanup_dialog = None;
         self.skill_git_modal = None;
+        self.close_skill_multi_select_modal();
         self.skill_store_repo_manager_open = false;
         self.selected_mcp_id = None;
         self.mcp_import_json_modal = None;
@@ -1573,6 +1637,7 @@ impl WorkspaceState {
             || self.skill_editing_metadata.is_some()
             || self.skill_adding_tag.is_some()
             || self.skill_git_modal.is_some()
+            || self.skill_multi_select_modal.is_some()
             || self.skill_store_repo_manager_open
             || self.selected_mcp_id.is_some()
             || self.mcp_import_json_modal.is_some()
@@ -1602,6 +1667,7 @@ impl WorkspaceState {
             || self.skill_editing_metadata.is_some()
             || self.skill_adding_tag.is_some()
             || self.skill_git_modal.is_some()
+            || self.skill_multi_select_modal.is_some()
             || self.skill_store_repo_manager_open
             || self.mcp_import_json_modal.is_some()
             || self.mcp_import_existing_modal
@@ -1621,7 +1687,7 @@ impl WorkspaceState {
         self.provider_dialog = None;
         self.prompt_dialog = None;
         self.mcp_dialog = None;
-        self.confirm = None;
+        self.dismiss_confirm();
         self.rename_dialog = None;
         self.session_cleanup_dialog = None;
         self.backup_rename_dialog = None;
@@ -1631,6 +1697,7 @@ impl WorkspaceState {
         self.skill_editing_metadata = None;
         self.skill_adding_tag = None;
         self.skill_git_modal = None;
+        self.close_skill_multi_select_modal();
         self.skill_store_repo_manager_open = false;
         self.selected_mcp_id = None;
         self.mcp_import_json_modal = None;
@@ -1975,7 +2042,13 @@ pub fn render_confirm_dialog(
         action,
     } = state;
     let i = ws.i18n;
-    let danger_label = i.t("pages.delete");
+    let confirm_label = match &action {
+        ConfirmAction::OverwriteGitSkills { .. }
+        | ConfirmAction::OverwriteStoreSkill { .. }
+        | ConfirmAction::OverwriteImportSkillDir { .. }
+        | ConfirmAction::OverwriteInstallSkillZip { .. } => i.raw("覆盖安装", "Overwrite"),
+        _ => i.t("pages.delete"),
+    };
     let cancel_label = i.t("pages.cancel");
 
     let body = div()
@@ -2000,13 +2073,13 @@ pub fn render_confirm_dialog(
                     &t,
                     cx,
                     |ws, _, _, cx| {
-                        ws.ui.confirm = None;
+                        ws.ui.dismiss_confirm();
                         cx.notify();
                     },
                 ))
                 .child(button_l(
                     "confirm-ok",
-                    danger_label,
+                    confirm_label,
                     ButtonVariant::Danger,
                     &t,
                     cx,
@@ -2018,7 +2091,7 @@ pub fn render_confirm_dialog(
         );
 
     modal_scaffold_sized(&t, &title, px(420.0), None, body.into_any_element(), cx, |ws, _, _, cx| {
-        ws.ui.confirm = None;
+        ws.ui.dismiss_confirm();
         cx.notify();
     })
 }
@@ -2574,27 +2647,71 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
         }
         ConfirmAction::DeleteSkill { id } => {
             let mut store = ws.store.store().skills.clone();
-            let settings = store.settings.clone();
-            if let Some(pos) = store.skills.iter().position(|s| s.id == id) {
-                let mut skill = store.skills[pos].clone();
-                for tool in aitoolplus_core::skills::skills_tools().iter().copied() {
-                    let _ = aitoolplus_core::skills::remove_skill_from_tool(&settings, &ws.paths, &mut skill, tool);
+            let deleted = aitoolplus_core::skills::delete_skills_by_ids(
+                &mut store,
+                &ws.paths,
+                &[id.clone()],
+            );
+            if !deleted.is_empty() {
+                if ws.ui.selected_skill_id.as_deref() == Some(id.as_str()) {
+                    ws.ui.selected_skill_id = None;
                 }
-                let repo = aitoolplus_core::skills::central_repo_path(&settings, &ws.paths);
-                let skill_dir = repo.join(&skill.central_path);
-                if skill_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&skill_dir);
-                }
-                aitoolplus_core::skills::remove_skill_from_agents_lockfile(
-                    &ws.paths,
-                    &skill.central_path,
-                );
-                aitoolplus_core::skills::delete(&mut store, &id);
                 let _ = ws.store.update(|db| db.skills = store);
                 ws.persist_store();
                 let msg = i.t("pages.skill_deleted").to_string();
                 ws.ui.toast(msg, false);
             }
+        }
+        ConfirmAction::BatchDeleteSkills { ids } => {
+            let mut store = ws.store.store().skills.clone();
+            let deleted = aitoolplus_core::skills::delete_skills_by_ids(
+                &mut store,
+                &ws.paths,
+                &ids,
+            );
+            if !deleted.is_empty() {
+                if let Some(selected) = ws.ui.selected_skill_id.as_deref() {
+                    if ids.iter().any(|id| id == selected) {
+                        ws.ui.selected_skill_id = None;
+                    }
+                }
+                let _ = ws.store.update(|db| db.skills = store);
+                ws.persist_store();
+                let count = deleted.len();
+                let msg = i
+                    .raw(
+                        &format!("已批量删除 {count} 个技能"),
+                        &format!("Deleted {count} skills"),
+                    )
+                    .to_string();
+                ws.ui.toast(msg, false);
+            } else {
+                let msg = i
+                    .raw("未找到可删除的技能", "No matching skills to delete")
+                    .to_string();
+                ws.ui.toast(msg, true);
+            }
+        }
+        ConfirmAction::OverwriteGitSkills {
+            cloned,
+            selected_subpaths,
+        } => {
+            crate::pages::skills_page::execute_install_git_candidates(
+                ws,
+                cloned,
+                selected_subpaths,
+                true,
+                cx,
+            );
+        }
+        ConfirmAction::OverwriteStoreSkill { item } => {
+            crate::pages::skills_page::run_install_store_skill(ws, item, true, cx);
+        }
+        ConfirmAction::OverwriteImportSkillDir { path } => {
+            crate::pages::skills_page::run_import_skill_dir(ws, path, true, cx);
+        }
+        ConfirmAction::OverwriteInstallSkillZip { zip_path } => {
+            crate::pages::skills_page::run_install_from_zip(ws, zip_path, true, cx);
         }
         ConfirmAction::DeleteAntigravityAccount { id } => {
             if let Some(mut store) = ws.ui.antigravity_store.clone() {
@@ -2818,21 +2935,143 @@ pub fn render_page(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::Any
     }
 }
 
-/// 打开路径（文件夹或文件所在目录）：调用系统默认文件管理器（支持 Directory Opus、Total Commander、系统默认资源管理器等）
+#[cfg(target_os = "windows")]
+fn normalize_path_for_shell(path: &std::path::Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    std::path::PathBuf::from(trimmed.replace('/', "\\"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normalize_path_for_shell(path: &std::path::Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
+#[cfg(target_os = "windows")]
+struct ComStaGuard {
+    initialized: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self {
+            initialized: hr.is_ok(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+fn spawn_file_manager_worker(task: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("open-file-manager".to_string())
+        .spawn(move || {
+            if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
+                tracing::error!("打开文件管理器后台线程异常: {:?}", err);
+            }
+        });
+}
+
+/// 打开目录（若目录不存在则先在后台尝试创建），避免在 GPUI UI 线程同步调用 Shell API 导致消息重入崩溃
+pub fn open_dir_ensuring_exists(path: impl AsRef<std::path::Path>) {
+    let p = path.as_ref().to_path_buf();
+    spawn_file_manager_worker(move || {
+        if let Err(err) = std::fs::create_dir_all(&p) {
+            tracing::warn!("创建目录失败: path={} err={}", p.display(), err);
+        }
+        open_path_in_default_manager_blocking(&p);
+    });
+}
+
+/// 打开路径（文件夹或文件所在目录）：在独立后台线程调用系统默认文件管理器（支持 Directory Opus、Total Commander、系统默认资源管理器等）
 pub fn open_path_in_default_manager(path: impl AsRef<std::path::Path>) {
-    let p = path.as_ref();
-    if !p.exists() {
+    let p = path.as_ref().to_path_buf();
+    spawn_file_manager_worker(move || {
+        open_path_in_default_manager_blocking(&p);
+    });
+}
+
+fn open_path_in_default_manager_blocking(path: &std::path::Path) {
+    let normalized = normalize_path_for_shell(path);
+    if !normalized.exists() {
+        tracing::warn!("无法打开不存在的路径: {}", normalized.display());
         return;
     }
-    if p.is_dir() {
-        if opener::open(p).is_err() {
+
+    #[cfg(target_os = "windows")]
+    let _com = ComStaGuard::enter();
+
+    if normalized.is_dir() {
+        if let Err(err) = opener::open(&normalized) {
+            tracing::warn!(
+                "默认方式打开目录失败，尝试资源管理器: path={} err={}",
+                normalized.display(),
+                err
+            );
             #[cfg(target_os = "windows")]
-            let _ = std::process::Command::new("explorer").arg(p).spawn();
+            if let Err(spawn_err) = std::process::Command::new("explorer").arg(&normalized).spawn()
+            {
+                tracing::warn!(
+                    "explorer 打开目录失败: path={} err={}",
+                    normalized.display(),
+                    spawn_err
+                );
+            }
         }
-    } else {
-        if opener::reveal(p).is_err() {
-            #[cfg(target_os = "windows")]
-            let _ = std::process::Command::new("explorer").args(["/select,", &p.to_string_lossy()]).spawn();
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // opener::reveal 在 Windows 上使用 MTA + SHOpenFolderAndSelectItems 并 .join().expect()，
+        // 遇到第三方壳扩展/特定环境容易崩溃；改用独立进程 explorer /select,，失败再回退打开父目录
+        if let Err(err) = std::process::Command::new("explorer")
+            .arg("/select,")
+            .arg(&normalized)
+            .spawn()
+        {
+            tracing::warn!(
+                "explorer /select, 定位文件失败，回退打开父目录: path={} err={}",
+                normalized.display(),
+                err
+            );
+            if let Some(parent) = normalized.parent() {
+                let _ = opener::open(parent);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Err(err) = opener::reveal(&normalized) {
+            tracing::warn!(
+                "默认方式定位文件失败，回退打开父目录: path={} err={}",
+                normalized.display(),
+                err
+            );
+            if let Some(parent) = normalized.parent() {
+                let _ = opener::open(parent);
+            }
         }
     }
 }
@@ -2840,6 +3079,32 @@ pub fn open_path_in_default_manager(path: impl AsRef<std::path::Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_normalize_path_for_shell() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new(r"\\?\C:\Users\demo/.agents\skills")),
+                std::path::PathBuf::from(r"C:\Users\demo\.agents\skills")
+            );
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new(r"\\?\UNC\server\share\skills")),
+                std::path::PathBuf::from(r"\\server\share\skills")
+            );
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new(r"D:/foo/bar")),
+                std::path::PathBuf::from(r"D:\foo\bar")
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new("/tmp/skills")),
+                std::path::PathBuf::from("/tmp/skills")
+            );
+        }
+    }
 
     #[test]
     fn test_confirm_state_clone() {
