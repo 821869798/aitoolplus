@@ -432,7 +432,6 @@ pub struct WorkspaceState {
     pub usage_has_auto_scanned: bool,
     pub antigravity_last_sync_at: Option<std::time::Instant>,
     pub usage_summary: Option<aitoolplus_core::usage::UsageSummary>,
-    pub usage_apps_summary: Vec<aitoolplus_core::usage::UsageSummaryByApp>,
     pub usage_trends: Vec<aitoolplus_core::usage::DailyStats>,
     pub usage_provider_stats: Vec<aitoolplus_core::usage::ProviderStats>,
     /// Every source in the current app and date range. The filter must not shrink this list.
@@ -562,7 +561,7 @@ pub enum UsageRangePreset {
     Today,
     Days7,
     Days30,
-    All,
+    Months6,
 }
 
 impl UsageRangePreset {
@@ -571,7 +570,7 @@ impl UsageRangePreset {
             Self::Today => i18n.t("pages.today"),
             Self::Days7 => i18n.t("pages.k_7_days"),
             Self::Days30 => i18n.t("pages.k_30_days"),
-            Self::All => i18n.t("pages.all_time"),
+            Self::Months6 => i18n.t("pages.k_6_months"),
         }
     }
 
@@ -588,7 +587,15 @@ impl UsageRangePreset {
             }
             Self::Days7 => (Some(end_ts - 7 * 86400), Some(end_ts)),
             Self::Days30 => (Some(end_ts - 30 * 86400), Some(end_ts)),
-            Self::All => (None, None),
+            Self::Months6 => {
+                let start_date = now.date_naive() - chrono::Duration::days(26 * 7 - 1);
+                let start = start_date
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|naive| chrono::TimeZone::from_local_datetime(&chrono::Local, &naive).single())
+                    .map(|dt| dt.timestamp())
+                    .unwrap_or(end_ts - 182 * 86400);
+                (Some(start), Some(end_ts))
+            }
         }
     }
 }
@@ -1373,7 +1380,6 @@ impl WorkspaceState {
             usage_has_auto_scanned: false,
             antigravity_last_sync_at: None,
             usage_summary: None,
-            usage_apps_summary: Vec::new(),
             usage_trends: Vec::new(),
             usage_provider_stats: Vec::new(),
             usage_provider_options: Vec::new(),

@@ -753,9 +753,9 @@ pages:
   request_logs:
     zh-CN: 请求日志
     en: Request Logs
-  all_time:
-    zh-CN: 全部
-    en: All Time
+  k_6_months:
+    zh-CN: 近 6 个月
+    en: 6 Months
   k_30_days:
     zh-CN: 近 30 天
     en: 30 Days
@@ -3273,9 +3273,9 @@ usage:
   cost_2:
     zh-CN: 成本
     en: Cost
-  all_time:
-    zh-CN: 全部
-    en: All Time
+  k_6_months:
+    zh-CN: 近 6 个月
+    en: 6 Months
   k_30_days:
     zh-CN: 近 30 天
     en: 30 Days

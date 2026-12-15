@@ -2629,14 +2629,7 @@ impl Render for Workspace {
 }
 
 struct UsageSnapshot {
-    summary: Option<aitoolplus_core::usage::UsageSummary>,
-    apps: Option<Vec<aitoolplus_core::usage::UsageSummaryByApp>>,
-    trends: Option<Vec<aitoolplus_core::usage::DailyStats>>,
-    providers: Option<Vec<aitoolplus_core::usage::ProviderStats>>,
-    provider_options: Option<Vec<aitoolplus_core::usage::ProviderStats>>,
-    models: Option<Vec<aitoolplus_core::usage::ModelStats>>,
-    model_options: Option<Vec<aitoolplus_core::usage::ModelStats>>,
-    logs: Option<aitoolplus_core::usage::PaginatedLogs>,
+    dashboard: Option<aitoolplus_core::usage::DashboardUsageStats>,
     pricing: Option<Vec<aitoolplus_core::usage::ModelPricingInfo>>,
     configs: Option<Vec<aitoolplus_core::usage::AppPricingConfig>>,
     unpriced_models: Option<Vec<String>>,
@@ -2688,6 +2681,9 @@ impl Workspace {
         let model = self.ui.usage_model_filter.clone();
         let status_code = self.ui.usage_status_filter;
         let page = self.ui.usage_page;
+        let load_pricing_tables = self.ui.usage_pricing.is_empty()
+            || self.ui.usage_subtab == pages::UsageSubTab::Pricing;
+        let load_unpriced = self.ui.usage_subtab == pages::UsageSubTab::Pricing;
         self.ui.usage_refresh_gen = self.ui.usage_refresh_gen.wrapping_add(1);
         let generation = self.ui.usage_refresh_gen;
         self.ui.usage_refreshing = true;
@@ -2700,90 +2696,36 @@ impl Workspace {
                     let allowed = Some(allowed_apps.as_slice());
                     let provider = provider_name.as_deref();
                     let model_filter = model.as_deref();
-                    let providers = db
-                        .get_provider_stats_scoped(
+                    let dashboard = db
+                        .get_dashboard_stats_scoped(
                             start_ts,
                             end_ts,
                             app,
                             allowed,
                             provider,
                             model_filter,
+                            status_code,
+                            page,
+                            20,
                         )
                         .ok();
-                    let provider_options = if provider.is_none() && model_filter.is_none() {
-                        providers.clone()
-                    } else {
-                        db.get_provider_stats_scoped(start_ts, end_ts, app, allowed, None, None)
-                            .ok()
-                    };
-                    let models = db
-                        .get_model_stats_scoped(
-                            start_ts,
-                            end_ts,
-                            app,
-                            allowed,
-                            provider,
-                            model_filter,
-                        )
-                        .ok();
-                    let model_options = if model_filter.is_none() {
-                        models.clone()
-                    } else {
-                        db.get_model_stats_scoped(start_ts, end_ts, app, allowed, provider, None)
-                            .ok()
-                    };
                     UsageSnapshot {
-                        summary: db
-                            .get_usage_summary_scoped(
-                                start_ts,
-                                end_ts,
-                                app,
-                                allowed,
-                                provider,
-                                model_filter,
-                            )
-                            .ok(),
-                        apps: db
-                            .get_usage_summary_by_app_scoped(
-                                start_ts,
-                                end_ts,
-                                allowed,
-                                provider,
-                                model_filter,
-                            )
-                            .ok(),
-                        trends: db
-                            .get_daily_trends_scoped(
-                                start_ts,
-                                end_ts,
-                                app,
-                                allowed,
-                                provider,
-                                model_filter,
-                            )
-                            .ok(),
-                        providers,
-                        provider_options,
-                        models,
-                        model_options,
-                        logs: db
-                            .get_request_logs(
-                                &aitoolplus_core::usage::LogFilters {
-                                    app_type,
-                                    allowed_apps: Some(allowed_apps),
-                                    provider_name,
-                                    model,
-                                    status_code,
-                                    start_date: start_ts,
-                                    end_date: end_ts,
-                                },
-                                page,
-                                20,
-                            )
-                            .ok(),
-                        pricing: db.get_model_pricing().ok(),
-                        configs: db.get_app_pricing_configs().ok(),
-                        unpriced_models: db.get_unpriced_used_models().ok(),
+                        dashboard,
+                        pricing: if load_pricing_tables {
+                            db.get_model_pricing().ok()
+                        } else {
+                            None
+                        },
+                        configs: if load_pricing_tables {
+                            db.get_app_pricing_configs().ok()
+                        } else {
+                            None
+                        },
+                        unpriced_models: if load_unpriced {
+                            db.get_unpriced_used_models().ok()
+                        } else {
+                            None
+                        },
                     }
                 })
                 .await;
@@ -2798,36 +2740,21 @@ impl Workspace {
                     ws.refresh_usage_data(cx);
                     return;
                 }
-                if snap.summary.is_none() && ws.ui.usage_summary.is_none() {
+                if snap.dashboard.is_none() && ws.ui.usage_summary.is_none() {
                     ws.ui.usage_load_failed = true;
                     ws.ui.toast("用量统计查询失败，请稍后重试".to_string(), true);
                     cx.notify();
                     return;
                 }
                 ws.ui.usage_load_failed = false;
-                if let Some(summary) = snap.summary {
-                    ws.ui.usage_summary = Some(summary);
-                }
-                if let Some(apps) = snap.apps {
-                    ws.ui.usage_apps_summary = apps;
-                }
-                if let Some(trends) = snap.trends {
-                    ws.ui.usage_trends = trends;
-                }
-                if let Some(provs) = snap.providers {
-                    ws.ui.usage_provider_stats = provs;
-                }
-                if let Some(options) = snap.provider_options {
-                    ws.ui.usage_provider_options = options;
-                }
-                if let Some(models) = snap.models {
-                    ws.ui.usage_model_stats = models;
-                }
-                if let Some(options) = snap.model_options {
-                    ws.ui.usage_model_options = options;
-                }
-                if let Some(logs) = snap.logs {
-                    ws.ui.usage_logs = logs;
+                if let Some(d) = snap.dashboard {
+                    ws.ui.usage_summary = Some(d.summary);
+                    ws.ui.usage_trends = d.trends;
+                    ws.ui.usage_provider_stats = d.providers;
+                    ws.ui.usage_provider_options = d.provider_options;
+                    ws.ui.usage_model_stats = d.models;
+                    ws.ui.usage_model_options = d.model_options;
+                    ws.ui.usage_logs = d.logs;
                 }
                 if let Some(pricing) = snap.pricing {
                     ws.ui.usage_pricing = pricing;

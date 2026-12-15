@@ -127,6 +127,18 @@ pub struct PaginatedLogs {
     pub page_size: u32,
 }
 
+/// Combined usage dashboard snapshot computed in a single database pass.
+#[derive(Debug, Clone)]
+pub struct DashboardUsageStats {
+    pub summary: UsageSummary,
+    pub trends: Vec<DailyStats>,
+    pub providers: Vec<ProviderStats>,
+    pub provider_options: Vec<ProviderStats>,
+    pub models: Vec<ModelStats>,
+    pub model_options: Vec<ModelStats>,
+    pub logs: PaginatedLogs,
+}
+
 /// Model pricing record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1004,7 +1016,6 @@ impl UsageDb {
                     strftime('%Y-%m-%d', created_at, 'unixepoch', 'localtime') as day_str,
                     COUNT(*),
                     COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
-                    COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0),
                     COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cache_creation_tokens), 0),
@@ -1018,59 +1029,332 @@ impl UsageDb {
             let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
             let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备趋势查询失败: {e}"))?;
 
-            let mut map: std::collections::HashMap<String, DailyStats> = std::collections::HashMap::new();
+            let mut day_map: std::collections::HashMap<chrono::NaiveDate, TrendAccum> =
+                std::collections::HashMap::with_capacity(day_count.min(256));
             let rows = stmt.query_map(param_refs.as_slice(), |row| {
                 let day_str: String = row.get(0)?;
                 let request_count: i64 = row.get(1)?;
                 let total_cost: f64 = row.get(2)?;
-                let total_tokens: i64 = row.get(3)?;
-                let total_input_tokens: i64 = row.get(4)?;
-                let total_output_tokens: i64 = row.get(5)?;
-                let total_cache_creation_tokens: i64 = row.get(6)?;
-                let total_cache_read_tokens: i64 = row.get(7)?;
+                let total_input_tokens: i64 = row.get(3)?;
+                let total_output_tokens: i64 = row.get(4)?;
+                let total_cache_creation_tokens: i64 = row.get(5)?;
+                let total_cache_read_tokens: i64 = row.get(6)?;
 
-                Ok((day_str, DailyStats {
-                    date: String::new(),
-                    request_count: request_count as u64,
-                    total_cost: format!("{total_cost:.6}"),
-                    total_tokens: total_tokens as u64,
-                    total_input_tokens: total_input_tokens as u64,
-                    total_output_tokens: total_output_tokens as u64,
-                    total_cache_creation_tokens: total_cache_creation_tokens as u64,
-                    total_cache_read_tokens: total_cache_read_tokens as u64,
-                }))
+                Ok((
+                    day_str,
+                    TrendAccum {
+                        req: request_count as u64,
+                        cost: total_cost,
+                        inp: total_input_tokens as u64,
+                        out: total_output_tokens as u64,
+                        cc: total_cache_creation_tokens as u64,
+                        cr: total_cache_read_tokens as u64,
+                    },
+                ))
             }).map_err(|e| format!("执行趋势查询失败: {e}"))?;
 
             for r in rows {
-                if let Ok((d, stat)) = r {
-                    map.insert(d, stat);
+                if let Ok((d, acc)) = r {
+                    if let Ok(nd) = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
+                        day_map.insert(nd, acc);
+                    }
                 }
             }
 
-            let mut list = Vec::with_capacity(day_count);
-            let mut cur = start_day;
-            while cur <= end_day {
-                let date = cur.format("%Y-%m-%d").to_string();
-                if let Some(mut stat) = map.remove(&date) {
-                    stat.date = date;
-                    list.push(stat);
-                } else {
-                    list.push(DailyStats {
-                        date,
-                        request_count: 0,
-                        total_cost: "0.000000".to_string(),
-                        total_tokens: 0,
-                        total_input_tokens: 0,
-                        total_output_tokens: 0,
-                        total_cache_creation_tokens: 0,
-                        total_cache_read_tokens: 0,
-                    });
-                }
-                if cur == end_day { break; }
-                cur = cur.succ_opt().unwrap_or(cur);
-            }
-            Ok(list)
+            Ok(build_day_or_week_trends(start_day, end_day, &day_map))
         }
+    }
+
+    /// Compute dashboard summary, trends, provider/model stats (plus option pools), and paginated logs
+    /// using a single read-only SQLite connection and one grouped table scan.
+    pub fn get_dashboard_stats_scoped(
+        &self,
+        start_date: Option<i64>,
+        end_date: Option<i64>,
+        app_type: Option<&str>,
+        allowed_apps: Option<&[String]>,
+        provider_name: Option<&str>,
+        model: Option<&str>,
+        status_code: Option<u16>,
+        page: u32,
+        page_size: u32,
+    ) -> Result<DashboardUsageStats, String> {
+        let conn = self.connect_readonly()?;
+
+        let now_ts = Local::now().timestamp();
+        let end_ts = end_date.unwrap_or(now_ts);
+        let start_ts = match start_date {
+            Some(s) => s,
+            None => {
+                let (min_where, min_params) = build_usage_where(
+                    None,
+                    end_date,
+                    app_type,
+                    allowed_apps,
+                    provider_name,
+                    model,
+                    None,
+                );
+                let min_sql = format!("SELECT MIN(created_at) FROM proxy_request_logs {min_where}");
+                let min_refs: Vec<&dyn rusqlite::ToSql> =
+                    min_params.iter().map(|p| p.as_ref()).collect();
+                let min_ts: Option<i64> = conn
+                    .query_row(&min_sql, min_refs.as_slice(), |row| row.get(0))
+                    .ok()
+                    .flatten();
+                min_ts.unwrap_or_else(|| end_ts - 30 * 86400)
+            }
+        };
+        let duration = end_ts - start_ts;
+        let is_hourly = duration <= 24 * 3600;
+
+        // Query once across (start_date, end_date, app_type, allowed_apps) without provider/model
+        // filters so one scan builds option pools and all filtered aggregations.
+        let (where_clause, params_vec) = build_usage_where(
+            start_date,
+            end_date,
+            app_type,
+            allowed_apps,
+            None,
+            None,
+            None,
+        );
+        let sql = format!(
+            "SELECT
+                created_at / 900 as q_bucket,
+                provider_id,
+                COALESCE(NULLIF(pricing_model, ''), model) as effective_model,
+                model,
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0),
+                COALESCE(SUM(latency_ms), 0)
+             FROM proxy_request_logs
+             {where_clause}
+             GROUP BY q_bucket, provider_id, effective_model, model"
+        );
+
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("准备仪表盘聚合查询失败: {e}"))?;
+
+        let mut summary_req: u64 = 0;
+        let mut summary_succ: u64 = 0;
+        let mut summary_cost: f64 = 0.0;
+        let mut summary_in: u64 = 0;
+        let mut summary_out: u64 = 0;
+        let mut summary_cc: u64 = 0;
+        let mut summary_cr: u64 = 0;
+
+        let mut prov_opts: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut prov_filtered: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut model_opts: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut model_filtered: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut hour_map: std::collections::HashMap<String, TrendAccum> =
+            std::collections::HashMap::new();
+        let mut day_map: std::collections::HashMap<chrono::NaiveDate, TrendAccum> =
+            std::collections::HashMap::new();
+
+        // Cache last q_bucket -> local DateTime so adjacent rows avoid repeated tz lookups.
+        let mut cached_qb: Option<(i64, chrono::NaiveDate, String)> = None;
+
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, i64>(7)? as u64,
+                    row.get::<_, i64>(8)? as u64,
+                    row.get::<_, i64>(9)? as u64,
+                    row.get::<_, i64>(10)? as u64,
+                    row.get::<_, i64>(11)? as u64,
+                ))
+            })
+            .map_err(|e| format!("执行仪表盘聚合查询失败: {e}"))?;
+
+        for row in rows {
+            let (qb, prov_id, eff_model, raw_model, req, succ, cost, inp, out, cc, cr, lat) =
+                match row {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+
+            let add_group = |map: &mut std::collections::HashMap<String, GroupAccum>, key: &str| {
+                let entry = map.entry(key.to_string()).or_default();
+                entry.req += req;
+                entry.succ += succ;
+                entry.cost += cost;
+                entry.tokens += inp + out + cr;
+                entry.latency_sum += lat;
+            };
+
+            add_group(&mut prov_opts, &prov_id);
+
+            if provider_name.is_none_or(|p| p == prov_id) {
+                add_group(&mut model_opts, &eff_model);
+
+                if model.is_none_or(|m| m == raw_model) {
+                    summary_req += req;
+                    summary_succ += succ;
+                    summary_cost += cost;
+                    summary_in += inp;
+                    summary_out += out;
+                    summary_cc += cc;
+                    summary_cr += cr;
+
+                    add_group(&mut prov_filtered, &prov_id);
+                    add_group(&mut model_filtered, &eff_model);
+
+                    let ts = qb * 900;
+                    if ts >= start_ts && ts <= end_ts {
+                        let (nd, hour_str) = match &cached_qb {
+                            Some((prev_qb, prev_nd, prev_hr)) if *prev_qb == qb => {
+                                (*prev_nd, prev_hr.clone())
+                            }
+                            _ => {
+                                let dt = Local
+                                    .timestamp_opt(ts, 0)
+                                    .earliest()
+                                    .unwrap_or_else(Local::now);
+                                let nd = dt.date_naive();
+                                let hr = if is_hourly {
+                                    dt.format("%Y-%m-%dT%H:00:00").to_string()
+                                } else {
+                                    String::new()
+                                };
+                                cached_qb = Some((qb, nd, hr.clone()));
+                                (nd, hr)
+                            }
+                        };
+                        let acc = TrendAccum { req, cost, inp, out, cc, cr };
+                        if is_hourly {
+                            hour_map.entry(hour_str).or_default().add(acc);
+                        } else {
+                            day_map.entry(nd).or_default().add(acc);
+                        }
+                    }
+                }
+            }
+        }
+
+        let success_rate = if summary_req > 0 {
+            (summary_succ as f32 / summary_req as f32) * 100.0
+        } else {
+            0.0
+        };
+        let real_total = summary_in + summary_out + summary_cc + summary_cr;
+        let cacheable = (summary_in + summary_cc + summary_cr) as f64;
+        let cache_hit_rate = if cacheable > 0.0 {
+            (summary_cr as f64) / cacheable
+        } else {
+            0.0
+        };
+        let summary = UsageSummary {
+            total_requests: summary_req,
+            total_cost: format!("{summary_cost:.6}"),
+            total_input_tokens: summary_in,
+            total_output_tokens: summary_out,
+            total_cache_creation_tokens: summary_cc,
+            total_cache_read_tokens: summary_cr,
+            success_rate,
+            real_total_tokens: real_total,
+            cache_hit_rate,
+        };
+
+        let trends = if is_hourly {
+            let bucket_seconds: i64 = 3600;
+            let bucket_count = if duration <= 0 {
+                1
+            } else {
+                ((duration + bucket_seconds - 1) / bucket_seconds).max(1)
+            };
+            let mut list = Vec::with_capacity(bucket_count as usize);
+            for i in 0..bucket_count {
+                let bucket_ts = start_ts + i * bucket_seconds;
+                let date = if let Some(dt) = Local.timestamp_opt(bucket_ts, 0).earliest() {
+                    dt.format("%Y-%m-%dT%H:00:00").to_string()
+                } else {
+                    format!("{bucket_ts}")
+                };
+                if let Some(acc) = hour_map.remove(&date) {
+                    list.push(acc.into_daily_stats(date));
+                } else {
+                    list.push(TrendAccum::default().into_daily_stats(date));
+                }
+            }
+            list
+        } else {
+            let start_day = Local
+                .timestamp_opt(start_ts, 0)
+                .earliest()
+                .unwrap_or_else(Local::now)
+                .date_naive();
+            let end_day = Local
+                .timestamp_opt(end_ts, 0)
+                .earliest()
+                .unwrap_or_else(Local::now)
+                .date_naive();
+            build_day_or_week_trends(start_day, end_day, &day_map)
+        };
+
+        let providers = finalize_provider_stats(prov_filtered);
+        let provider_options = if provider_name.is_none() && model.is_none() {
+            providers.clone()
+        } else {
+            finalize_provider_stats(prov_opts)
+        };
+
+        let models = finalize_model_stats(model_filtered);
+        let model_options = if model.is_none() {
+            models.clone()
+        } else {
+            finalize_model_stats(model_opts)
+        };
+
+        let known_total = if status_code.is_none() {
+            Some(summary.total_requests.min(u32::MAX as u64) as u32)
+        } else {
+            None
+        };
+        let logs = query_request_logs_on_conn(
+            &conn,
+            &LogFilters {
+                app_type: app_type.map(str::to_string),
+                allowed_apps: allowed_apps.map(|s| s.to_vec()),
+                provider_name: provider_name.map(str::to_string),
+                model: model.map(str::to_string),
+                status_code,
+                start_date,
+                end_date,
+            },
+            page,
+            page_size,
+            known_total,
+        )?;
+
+        Ok(DashboardUsageStats {
+            summary,
+            trends,
+            providers,
+            provider_options,
+            models,
+            model_options,
+            logs,
+        })
     }
 
     /// Get usage statistics grouped by provider.
@@ -1247,83 +1531,7 @@ impl UsageDb {
         page_size: u32,
     ) -> Result<PaginatedLogs, String> {
         let conn = self.connect_readonly()?;
-
-        let (where_clause, params_vec) = build_usage_where(
-            filters.start_date,
-            filters.end_date,
-            filters.app_type.as_deref(),
-            filters.allowed_apps.as_deref(),
-            filters.provider_name.as_deref(),
-            filters.model.as_deref(),
-            filters.status_code,
-        );
-
-        // Total count
-        let count_sql = format!("SELECT COUNT(*) FROM proxy_request_logs {where_clause}");
-        let count_params: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
-        let total: u32 = conn
-            .query_row(&count_sql, count_params.as_slice(), |r| r.get(0))
-            .unwrap_or(0);
-
-        let offset = page * page_size;
-        let query_sql = format!(
-            "SELECT
-                request_id, provider_id, app_type, model, request_model,
-                cost_multiplier, input_tokens, output_tokens, cache_read_tokens,
-                cache_creation_tokens, total_cost_usd, is_streaming, latency_ms,
-                status_code, error_message, created_at, data_source, pricing_model
-             FROM proxy_request_logs
-             {where_clause}
-             ORDER BY created_at DESC
-             LIMIT ? OFFSET ?"
-        );
-
-        let mut query_params = params_vec;
-        query_params.push(Box::new(page_size as i64));
-        query_params.push(Box::new(offset as i64));
-        let query_refs: Vec<&dyn rusqlite::ToSql> = query_params.iter().map(|p| p.as_ref()).collect();
-
-        let mut stmt = conn.prepare(&query_sql).map_err(|e| format!("准备日志列表失败: {e}"))?;
-        let rows = stmt.query_map(query_refs.as_slice(), |row| {
-            let provider_id: String = row.get(1)?;
-            let readable_name = format_provider_display_name(&provider_id);
-
-            Ok(RequestLogDetail {
-                request_id: row.get(0)?,
-                provider_id,
-                provider_name: Some(readable_name),
-                app_type: row.get(2)?,
-                model: row.get(3)?,
-                request_model: row.get(4)?,
-                cost_multiplier: row.get(5)?,
-                input_tokens: row.get::<_, i64>(6)? as u32,
-                output_tokens: row.get::<_, i64>(7)? as u32,
-                cache_read_tokens: row.get::<_, i64>(8)? as u32,
-                cache_creation_tokens: row.get::<_, i64>(9)? as u32,
-                total_cost_usd: row.get(10)?,
-                is_streaming: row.get::<_, i64>(11)? != 0,
-                latency_ms: row.get::<_, i64>(12)? as u64,
-                status_code: row.get::<_, i64>(13)? as u16,
-                error_message: row.get(14)?,
-                created_at: row.get(15)?,
-                data_source: row.get(16)?,
-                pricing_model: row.get(17)?,
-            })
-        }).map_err(|e| format!("查询日志失败: {e}"))?;
-
-        let mut data = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                data.push(item);
-            }
-        }
-
-        Ok(PaginatedLogs {
-            data,
-            total,
-            page,
-            page_size,
-        })
+        query_request_logs_on_conn(&conn, filters, page, page_size, None)
     }
 
     /// List all configured model pricing entries.
@@ -2086,6 +2294,258 @@ fn build_usage_where(
     (where_clause, params_vec)
 }
 
+#[derive(Default, Clone, Copy)]
+struct TrendAccum {
+    req: u64,
+    cost: f64,
+    inp: u64,
+    out: u64,
+    cc: u64,
+    cr: u64,
+}
+
+impl TrendAccum {
+    fn add(&mut self, other: Self) {
+        self.req += other.req;
+        self.cost += other.cost;
+        self.inp += other.inp;
+        self.out += other.out;
+        self.cc += other.cc;
+        self.cr += other.cr;
+    }
+
+    fn into_daily_stats(self, date: String) -> DailyStats {
+        DailyStats {
+            date,
+            request_count: self.req,
+            total_cost: format!("{:.6}", self.cost),
+            total_tokens: self.inp + self.out + self.cc + self.cr,
+            total_input_tokens: self.inp,
+            total_output_tokens: self.out,
+            total_cache_creation_tokens: self.cc,
+            total_cache_read_tokens: self.cr,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GroupAccum {
+    req: u64,
+    succ: u64,
+    cost: f64,
+    tokens: u64,
+    latency_sum: u64,
+}
+
+fn build_day_or_week_trends(
+    start_day: chrono::NaiveDate,
+    end_day: chrono::NaiveDate,
+    day_map: &std::collections::HashMap<chrono::NaiveDate, TrendAccum>,
+) -> Vec<DailyStats> {
+    let day_count = (end_day.signed_duration_since(start_day).num_days() + 1).max(1) as usize;
+    if day_count <= 60 {
+        let mut list = Vec::with_capacity(day_count);
+        let mut cur = start_day;
+        while cur <= end_day {
+            let date = cur.format("%Y-%m-%d").to_string();
+            let acc = day_map.get(&cur).copied().unwrap_or_default();
+            list.push(acc.into_daily_stats(date));
+            if cur == end_day {
+                break;
+            }
+            cur = cur.succ_opt().unwrap_or(cur);
+        }
+        return list;
+    }
+
+    // Aggregate spans > 60 days into 7-day weekly buckets aligned backwards from end_day.
+    let mut list = Vec::with_capacity(day_count.div_ceil(7));
+    let mut w_end = end_day;
+    loop {
+        let w_start = (w_end - chrono::Duration::days(6)).max(start_day);
+        let mut acc = TrendAccum::default();
+        let mut cur = w_start;
+        while cur <= w_end {
+            if let Some(day_acc) = day_map.get(&cur) {
+                acc.add(*day_acc);
+            }
+            if cur == w_end {
+                break;
+            }
+            cur = cur.succ_opt().unwrap_or(cur);
+        }
+        let date = if w_start == w_end {
+            w_start.format("%Y-%m-%d").to_string()
+        } else {
+            format!("{}..{}", w_start.format("%Y-%m-%d"), w_end.format("%Y-%m-%d"))
+        };
+        list.push(acc.into_daily_stats(date));
+        if w_start <= start_day {
+            break;
+        }
+        match w_start.pred_opt() {
+            Some(prev) => w_end = prev,
+            None => break,
+        }
+    }
+    list.reverse();
+    list
+}
+
+fn finalize_provider_stats(map: std::collections::HashMap<String, GroupAccum>) -> Vec<ProviderStats> {
+    let mut items: Vec<(f64, ProviderStats)> = map
+        .into_iter()
+        .map(|(provider_id, acc)| {
+            let success_rate = if acc.req > 0 {
+                (acc.succ as f32 / acc.req as f32) * 100.0
+            } else {
+                0.0
+            };
+            let avg_latency_ms = if acc.req > 0 {
+                acc.latency_sum / acc.req
+            } else {
+                0
+            };
+            let readable_name = format_provider_display_name(&provider_id);
+            (
+                acc.cost,
+                ProviderStats {
+                    provider_id,
+                    provider_name: readable_name,
+                    request_count: acc.req,
+                    total_tokens: acc.tokens,
+                    total_cost: format!("{:.6}", acc.cost),
+                    success_rate,
+                    avg_latency_ms,
+                },
+            )
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.provider_id.cmp(&b.1.provider_id))
+    });
+    items.into_iter().map(|(_, s)| s).collect()
+}
+
+fn finalize_model_stats(map: std::collections::HashMap<String, GroupAccum>) -> Vec<ModelStats> {
+    let mut items: Vec<(f64, ModelStats)> = map
+        .into_iter()
+        .map(|(model, acc)| {
+            let avg_cost = if acc.req > 0 {
+                acc.cost / acc.req as f64
+            } else {
+                0.0
+            };
+            (
+                acc.cost,
+                ModelStats {
+                    model,
+                    request_count: acc.req,
+                    total_tokens: acc.tokens,
+                    total_cost: format!("{:.6}", acc.cost),
+                    avg_cost_per_request: format!("{avg_cost:.6}"),
+                },
+            )
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.model.cmp(&b.1.model)));
+    items.into_iter().map(|(_, s)| s).collect()
+}
+
+fn query_request_logs_on_conn(
+    conn: &Connection,
+    filters: &LogFilters,
+    page: u32,
+    page_size: u32,
+    known_total: Option<u32>,
+) -> Result<PaginatedLogs, String> {
+    let (where_clause, params_vec) = build_usage_where(
+        filters.start_date,
+        filters.end_date,
+        filters.app_type.as_deref(),
+        filters.allowed_apps.as_deref(),
+        filters.provider_name.as_deref(),
+        filters.model.as_deref(),
+        filters.status_code,
+    );
+
+    let total: u32 = match known_total {
+        Some(t) => t,
+        None => {
+            let count_sql = format!("SELECT COUNT(*) FROM proxy_request_logs {where_clause}");
+            let count_params: Vec<&dyn rusqlite::ToSql> =
+                params_vec.iter().map(|p| p.as_ref()).collect();
+            conn.query_row(&count_sql, count_params.as_slice(), |r| r.get(0))
+                .unwrap_or(0)
+        }
+    };
+
+    let offset = page * page_size;
+    let query_sql = format!(
+        "SELECT
+            request_id, provider_id, app_type, model, request_model,
+            cost_multiplier, input_tokens, output_tokens, cache_read_tokens,
+            cache_creation_tokens, total_cost_usd, is_streaming, latency_ms,
+            status_code, error_message, created_at, data_source, pricing_model
+         FROM proxy_request_logs
+         {where_clause}
+         ORDER BY created_at DESC
+         LIMIT ? OFFSET ?"
+    );
+
+    let mut query_params = params_vec;
+    query_params.push(Box::new(page_size as i64));
+    query_params.push(Box::new(offset as i64));
+    let query_refs: Vec<&dyn rusqlite::ToSql> = query_params.iter().map(|p| p.as_ref()).collect();
+
+    let mut stmt = conn
+        .prepare(&query_sql)
+        .map_err(|e| format!("准备日志列表失败: {e}"))?;
+    let rows = stmt
+        .query_map(query_refs.as_slice(), |row| {
+            let provider_id: String = row.get(1)?;
+            let readable_name = format_provider_display_name(&provider_id);
+
+            Ok(RequestLogDetail {
+                request_id: row.get(0)?,
+                provider_id,
+                provider_name: Some(readable_name),
+                app_type: row.get(2)?,
+                model: row.get(3)?,
+                request_model: row.get(4)?,
+                cost_multiplier: row.get(5)?,
+                input_tokens: row.get::<_, i64>(6)? as u32,
+                output_tokens: row.get::<_, i64>(7)? as u32,
+                cache_read_tokens: row.get::<_, i64>(8)? as u32,
+                cache_creation_tokens: row.get::<_, i64>(9)? as u32,
+                total_cost_usd: row.get(10)?,
+                is_streaming: row.get::<_, i64>(11)? != 0,
+                latency_ms: row.get::<_, i64>(12)? as u64,
+                status_code: row.get::<_, i64>(13)? as u16,
+                error_message: row.get(14)?,
+                created_at: row.get(15)?,
+                data_source: row.get(16)?,
+                pricing_model: row.get(17)?,
+            })
+        })
+        .map_err(|e| format!("查询日志失败: {e}"))?;
+
+    let mut data = Vec::new();
+    for r in rows {
+        if let Ok(item) = r {
+            data.push(item);
+        }
+    }
+
+    Ok(PaginatedLogs {
+        data,
+        total,
+        page,
+        page_size,
+    })
+}
+
 fn format_provider_display_name(provider_id: &str) -> String {
     match provider_id {
         "_session" => "Claude (Session)".to_string(),
@@ -2510,6 +2970,130 @@ mod tests {
             )
             .unwrap();
         assert!(has_proxy_after);
+    }
+
+    #[test]
+    fn test_six_months_weekly_trends_and_single_pass_dashboard() {
+        let tmp = tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"), tmp.path().join("appdata"));
+        let db = UsageDb::open(&paths).expect("open usage db");
+
+        let now = Local::now();
+        let end_ts = now.timestamp();
+        let start_day = now.date_naive() - chrono::Duration::days(26 * 7 - 1);
+        let start_ts = Local
+            .from_local_datetime(&start_day.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp();
+
+        {
+            let conn = db.connect().unwrap();
+            let sample_days = [0i64, 7, 45, 90, 140, 181];
+            for (idx, offset_days) in sample_days.iter().enumerate() {
+                let day = start_day + chrono::Duration::days(*offset_days);
+                let ts = Local
+                    .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+                    .earliest()
+                    .unwrap()
+                    .timestamp();
+                let (prov, model, cost, status) = if idx % 2 == 0 {
+                    ("p-alpha", "claude-sonnet-4-6", "0.250000", 200)
+                } else {
+                    ("p-beta", "gpt-5.2-codex", "0.500000", 500)
+                };
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (
+                        request_id, provider_id, app_type, model, pricing_model,
+                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        total_cost_usd, latency_ms, status_code, created_at, data_source
+                    ) VALUES (?1, ?2, 'claude', ?3, ?3, 100, 50, 20, 10, ?4, 150, ?5, ?6, 'proxy')",
+                    params![format!("req-6m-{idx}"), prov, model, cost, status, ts],
+                )
+                .unwrap();
+            }
+        }
+
+        let allowed = vec!["claude".to_string()];
+        let dash = db
+            .get_dashboard_stats_scoped(
+                Some(start_ts),
+                Some(end_ts),
+                None,
+                Some(&allowed),
+                None,
+                None,
+                None,
+                0,
+                20,
+            )
+            .unwrap();
+        assert_eq!(dash.trends.len(), 26, "182-day range should produce 26 weekly buckets");
+        assert!(dash.trends.iter().all(|b| b.date.contains("..")), "weekly buckets must use YYYY-MM-DD..YYYY-MM-DD");
+
+        let trend_req_sum: u64 = dash.trends.iter().map(|b| b.request_count).sum();
+        let trend_tok_sum: u64 = dash.trends.iter().map(|b| b.total_tokens).sum();
+        assert_eq!(trend_req_sum, dash.summary.total_requests);
+        assert_eq!(trend_tok_sum, dash.summary.real_total_tokens);
+
+        let sum = db
+            .get_usage_summary_scoped(Some(start_ts), Some(end_ts), None, Some(&allowed), None, None)
+            .unwrap();
+        let trends = db
+            .get_daily_trends_scoped(Some(start_ts), Some(end_ts), None, Some(&allowed), None, None)
+            .unwrap();
+        let provs = db
+            .get_provider_stats_scoped(Some(start_ts), Some(end_ts), None, Some(&allowed), None, None)
+            .unwrap();
+        let models = db
+            .get_model_stats_scoped(Some(start_ts), Some(end_ts), None, Some(&allowed), None, None)
+            .unwrap();
+        let logs = db
+            .get_request_logs(
+                &LogFilters {
+                    allowed_apps: Some(allowed.clone()),
+                    start_date: Some(start_ts),
+                    end_date: Some(end_ts),
+                    ..Default::default()
+                },
+                0,
+                20,
+            )
+            .unwrap();
+
+        assert_eq!(dash.summary.total_requests, sum.total_requests);
+        assert_eq!(dash.summary.total_cost, sum.total_cost);
+        assert_eq!(dash.summary.real_total_tokens, sum.real_total_tokens);
+        assert_eq!(dash.trends.len(), trends.len());
+        assert_eq!(
+            dash.trends.iter().map(|t| (&t.date, t.request_count, t.total_tokens)).collect::<Vec<_>>(),
+            trends.iter().map(|t| (&t.date, t.request_count, t.total_tokens)).collect::<Vec<_>>()
+        );
+        assert_eq!(dash.providers.len(), provs.len());
+        assert_eq!(dash.models.len(), models.len());
+        assert_eq!(dash.logs.total, logs.total);
+        assert_eq!(dash.logs.data.len(), logs.data.len());
+
+        // Filtered dashboard must keep full option pools while filtering summary/trends/logs
+        let filtered = db
+            .get_dashboard_stats_scoped(
+                Some(start_ts),
+                Some(end_ts),
+                None,
+                Some(&allowed),
+                Some("p-alpha"),
+                Some("claude-sonnet-4-6"),
+                None,
+                0,
+                20,
+            )
+            .unwrap();
+        assert_eq!(filtered.summary.total_requests, 3);
+        assert_eq!(filtered.logs.total, 3);
+        assert_eq!(filtered.providers.len(), 1);
+        assert_eq!(filtered.provider_options.len(), 2);
+        assert_eq!(filtered.models.len(), 1);
+        assert_eq!(filtered.model_options.len(), 1);
     }
 }
 

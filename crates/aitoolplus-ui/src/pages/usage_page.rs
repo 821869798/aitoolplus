@@ -329,7 +329,7 @@ fn render_top_header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::A
             UsageRangePreset::Today,
             UsageRangePreset::Days7,
             UsageRangePreset::Days30,
-            UsageRangePreset::All,
+            UsageRangePreset::Months6,
         ];
         let items: Vec<_> = presets.into_iter().map(|preset| {
             let is_sel = ws.ui.usage_range == preset;
@@ -1063,7 +1063,34 @@ fn format_cost_axis_label(val: f64) -> String {
     }
 }
 
+fn parse_bucket_dates(raw_date: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    if let Some((a, b)) = raw_date.split_once("..") {
+        let da = chrono::NaiveDate::parse_from_str(a, "%Y-%m-%d").ok()?;
+        let db = chrono::NaiveDate::parse_from_str(b, "%Y-%m-%d").ok()?;
+        Some((da, db))
+    } else if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw_date, "%Y-%m-%dT%H:%M:%S") {
+        let d = ndt.date();
+        Some((d, d))
+    } else if let Ok(nd) = chrono::NaiveDate::parse_from_str(raw_date, "%Y-%m-%d") {
+        Some((nd, nd))
+    } else {
+        None
+    }
+}
+
 fn format_tooltip_date(raw_date: &str, is_hourly: bool) -> String {
+    use chrono::Datelike;
+    if let Some((a, b)) = raw_date.split_once("..") {
+        if let (Ok(da), Ok(db)) = (
+            chrono::NaiveDate::parse_from_str(a, "%Y-%m-%d"),
+            chrono::NaiveDate::parse_from_str(b, "%Y-%m-%d"),
+        ) {
+            if da.year() == db.year() {
+                return format!("{} - {}", da.format("%Y/%m/%d"), db.format("%m/%d"));
+            }
+            return format!("{} - {}", da.format("%Y/%m/%d"), db.format("%Y/%m/%d"));
+        }
+    }
     if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw_date, "%Y-%m-%dT%H:%M:%S") {
         if is_hourly {
             ndt.format("%Y/%m/%d %H:%M").to_string()
@@ -1077,18 +1104,76 @@ fn format_tooltip_date(raw_date: &str, is_hourly: bool) -> String {
     }
 }
 
-fn format_x_tick_date(raw_date: &str, is_hourly: bool) -> String {
-    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw_date, "%Y-%m-%dT%H:%M:%S") {
-        if is_hourly {
-            ndt.format("%m/%d %H:%M").to_string()
+fn format_x_tick_date(
+    raw_date: &str,
+    is_hourly: bool,
+    spans_multiple_days: bool,
+    spans_multiple_years: bool,
+) -> String {
+    if is_hourly {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw_date, "%Y-%m-%dT%H:%M:%S") {
+            if spans_multiple_days {
+                ndt.format("%m/%d %H:%M").to_string()
+            } else {
+                ndt.format("%H:%M").to_string()
+            }
         } else {
-            ndt.format("%m/%d").to_string()
+            raw_date.to_string()
         }
-    } else if let Ok(nd) = chrono::NaiveDate::parse_from_str(raw_date, "%Y-%m-%d") {
-        nd.format("%m/%d").to_string()
+    } else if let Some((start, _)) = parse_bucket_dates(raw_date) {
+        if spans_multiple_years {
+            start.format("%y/%m/%d").to_string()
+        } else {
+            start.format("%m/%d").to_string()
+        }
     } else {
         raw_date.to_string()
     }
+}
+
+fn compute_x_tick_indices(
+    bucket_count: usize,
+    is_hourly: bool,
+    spans_multiple_days: bool,
+    spans_multiple_years: bool,
+    est_plot_w: f32,
+) -> Vec<usize> {
+    if bucket_count == 0 {
+        return Vec::new();
+    }
+    let min_px_per_tick = if is_hourly && spans_multiple_days {
+        110.0f32
+    } else if spans_multiple_years {
+        105.0f32
+    } else {
+        85.0f32
+    };
+    let width_cap = ((est_plot_w.max(320.0) / min_px_per_tick).floor() as usize).clamp(3, 8);
+    let tick_interval = if is_hourly {
+        bucket_count
+            .div_ceil(width_cap.min(if spans_multiple_days { 5 } else { 6 }))
+            .max(1)
+    } else if !spans_multiple_years && bucket_count <= 8 && width_cap >= bucket_count {
+        1
+    } else {
+        bucket_count
+            .div_ceil(width_cap.min(if spans_multiple_years { 6 } else { 7 }))
+            .max(1)
+    };
+
+    let min_tail_gap = (tick_interval * 3).div_ceil(4).max(1);
+    let mut indices = Vec::with_capacity(8);
+    let mut last_tick_idx: Option<usize> = None;
+    for i in 0..bucket_count {
+        let is_regular_tick = i % tick_interval == 0;
+        let is_last_tick = i == bucket_count - 1
+            && last_tick_idx.is_none_or(|last| i >= last + min_tail_gap);
+        if is_regular_tick || is_last_tick {
+            last_tick_idx = Some(i);
+            indices.push(i);
+        }
+    }
+    indices
 }
 
 fn get_metric_stat_value(stat: &aitoolplus_core::usage::DailyStats, metric: UsageChartMetric) -> f64 {
@@ -1176,7 +1261,7 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
         UsageRangePreset::Today => i.t("usage.today"),
         UsageRangePreset::Days7 => i.t("usage.k_7_days"),
         UsageRangePreset::Days30 => i.t("usage.k_30_days"),
-        UsageRangePreset::All => i.t("usage.all_time"),
+        UsageRangePreset::Months6 => i.t("usage.k_6_months"),
     };
 
     let metric = ws.ui.usage_chart_metric;
@@ -1241,6 +1326,8 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
     let subtle_hover_bg = t.text_primary.opacity(0.05);
 
     let values_for_canvas = values.clone();
+    let canvas_bounds = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+    let canvas_bounds_prepaint = canvas_bounds.clone();
     let bar_canvas = div()
         .absolute()
         .top_0()
@@ -1249,7 +1336,10 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
         .right_0()
         .child(
             gpui::canvas(
-                move |bounds, _window, _cx| bounds,
+                move |bounds, _window, _cx| {
+                    canvas_bounds_prepaint.set(Some(bounds));
+                    bounds
+                },
                 move |bounds, _, window, _cx| {
                     let cnt = values_for_canvas.len();
                     if cnt == 0 {
@@ -1336,58 +1426,53 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
         );
 
     // 3. X-Axis Tick Labels
-    let mut x_ticks = Vec::new();
-    let tick_interval = if is_hourly {
-        if bucket_count <= 8 {
-            1
-        } else if bucket_count <= 16 {
-            2
-        } else {
-            4
-        }
-    } else {
-        if bucket_count <= 8 {
-            1
-        } else if bucket_count <= 16 {
-            2
-        } else if bucket_count <= 31 {
-            4
-        } else {
-            7
-        }
+    use chrono::Datelike;
+    let first_dates = trends.first().and_then(|s| parse_bucket_dates(&s.date));
+    let last_dates = trends.last().and_then(|s| parse_bucket_dates(&s.date));
+    let (spans_multiple_days, spans_multiple_years) = match (first_dates, last_dates) {
+        (Some((fd, _)), Some((_, ld))) => (fd != ld, fd.year() != ld.year()),
+        _ => (false, false),
     };
+    let est_plot_w =
+        (ws.settings.window_bounds.map(|(_, _, w, _)| w as f32).unwrap_or(1180.0) - 350.0)
+            .max(320.0);
+    let tick_indices = compute_x_tick_indices(
+        bucket_count,
+        is_hourly,
+        spans_multiple_days,
+        spans_multiple_years,
+        est_plot_w,
+    );
+    let mut x_ticks = Vec::with_capacity(tick_indices.len());
+    for i in tick_indices {
+        let pct = (i as f32 + 0.5) / bucket_count as f32 * 100.0;
+        let tick_text = format_x_tick_date(
+            &trends[i].date,
+            is_hourly,
+            spans_multiple_days,
+            spans_multiple_years,
+        );
 
-    let mut last_tick_idx: Option<usize> = None;
-    for i in 0..bucket_count {
-        let is_regular_tick = i % tick_interval == 0;
-        let is_last_tick = i == bucket_count - 1
-            && last_tick_idx.map_or(true, |last| i >= last + tick_interval.min(2));
+        let tick_box = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(96.0))
+            .left(gpui::relative(pct / 100.0))
+            .ml(px(-48.0))
+            .flex()
+            .items_center()
+            .justify_center();
 
-        if is_regular_tick || is_last_tick {
-            last_tick_idx = Some(i);
-            let pct = (i as f32 + 0.5) / bucket_count as f32 * 100.0;
-            let tick_text = format_x_tick_date(&trends[i].date, is_hourly);
-
-            let tick_box = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(px(80.0))
-                .left(gpui::relative(pct / 100.0))
-                .ml(px(-40.0))
-                .flex()
-                .items_center()
-                .justify_center();
-
-            x_ticks.push(
-                tick_box.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .child(tick_text),
-                ),
-            );
-        }
+        x_ticks.push(
+            tick_box.child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(11.0))
+                    .text_color(t.text_muted)
+                    .child(tick_text),
+            ),
+        );
     }
 
     let x_axis_row = div()
@@ -1398,28 +1483,32 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
         .h(px(pad_bottom))
         .children(x_ticks);
 
-    // 4. Hit-testing interactive columns
-    let hover_columns = div()
+    // 4. Hit-testing overlay (single O(1) coordinate calculation instead of N flex children)
+    let hover_area = div()
+        .id("trend-hover-area")
         .absolute()
         .top(px(pad_top))
         .bottom(px(pad_bottom))
         .left(px(pad_left))
         .right(px(pad_right))
-        .flex()
-        .items_stretch()
-        .children((0..bucket_count).map(|idx| {
-            div()
-                .id(gpui::ElementId::Name(format!("trend-col-{}", idx).into()))
-                .flex_1()
-                .h_full()
-                .cursor_crosshair()
-                .on_mouse_move(cx.listener(move |ws, _, _, cx| {
-                    cx.stop_propagation();
-                    if ws.ui.usage_hovered_bucket != Some(idx) {
-                        ws.ui.usage_hovered_bucket = Some(idx);
-                        cx.notify();
-                    }
-                }))
+        .cursor_crosshair()
+        .on_mouse_move(cx.listener(move |ws, ev: &gpui::MouseMoveEvent, _, cx| {
+            cx.stop_propagation();
+            let Some(bounds) = canvas_bounds.get() else {
+                return;
+            };
+            if bucket_count == 0 {
+                return;
+            }
+            let left_x = bounds.origin.x.as_f32() + pad_left;
+            let plot_w = (bounds.size.width.as_f32() - pad_left - pad_right).max(1.0);
+            let rel_x = (ev.position.x.as_f32() - left_x).clamp(0.0, plot_w - 0.001);
+            let idx = ((rel_x / plot_w) * bucket_count as f32) as usize;
+            let idx = idx.min(bucket_count - 1);
+            if ws.ui.usage_hovered_bucket != Some(idx) {
+                ws.ui.usage_hovered_bucket = Some(idx);
+                cx.notify();
+            }
         }));
 
     // 5. Floating Tooltip Card
@@ -1565,7 +1654,7 @@ fn render_trend_chart(ws: &Workspace, cx: &mut Context<Workspace>) -> gpui::AnyE
                 .children(y_axis_labels)
                 .child(bar_canvas)
                 .children(floating_tooltip)
-                .child(hover_columns)
+                .child(hover_area)
                 .child(x_axis_row),
         )
         .into_any_element()
@@ -1595,7 +1684,9 @@ fn render_usage_tables(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui:
         cx,
         |ws, tab, _window, cx| {
             ws.ui.usage_subtab = tab;
-            ws.refresh_usage_data(cx);
+            if tab == UsageSubTab::Pricing || ws.ui.usage_summary.is_none() {
+                ws.refresh_usage_data(cx);
+            }
             cx.notify();
         },
     );
@@ -3322,5 +3413,46 @@ mod tests {
         assert_eq!(calculate_nice_ceiling(950.0), 1000.0);
         assert_eq!(calculate_nice_ceiling(15.0), 16.0);
         assert_eq!(calculate_nice_ceiling(185.0), 200.0);
+    }
+
+    #[test]
+    fn test_x_axis_tick_spacing_never_overlaps() {
+        for &est_plot_w in &[320.0f32, 500.0, 830.0] {
+            for &bucket_count in &[1usize, 7, 8, 18, 24, 26, 27, 30, 31, 180, 329] {
+                for &(is_hourly, spans_multiple_days, spans_multiple_years, min_gap) in &[
+                    (false, true, false, 56.0f32),
+                    (false, true, true, 70.0f32),
+                    (true, false, false, 56.0f32),
+                    (true, true, false, 70.0f32),
+                ] {
+                    if is_hourly && bucket_count > 24 {
+                        continue;
+                    }
+                    let ticks = compute_x_tick_indices(
+                        bucket_count,
+                        is_hourly,
+                        spans_multiple_days,
+                        spans_multiple_years,
+                        est_plot_w,
+                    );
+                    assert!(!ticks.is_empty(), "ticks empty for bucket_count={bucket_count}");
+                    assert!(ticks.len() <= 8, "too many ticks: {} for bucket_count={bucket_count}", ticks.len());
+                    for pair in ticks.windows(2) {
+                        assert!(pair[0] < pair[1], "ticks not strictly increasing: {ticks:?}");
+                        let dist_px = (pair[1] - pair[0]) as f32 / bucket_count as f32 * est_plot_w;
+                        assert!(
+                            dist_px >= min_gap,
+                            "overlap risk ({dist_px:.1}px < {min_gap}px) for w={est_plot_w}, n={bucket_count}, hourly={is_hourly}, multi_day={spans_multiple_days}, multi_yr={spans_multiple_years}: ticks={ticks:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        assert_eq!(format_x_tick_date("2026-09-01..2026-09-07", false, true, false), "09/01");
+        assert_eq!(format_x_tick_date("2025-12-29..2026-01-04", false, true, true), "25/12/29");
+        assert_eq!(format_x_tick_date("2026-12-15T09:00:00", true, false, false), "09:00");
+        assert_eq!(format_tooltip_date("2026-09-01..2026-09-07", false), "2026/09/01 - 09/07");
+        assert_eq!(format_tooltip_date("2025-12-29..2026-01-04", false), "2025/12/29 - 2026/01/04");
     }
 }

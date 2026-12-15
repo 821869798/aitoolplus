@@ -162,7 +162,6 @@ fn toggle_tool_visibility(
         }
         // Invalidate cached usage snapshot so "All Apps" immediately reflects visible tools next view.
         ws.ui.usage_summary = None;
-        ws.ui.usage_apps_summary.clear();
         ws.ui.usage_trends.clear();
         ws.ui.usage_load_failed = false;
     }
