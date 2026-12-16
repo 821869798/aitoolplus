@@ -26,6 +26,7 @@ pub struct TextInput {
     pub borderless: bool,
     pub cleanable: bool,
     pub select_all_on_render: bool,
+    pending_sync: bool,
     pub state: Option<Entity<InputState>>,
     _subscription: Option<gpui::Subscription>,
     _keystroke_sub: Option<gpui::Subscription>,
@@ -46,6 +47,7 @@ impl TextInput {
             borderless: false,
             cleanable: false,
             select_all_on_render: false,
+            pending_sync: false,
             state: None,
             _subscription: None,
             _keystroke_sub: None,
@@ -85,12 +87,14 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = text.into();
+        self.pending_sync = true;
         cx.emit(TextInputEvent::Change(self.content.clone()));
         cx.notify();
     }
 
     pub fn set_text_silent(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = text.into();
+        self.pending_sync = true;
         cx.notify();
     }
 
@@ -106,6 +110,7 @@ impl TextInput {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content.clear();
+        self.pending_sync = true;
         cx.emit(TextInputEvent::Change(String::new()));
         cx.notify();
     }
@@ -129,10 +134,13 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = match &self.state {
             Some(state) => {
-                if state.read(cx).value() != self.content.as_str() {
-                    state.update(cx, |s, cx| {
-                        s.set_value(self.content.clone(), window, cx);
-                    });
+                if self.pending_sync {
+                    self.pending_sync = false;
+                    if state.read(cx).value() != self.content.as_str() {
+                        state.update(cx, |s, cx| {
+                            s.set_value(self.content.clone(), window, cx);
+                        });
+                    }
                 }
                 let pres = state.read(cx).presentation();
                 if pres.placeholder().as_str() != self.placeholder.as_str() {
@@ -180,15 +188,18 @@ impl Render for TextInput {
                     });
                 }
 
+                self.pending_sync = false;
                 let sub = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
                     match event {
                         InputEvent::Change => {
                             let val = state.read(cx).value().to_string();
                             this.content = val.clone();
+                            this.pending_sync = false;
                             cx.emit(TextInputEvent::Change(val));
                         }
                         InputEvent::PressEnter { .. } => {
                             this.content = state.read(cx).value().to_string();
+                            this.pending_sync = false;
                             cx.emit(TextInputEvent::Enter);
                         }
                         _ => {}

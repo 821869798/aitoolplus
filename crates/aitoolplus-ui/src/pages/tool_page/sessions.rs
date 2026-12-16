@@ -77,7 +77,7 @@ pub fn schedule_agent_session_search(
     cx.spawn(async move |_this, cx| {
         if !immediate {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(120))
+                .timer(std::time::Duration::from_millis(60))
                 .await;
         }
         let still_current = weak
@@ -131,8 +131,7 @@ pub fn start_agent_session_index_sync(
         }
         return;
     }
-    let total = sessions.len();
-    ws.ui.agent_session_indexing = Some((tool, 0, total));
+    ws.ui.agent_session_indexing = None;
     let paths = ws.paths.clone();
     let scope = vec![tool.key().to_string()];
     let (tx, rx) = async_channel::unbounded::<(usize, usize)>();
@@ -412,14 +411,31 @@ pub(super) fn agent_sessions_section(
             ),
         );
     } else if filtered.is_empty() {
-        section = section.child(
+        let searching_content = !query.is_empty()
+            && (!hits_ready
+                || ws
+                    .ui
+                    .agent_session_indexing
+                    .is_some_and(|(t, _, _)| t == tool));
+        let empty = if searching_content {
+            crate::components::empty_state_svg(
+                &t,
+                crate::icons::REFRESH_SVG,
+                i.raw("正在搜索会话正文…", "Searching session content…"),
+                i.raw(
+                    "正在全文检索历史消息，请稍候…",
+                    "Searching full-text message history…",
+                ),
+            )
+        } else {
             crate::components::empty_state_svg(
                 &t,
                 crate::icons::FOLDER_SVG,
                 i.t("tool_sessions.no_sessions_found"),
                 i.t("tool_sessions.this_agent_s_session"),
-            ),
-        );
+            )
+        };
+        section = section.child(empty);
     } else {
         let items = Arc::new(filtered);
         let hits_arc = if hits_ready {

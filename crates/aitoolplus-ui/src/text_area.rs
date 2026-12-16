@@ -33,6 +33,7 @@ pub struct TextArea {
     pub borderless: bool,
     pub syntax_mode: SyntaxMode,
     pub error_location: Option<(usize, usize)>,
+    pending_sync: bool,
     pub state: Option<Entity<TextareaState>>,
     initial_focus_handle: FocusHandle,
     synced_soft_wrap: bool,
@@ -58,6 +59,7 @@ impl TextArea {
             borderless: true,
             syntax_mode: SyntaxMode::Plain,
             error_location: None,
+            pending_sync: false,
             state: None,
             synced_soft_wrap: true,
             synced_rows: 14,
@@ -72,12 +74,14 @@ impl TextArea {
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = text.into();
+        self.pending_sync = true;
         cx.emit(TextAreaEvent::Change(self.content.clone()));
         cx.notify();
     }
 
     pub fn set_text_silent(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = text.into();
+        self.pending_sync = true;
         cx.notify();
     }
 
@@ -145,10 +149,13 @@ impl Render for TextArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = match &self.state {
             Some(state) => {
-                if state.read(cx).value() != self.content.as_str() {
-                    state.update(cx, |s, cx| {
-                        s.set_value(self.content.clone(), window, cx);
-                    });
+                if self.pending_sync {
+                    self.pending_sync = false;
+                    if state.read(cx).value() != self.content.as_str() {
+                        state.update(cx, |s, cx| {
+                            s.set_value(self.content.clone(), window, cx);
+                        });
+                    }
                 }
                 let pres = state.read(cx).presentation();
                 if pres.placeholder().as_str() != self.placeholder.as_str() {
@@ -194,10 +201,12 @@ impl Render for TextArea {
                     s
                 });
 
+                self.pending_sync = false;
                 let sub = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
                     if let InputEvent::Change = event {
                         let val = state.read(cx).value().to_string();
                         this.content = val.clone();
+                        this.pending_sync = false;
                         cx.emit(TextAreaEvent::Change(val));
                     }
                 });

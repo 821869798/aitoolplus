@@ -732,7 +732,7 @@ pub fn schedule_antigravity_session_search(
     cx.spawn(async move |_this, cx| {
         if !immediate {
             cx.background_executor()
-                .timer(Duration::from_millis(120))
+                .timer(Duration::from_millis(60))
                 .await;
         }
         let still_current = weak
@@ -783,8 +783,7 @@ fn start_antigravity_session_index_sync(
         return;
     }
     let metas: Vec<SessionMeta> = sessions.into_iter().map(Into::into).collect();
-    let total = metas.len();
-    ws.ui.antigravity_session_indexing = Some((0, total));
+    ws.ui.antigravity_session_indexing = None;
     let paths = ws.paths.clone();
     let scope = vec!["antigravity:app".to_string(), "antigravity:cli".to_string()];
     let (tx, rx) = async_channel::unbounded::<(usize, usize)>();
@@ -1015,16 +1014,30 @@ pub fn render_antigravity_sessions_tab(ws: &mut Workspace, cx: &mut Context<Work
             i.t("antigravity.scanning_antigravity_sessions"),
         )
     } else if filtered.is_empty() {
-        empty_state_svg(
-            &t,
-            HISTORY_SVG,
-            i.t("antigravity.no_antigravity_sessions_found"),
-            if query.is_empty() {
-                i.t("antigravity.conversations_started_in_agy")
-            } else {
-                i.t("antigravity.no_matching_sessions_found")
-            },
-        )
+        let searching_content =
+            !query.is_empty() && (!hits_ready || ws.ui.antigravity_session_indexing.is_some());
+        if searching_content {
+            empty_state_svg(
+                &t,
+                REFRESH_SVG,
+                i.raw("正在搜索会话正文…", "Searching session content…"),
+                i.raw(
+                    "正在全文检索历史消息，请稍候…",
+                    "Searching full-text message history…",
+                ),
+            )
+        } else {
+            empty_state_svg(
+                &t,
+                HISTORY_SVG,
+                i.t("antigravity.no_antigravity_sessions_found"),
+                if query.is_empty() {
+                    i.t("antigravity.conversations_started_in_agy")
+                } else {
+                    i.t("antigravity.no_matching_sessions_found")
+                },
+            )
+        }
     } else {
         let items = Arc::new(filtered.into_iter().map(Into::into).collect::<Vec<_>>());
         let hits_arc: Arc<HashMap<String, ContentHit>> = if hits_ready {

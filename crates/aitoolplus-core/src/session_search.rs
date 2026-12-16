@@ -34,7 +34,6 @@ const MIN_MATCH_CHARS: usize = 3;
 const SNIPPET_BEFORE: usize = 30;
 const SNIPPET_AFTER: usize = 90;
 const COMPACT_AFTER_CHANGES: usize = 50;
-const PROGRESS_EVERY: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentHighlight {
@@ -297,11 +296,26 @@ impl SessionIndex {
         }
     }
 
+    pub fn open_readonly(path: &Path) -> rusqlite::Result<Self> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(std::time::Duration::from_millis(3000))?;
+        let _ = conn.pragma_update(None, "query_only", "ON");
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+        let _ = conn.pragma_update(None, "cache_size", -16384i64);
+        let _ = conn.pragma_update(None, "mmap_size", 536_870_912i64);
+        Ok(Self { conn })
+    }
+
     fn open_raw(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_millis(3000))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+        let _ = conn.pragma_update(None, "cache_size", -16384i64);
+        let _ = conn.pragma_update(None, "mmap_size", 536_870_912i64);
         Self::init(conn)
     }
 
@@ -312,6 +326,16 @@ impl SessionIndex {
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == INDEX_VERSION {
+            let table_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('indexed_sources', 'message_text')",
+                [],
+                |row| row.get(0),
+            )?;
+            if table_count == 2 {
+                return Ok(Self { conn });
+            }
+        }
         if version != INDEX_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS message_text;
@@ -471,12 +495,13 @@ impl SessionIndex {
         self.conn
             .execute("INSERT INTO message_text (message_text) VALUES ('optimize')", [])?;
         self.conn.execute_batch("VACUUM;")?;
-        self.checkpoint()
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
 
     pub fn checkpoint(&self) -> rusqlite::Result<()> {
         self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
     }
 
     pub fn search(
@@ -595,6 +620,21 @@ impl SessionIndex {
                     out.push(rowid);
                 }
             }
+        } else if let Some(allowed) = allowed_ids {
+            let mut stmt = self.conn.prepare(
+                "SELECT rowid FROM message_text WHERE rowid >= ?1 AND rowid < ?2 AND instr(normalized, ?3) > 0 ORDER BY rowid DESC LIMIT ?4",
+            )?;
+            for (lo, hi) in merged_rowid_intervals_desc(allowed) {
+                let remaining = (MAX_HIT_ROWS as usize).saturating_sub(out.len());
+                if remaining == 0 {
+                    break;
+                }
+                let rows = stmt.query_map(
+                    params![lo, hi, normalized, remaining as i64],
+                    |row| row.get::<_, i64>(0),
+                )?;
+                out.extend(rows.flatten());
+            }
         } else {
             let mut stmt = self.conn.prepare(
                 "SELECT rowid FROM message_text WHERE instr(normalized, ?1) > 0 ORDER BY rowid DESC LIMIT ?2",
@@ -602,11 +642,7 @@ impl SessionIndex {
             let rows = stmt.query_map(params![normalized, MAX_HIT_ROWS], |row| {
                 row.get::<_, i64>(0)
             })?;
-            for rowid in rows.flatten() {
-                if allowed_ids.is_none_or(|set| set.contains(&(rowid >> ROW_SHIFT))) {
-                    out.push(rowid);
-                }
-            }
+            out.extend(rows.flatten());
         }
         Ok(out)
     }
@@ -632,6 +668,23 @@ impl SessionIndex {
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )?;
             rows.flatten().collect()
+        } else if let Some(allowed) = allowed_ids {
+            let mut collected = Vec::new();
+            let mut stmt = self.conn.prepare(
+                "SELECT rowid, normalized FROM message_text WHERE rowid >= ?1 AND rowid < ?2 AND instr(normalized, ?3) > 0 ORDER BY rowid DESC LIMIT ?4",
+            )?;
+            for (lo, hi) in merged_rowid_intervals_desc(allowed) {
+                let remaining = (MAX_HIT_ROWS as usize).saturating_sub(collected.len());
+                if remaining == 0 {
+                    break;
+                }
+                let rows = stmt.query_map(
+                    params![lo, hi, tokens[0], remaining as i64],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )?;
+                collected.extend(rows.flatten());
+            }
+            collected
         } else {
             let mut stmt = self.conn.prepare(
                 "SELECT rowid, normalized FROM message_text WHERE instr(normalized, ?1) > 0 ORDER BY rowid DESC LIMIT ?2",
@@ -651,6 +704,29 @@ impl SessionIndex {
             .map(|(rowid, _)| rowid)
             .collect())
     }
+}
+
+fn merged_rowid_intervals_desc(allowed_ids: &HashSet<i64>) -> Vec<(i64, i64)> {
+    if allowed_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<i64> = allowed_ids.iter().copied().collect();
+    sorted.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    let mut cur_start = sorted[0];
+    let mut cur_end = sorted[0] + 1;
+    for id in sorted.into_iter().skip(1) {
+        if id == cur_end {
+            cur_end = id + 1;
+        } else {
+            merged.push((cur_start << ROW_SHIFT, cur_end << ROW_SHIFT));
+            cur_start = id;
+            cur_end = id + 1;
+        }
+    }
+    merged.push((cur_start << ROW_SHIFT, cur_end << ROW_SHIFT));
+    merged.reverse();
+    merged
 }
 
 fn delete_rows(conn: &Connection, source_id: i64) -> rusqlite::Result<()> {
@@ -690,9 +766,8 @@ where
     }
     let unique_sessions: Vec<&SessionMeta> = dedup.into_values().collect();
     let total = unique_sessions.len();
-    on_progress(0, total);
 
-    let (initially_empty, mut stored_fps, removed) = {
+    let (initially_empty, stored_fps, removed) = {
         let _guard = DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = SessionIndex::open(&db_path).map_err(|e| e.to_string())?;
         let keep: HashSet<(String, String)> = unique_sessions
@@ -709,24 +784,38 @@ where
         (empty, fps, removed)
     };
 
-    let mut reindexed = 0usize;
-    let mut pending_writes: Vec<PendingWrite<'_>> = Vec::new();
-
-    for (idx, meta) in unique_sessions.iter().enumerate() {
+    let mut to_index: Vec<(&SessionMeta, StoredFingerprint)> = Vec::new();
+    for meta in unique_sessions {
         let Some(fp) = source_fingerprint(&meta.source_path) else {
-            if (idx + 1) % PROGRESS_EVERY == 0 {
-                on_progress(idx + 1, total);
-            }
             continue;
         };
         let key = (meta.provider_id.clone(), meta.source_path.clone());
-        if stored_fps.get(&key).copied() == Some(fp) {
-            if (idx + 1) % PROGRESS_EVERY == 0 {
-                on_progress(idx + 1, total);
-            }
-            continue;
+        if stored_fps.get(&key).copied() != Some(fp) {
+            to_index.push((meta, fp));
         }
-        stored_fps.insert(key, fp);
+    }
+
+    if to_index.is_empty() {
+        if removed > 0 {
+            let _guard = DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(index) = SessionIndex::open(&db_path) {
+                let _ = index.checkpoint();
+            }
+        }
+        return Ok(SyncStats {
+            total,
+            reindexed: 0,
+            removed,
+        });
+    }
+
+    let work_total = to_index.len();
+    on_progress(0, work_total);
+
+    let mut reindexed = 0usize;
+    let mut pending_writes: Vec<PendingWrite<'_>> = Vec::new();
+
+    for (idx, (meta, fp)) in to_index.into_iter().enumerate() {
         if let Ok(messages) = session::load_messages(paths, meta) {
             let rows = extract_message_rows(&messages);
             pending_writes.push((meta, fp, rows));
@@ -734,9 +823,7 @@ where
 
         if pending_writes.len() >= 10 {
             reindexed += flush_pending(&db_path, &mut pending_writes)?;
-        }
-        if (idx + 1) % PROGRESS_EVERY == 0 {
-            on_progress(idx + 1, total);
+            on_progress(idx + 1, work_total);
         }
     }
 
@@ -755,7 +842,7 @@ where
         }
     }
 
-    on_progress(total, total);
+    on_progress(work_total, work_total);
     Ok(SyncStats {
         total,
         reindexed,
@@ -790,11 +877,20 @@ pub fn search_sessions_content(
     if !db_path.is_file() || query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let _guard = DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let index = SessionIndex::open(&db_path).map_err(|e| e.to_string())?;
-    index
-        .search(query, scope_providers, limit)
-        .map_err(|e| e.to_string())
+    let index = match SessionIndex::open_readonly(&db_path) {
+        Ok(idx) => idx,
+        Err(e) => {
+            if e.to_string().contains("no such table") {
+                return Ok(Vec::new());
+            }
+            return Err(e.to_string());
+        }
+    };
+    match index.search(query, scope_providers, limit) {
+        Ok(hits) => Ok(hits),
+        Err(e) if e.to_string().contains("no such table") => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Immediately forget deleted session sources from the FTS index.
@@ -1012,5 +1108,92 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cc_after.len(), 1);
+    }
+
+    #[test]
+    fn test_readonly_concurrent_short_cjk_interval_search_and_quiet_noop_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let paths = Paths::new(home.to_path_buf(), temp.path().join("app_data"));
+
+        let write_ag = |cid: &str, body: &str| {
+            let dir = home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("brain")
+                .join(cid)
+                .join(".system_generated")
+                .join("logs");
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("transcript_full.jsonl");
+            fs::write(
+                &file,
+                format!(
+                    "{{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-16T00:00:00Z\",\"content\":\"{body}\"}}\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+
+        let f1 = write_ag("conv-1", "飞书群内发投票卡片");
+        let other = home.join("other.jsonl");
+        fs::write(&other, "投票干扰项").unwrap();
+        let f2 = write_ag("conv-2", "另外一段无关讨论");
+
+        let db_path = index_db_path(&paths);
+        {
+            let mut idx = SessionIndex::open(&db_path).unwrap();
+            let fp = StoredFingerprint {
+                modified_ns: Some(100),
+                len: 100,
+            };
+            idx.replace_source(
+                "antigravity:cli",
+                f1.to_str().unwrap(),
+                fp,
+                &[(0, "飞书群内发投票卡片".into())],
+            )
+            .unwrap();
+            idx.replace_source(
+                "pi",
+                other.to_str().unwrap(),
+                fp,
+                &[(0, "这里也提到投票和飞书".into())],
+            )
+            .unwrap();
+            idx.replace_source(
+                "antigravity:app",
+                f2.to_str().unwrap(),
+                fp,
+                &[(0, "投票统计方案二".into())],
+            )
+            .unwrap();
+        }
+
+        let ag_scope = vec!["antigravity:app".into(), "antigravity:cli".into()];
+        let hits = search_sessions_content(&paths, Some(&ag_scope), "投票", 50).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.provider_id.starts_with("antigravity:")));
+
+        let multi = search_sessions_content(&paths, Some(&ag_scope), "飞书 投票", 50).unwrap();
+        assert_eq!(multi.len(), 1);
+        assert_eq!(multi[0].source_path, f1.to_str().unwrap());
+
+        // Real filesystem sync followed by quiet no-op check
+        let metas = scan_antigravity_sessions(home, usize::MAX)
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<SessionMeta>>();
+        let s1 = sync_sessions_with_progress(&paths, &ag_scope, &metas, |_, _| {}).unwrap();
+        assert_eq!(s1.reindexed, 2);
+
+        let mut noop_progress_calls = 0usize;
+        let s2 = sync_sessions_with_progress(&paths, &ag_scope, &metas, |_, _| {
+            noop_progress_calls += 1;
+        })
+        .unwrap();
+        assert_eq!(s2.reindexed, 0);
+        assert_eq!(noop_progress_calls, 0);
     }
 }
