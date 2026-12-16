@@ -7394,27 +7394,32 @@ pub(super) fn save_provider(
 
     // Re-apply if this was the saved/active provider for Pi / OhMyPi or any other agent
     if tool == ToolId::Pi {
-        let pi_target_id = editing_id.clone().unwrap_or_else(|| {
-            let key = if !pi_provider_key_txt.is_empty() {
-                pi_provider_key_txt.clone()
-            } else {
-                name_txt.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '-').collect()
-            };
-            let key = if key.is_empty() { "custom".to_string() } else { key };
-            format!("pi:{key}")
-        });
+        if editing_id.is_none() || was_applied {
+            let _ = ws.store.update(|store| {
+                if let Some(p) = store
+                    .tool_mut(ToolId::Pi)
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == saved_target_id)
+                {
+                    p.is_applied = true;
+                }
+            });
+            ws.persist_store();
 
-        // Ensure this saved provider is marked applied and persisted to ~/.pi/agent/models.json
-        let _ = ws.store.update(|store| {
-            if let Some(p) = store.tool_mut(ToolId::Pi).providers.iter_mut().find(|p| p.id == pi_target_id) {
-                p.is_applied = true;
+            if let Some(saved) = ws
+                .store
+                .store()
+                .tool(ToolId::Pi)
+                .providers
+                .iter()
+                .find(|p| p.id == saved_target_id)
+                .cloned()
+            {
+                let _ = aitoolplus_core::pi_runtime::apply_provider(&ws.paths, &saved);
+                ws.ui.pi_extensions = None;
+                ws.ui.pi_ms_initialized = false;
             }
-        });
-        ws.persist_store();
-
-        if let Some(saved) = ws.store.store().tool(tool).providers.iter().find(|p| p.id == pi_target_id).cloned() {
-            let _ = aitoolplus_core::pi_runtime::apply_provider(&ws.paths, &saved);
-            ws.ui.pi_extensions = None;
         }
     } else if tool == ToolId::Mcode {
         if editing_id.is_none() || was_applied {
@@ -7616,6 +7621,7 @@ pub(super) fn save_provider(
         }
     }
 
+    ws.ui.runtime_files_cache = None;
     ws.ui.provider_dialog = None;
     let msg = i.t("tool_dialog.provider_saved").to_string();
     ws.ui.toast(msg, false);

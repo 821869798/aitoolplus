@@ -2519,6 +2519,7 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                 aitoolplus_core::providers::delete(&mut section.providers, &id);
             });
             ws.persist_store();
+            ws.ui.runtime_files_cache = None;
 
             // Clean up native runtime files for tools that persist multi-provider catalogs (parity with cc-switch)
             match tool {
@@ -2528,6 +2529,7 @@ fn execute_confirm(action: ConfirmAction, ws: &mut Workspace, cx: &mut Context<W
                         tracing::warn!("failed to remove provider from Pi runtime: {e}");
                     }
                     ws.ui.pi_extensions = None;
+                    ws.ui.pi_ms_initialized = false;
                 }
                 aitoolplus_core::ToolId::Mcode => {
                     let paths = (*ws.paths).clone();

@@ -278,6 +278,8 @@ pub fn models_catalog_entries(paths: &Paths) -> Result<Vec<OpenCodeModelOption>,
     let val = parse_jsonc(&raw)?;
     let mut provider_names: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
+    let mut providers_with_models: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut by_value: std::collections::BTreeMap<String, OpenCodeModelOption> =
         std::collections::BTreeMap::new();
 
@@ -303,6 +305,7 @@ pub fn models_catalog_entries(paths: &Paths) -> Result<Vec<OpenCodeModelOption>,
                         if mid.is_empty() {
                             continue;
                         }
+                        providers_with_models.insert(pk.to_string());
                         let model_name = model_val
                             .get("name")
                             .and_then(Value::as_str)
@@ -330,6 +333,7 @@ pub fn models_catalog_entries(paths: &Paths) -> Result<Vec<OpenCodeModelOption>,
         if let Some(v) = val.get(top_key).and_then(Value::as_str).map(str::trim)
             && let Some((pk, mid)) = split_model_value(v)
             && !by_value.contains_key(v)
+            && !providers_with_models.contains(&pk)
         {
             let prov_name = provider_names
                 .get(&pk)
@@ -591,8 +595,47 @@ impl ToolAdapter for OpenCodeAdapter {
                     }
                 }
             }
+            let old_ids = merged
+                .get("provider")
+                .and_then(|p| p.get(&provider_key))
+                .or_else(|| merged.get("providers").and_then(|p| p.get(&provider_key)))
+                .map(opencode_provider_model_ids)
+                .unwrap_or_default();
+            let new_ids = opencode_provider_model_ids(&provider_entry);
             if let Some(providers) = merged.get_mut("provider").and_then(Value::as_object_mut) {
-                providers.insert(provider_key, provider_entry);
+                providers.insert(provider_key.clone(), provider_entry);
+            }
+            if let Some(legacy_providers) = merged.get_mut("providers").and_then(Value::as_object_mut) {
+                legacy_providers.remove(&provider_key);
+            }
+            if let Some(obj) = merged.as_object_mut() {
+                for (top_key, fallback_on_delete) in [("model", true), ("small_model", false)] {
+                    let matched_mid = obj
+                        .get(top_key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .and_then(split_model_value)
+                        .filter(|(pk, _)| pk == &provider_key)
+                        .map(|(_, mid)| mid);
+                    if let Some(cur_mid) = matched_mid {
+                        match crate::adapters::reconcile_provider_model_id(
+                            &old_ids,
+                            &new_ids,
+                            &cur_mid,
+                            fallback_on_delete,
+                        ) {
+                            Some(next_mid) => {
+                                obj.insert(
+                                    top_key.into(),
+                                    Value::String(format!("{provider_key}/{next_mid}")),
+                                );
+                            }
+                            None => {
+                                obj.remove(top_key);
+                            }
+                        }
+                    }
+                }
             }
         } else {
             deep_merge(&mut merged, &payload);
@@ -620,6 +663,19 @@ impl ToolAdapter for OpenCodeAdapter {
                 .unwrap_or_else(|| paths.tool_root(ToolId::OpenCode).join("AGENTS.md")),
         )
     }
+}
+
+fn opencode_provider_model_ids(entry: &Value) -> Vec<String> {
+    entry
+        .get("models")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.keys()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn deep_merge(base: &mut Value, patch: &Value) {
@@ -1071,5 +1127,79 @@ mod tests {
             format_model_display(&entries[1].value, &entries),
             "gpt-6.2-astra · gt-token"
         );
+    }
+
+    #[test]
+    fn renaming_or_deleting_provider_model_syncs_default_models_and_prunes_ghost_catalog() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = setup();
+        let root = paths.tool_root(ToolId::OpenCode);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "model": "gt-token/gpt-6.2-astra",
+                "small_model": "gt-token/gpt-6.2-astra",
+                "provider": {
+                    "gt-token": {
+                        "name": "gt-token",
+                        "npm": "@ai-sdk/openai-compatible",
+                        "models": {
+                            "gpt-6.2-astra": {"name": "gpt-6.2-astra"},
+                            "deepseek-v3": {"name": "deepseek-v3"}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // 1. In-place rename A -> B updates both `model` and `small_model`
+        let mut p = ProviderRecord::new("gt-token", "custom");
+        p.id = "gt-token".into();
+        p.set_settings(&json!({
+            "name": "gt-token",
+            "npm": "@ai-sdk/openai-compatible",
+            "models": {
+                "gpt-6.3-astra": {"name": "gpt-6.3-astra"},
+                "deepseek-v3": {"name": "deepseek-v3"}
+            }
+        }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let ms = read_model_settings(&paths).unwrap();
+        assert_eq!(ms.model.as_deref(), Some("gt-token/gpt-6.3-astra"));
+        assert_eq!(ms.small_model.as_deref(), Some("gt-token/gpt-6.3-astra"));
+
+        // 2. Deleting B falls `model` back to remaining model and clears `small_model`
+        p.set_settings(&json!({
+            "name": "gt-token",
+            "npm": "@ai-sdk/openai-compatible",
+            "models": {
+                "deepseek-v3": {"name": "deepseek-v3"}
+            }
+        }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let ms2 = read_model_settings(&paths).unwrap();
+        assert_eq!(ms2.model.as_deref(), Some("gt-token/deepseek-v3"));
+        assert!(ms2.small_model.is_none());
+
+        // 3. Stale top-level model for a configured provider with explicit models is not resurrected in catalog
+        std::fs::write(
+            root.join("opencode.json"),
+            r#"{
+                "model": "gt-token/deleted-model",
+                "provider": {
+                    "gt-token": {
+                        "name": "gt-token",
+                        "models": {
+                            "deepseek-v3": {"name": "deepseek-v3"}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let cat = models_catalog(&paths).unwrap();
+        assert_eq!(cat, vec!["gt-token/deepseek-v3".to_string()]);
     }
 }

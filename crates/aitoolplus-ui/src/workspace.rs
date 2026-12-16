@@ -1192,6 +1192,7 @@ impl Workspace {
                 }
             }
         }
+        self.ui.runtime_files_cache = None;
         self.persist_store();
         cx.notify();
     }
@@ -1224,7 +1225,9 @@ impl Workspace {
                     }
                 });
                 self.persist_store();
+                self.ui.runtime_files_cache = None;
                 self.ui.pi_extensions = None;
+                self.ui.pi_ms_initialized = false;
                 let msg = if enabled {
                     i.t("workspace.provider_enabled").to_string()
                 } else {
@@ -1277,6 +1280,7 @@ impl Workspace {
                     }
                 });
                 self.persist_store();
+                self.ui.runtime_files_cache = None;
                 self.ui.opencode_ms_initialized = false;
                 let msg = if enabled {
                     i.t("workspace.provider_enabled").to_string()
@@ -1330,6 +1334,7 @@ impl Workspace {
                     }
                 });
                 self.persist_store();
+                self.ui.runtime_files_cache = None;
                 self.ui.openclaw_ms_initialized = false;
                 let msg = if enabled {
                     i.t("workspace.provider_enabled").to_string()

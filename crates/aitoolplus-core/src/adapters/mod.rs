@@ -216,6 +216,63 @@ pub fn merge_write_json(path: &Path, layer: &Value) -> Result<(), ApplyError> {
     write_atomic(path, &merged)
 }
 
+/// Reconcile an active/default model ID belonging to a single provider after that
+/// provider's ordered model list changes (`old_ids` -> `new_ids`).
+///
+/// - Keeps `current_id` unchanged if it still exists in `new_ids`.
+/// - If `new_ids` is empty: preserves `current_id` only when `old_ids` was also empty
+///   (auth-only / dynamic providers with no static models catalog); otherwise returns `None`.
+/// - Detects in-place slot rename (`old_ids.len() == new_ids.len()` where `old_ids[pos] == current_id`
+///   and `new_ids[pos]` was not in `old_ids`) or a 1-to-1 rename (`removed == [current_id]`
+///   and `added.len() == 1`).
+/// - Otherwise (deleted or stale invalid model ID): falls back to `new_ids.first()` when
+///   `fallback_to_first_on_delete` is `true`, or `None` when `false`.
+pub(crate) fn reconcile_provider_model_id(
+    old_ids: &[String],
+    new_ids: &[String],
+    current_id: &str,
+    fallback_to_first_on_delete: bool,
+) -> Option<String> {
+    let current_id = current_id.trim();
+    if current_id.is_empty() {
+        return None;
+    }
+    if new_ids.iter().any(|id| id == current_id) {
+        return Some(current_id.to_string());
+    }
+    if new_ids.is_empty() {
+        return if old_ids.is_empty() {
+            Some(current_id.to_string())
+        } else {
+            None
+        };
+    }
+    if old_ids.len() == new_ids.len()
+        && let Some(pos) = old_ids.iter().position(|id| id == current_id)
+        && !old_ids.contains(&new_ids[pos])
+    {
+        return Some(new_ids[pos].clone());
+    }
+    let removed: Vec<&str> = old_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !new_ids.iter().any(|n| n == id))
+        .collect();
+    let added: Vec<&str> = new_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !old_ids.iter().any(|o| o == id))
+        .collect();
+    if removed.as_slice() == [current_id] && added.len() == 1 {
+        return Some(added[0].to_string());
+    }
+    if fallback_to_first_on_delete {
+        new_ids.first().cloned()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

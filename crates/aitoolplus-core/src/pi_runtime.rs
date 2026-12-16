@@ -386,6 +386,25 @@ fn pi_category(model: Option<&Value>, credential: Option<&Value>) -> String {
     "other".into()
 }
 
+fn pi_provider_model_ids(entry: &Value) -> Vec<String> {
+    entry
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m.get("id")
+                        .or_else(|| m.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Enable or disable a provider record in Pi's runtime models.json / auth.json.
 /// In Pi, multiple providers can be enabled simultaneously (present in models.json).
 pub fn set_provider_enabled(
@@ -450,6 +469,11 @@ pub fn set_provider_enabled(
                 .iter()
                 .any(|spec| spec.api_formats.contains(&api.trim()))
         });
+    let old_ids = providers
+        .get(key)
+        .map(pi_provider_model_ids)
+        .unwrap_or_default();
+    let new_ids = pi_provider_model_ids(&model_provider);
     providers.insert(key.to_string(), model_provider);
 
     let explicit_api_key = incoming
@@ -491,6 +515,38 @@ pub fn set_provider_enabled(
     }
 
     save_json_atomic(&runtime.models, &models).map_err(|e| e.to_string())?;
+
+    if runtime.settings.exists() {
+        let mut settings = read_object(&runtime.settings)?;
+        if let Some(obj) = settings.as_object_mut()
+            && obj
+                .get("defaultProvider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                == Some(key)
+            && let Some(cur_mid) = obj
+                .get("defaultModel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        {
+            match crate::adapters::reconcile_provider_model_id(&old_ids, &new_ids, &cur_mid, true) {
+                Some(next_mid) if next_mid != cur_mid => {
+                    obj.insert("defaultModel".into(), Value::String(next_mid));
+                    save_json_atomic(&runtime.settings, &settings).map_err(|e| e.to_string())?;
+                    files.push(runtime.settings.clone());
+                }
+                None => {
+                    obj.remove("defaultModel");
+                    save_json_atomic(&runtime.settings, &settings).map_err(|e| e.to_string())?;
+                    files.push(runtime.settings.clone());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
     Ok(files)
 }
 
@@ -716,5 +772,57 @@ mod tests {
         let statuses_off = builtin_pi_extensions_status(&paths, &empty_enabled);
         assert!(!statuses_off[0].installed);
         assert!(!statuses_off[0].enabled);
+    }
+
+    #[test]
+    fn renaming_or_deleting_pi_provider_model_reconciles_settings_default_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("data"));
+        let root = paths.tool_root(ToolId::Pi);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"defaultProvider":"relay","defaultModel":"m1","defaultThinkingLevel":"high"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"relay":{"models":[{"id":"m1"},{"id":"m2"}]}}}"#,
+        )
+        .unwrap();
+
+        // 1. In-place rename m1 -> m1-v2 preserves thinking level and updates defaultModel
+        let mut p = ProviderRecord::new("relay", "custom");
+        p.id = "pi:relay".into();
+        p.set_settings(&serde_json::json!({
+            "models": [{"id": "m1-v2"}, {"id": "m2"}]
+        }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let s1: Value = serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(s1["defaultModel"], "m1-v2");
+        assert_eq!(s1["defaultThinkingLevel"], "high");
+
+        // 2. Deleting m1-v2 falls back to m2
+        p.set_settings(&serde_json::json!({ "models": [{"id": "m2"}] }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let s2: Value = serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(s2["defaultModel"], "m2");
+
+        // 3. Deleting all models removes defaultModel
+        p.set_settings(&serde_json::json!({ "models": [] }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let s3: Value = serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
+        assert!(s3.get("defaultModel").is_none());
+
+        // 4. Auth-only empty-to-empty provider preserves custom defaultModel
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"defaultProvider":"relay","defaultModel":"dynamic-model"}"#,
+        )
+        .unwrap();
+        p.set_settings(&serde_json::json!({ "models": [] }));
+        set_provider_enabled(&paths, &p, true).unwrap();
+        let s4: Value = serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(s4["defaultModel"], "dynamic-model");
     }
 }

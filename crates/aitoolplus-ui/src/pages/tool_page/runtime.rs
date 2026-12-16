@@ -178,6 +178,8 @@ pub(super) fn common_section(
                                     ws.ui.opencode_ms_initialized = false;
                                 } else if tool == ToolId::OpenClaw {
                                     ws.ui.openclaw_ms_initialized = false;
+                                } else if tool == ToolId::Pi {
+                                    ws.ui.pi_ms_initialized = false;
                                 }
                                 let msg =
                                     ws.i18n.t("tool_runtime.saved_and_applied").to_string();
@@ -306,6 +308,7 @@ pub fn render_runtime_edit_dialog(
                                     ws.ui.runtime_edit_dialog = None;
                                     ws.ui.opencode_ms_initialized = false;
                                     ws.ui.openclaw_ms_initialized = false;
+                                    ws.ui.pi_ms_initialized = false;
                                     let msg = ws
                                         .i18n
                                         .t("tool_runtime.config_file_saved_successfully")
@@ -642,13 +645,16 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
                     &t,
                     cx,
                     move |ws, _, _, cx| {
-                        let p_txt = ws.ui.pi_ms_provider.clone().unwrap_or_else(|| ws.ui.pi_ms_provider_input.read(cx).text().trim().to_string());
-                        let m_txt = ws.ui.pi_ms_model.clone().unwrap_or_else(|| ws.ui.pi_ms_model_input.read(cx).text().trim().to_string());
-                        let t_txt = ws.ui.pi_ms_thinking.clone().unwrap_or_else(|| ws.ui.pi_ms_thinking_input.read(cx).text().trim().to_string());
+                        let clean = |v: &Option<String>| {
+                            v.as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        };
                         let settings = PiModelSettings {
-                            provider_key: if p_txt.is_empty() { None } else { Some(p_txt) },
-                            model_id: if m_txt.is_empty() { None } else { Some(m_txt) },
-                            thinking_level: if t_txt.is_empty() { None } else { Some(t_txt) },
+                            provider_key: clean(&ws.ui.pi_ms_provider),
+                            model_id: clean(&ws.ui.pi_ms_model),
+                            thinking_level: clean(&ws.ui.pi_ms_thinking),
                         };
                         match aitoolplus_core::pi_pages::models_catalog(&ws.paths) {
                             Ok(cat) => {
@@ -668,6 +674,8 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
                         }
                         match aitoolplus_core::pi_pages::write_model_settings(&ws.paths, &settings) {
                             Ok(_) => {
+                                ws.ui.runtime_files_cache = None;
+                                ws.ui.pi_ms_initialized = false;
                                 ws.ui.toast(
                                     ws.i18n
                                         .t("tool_runtime.model_settings_saved")

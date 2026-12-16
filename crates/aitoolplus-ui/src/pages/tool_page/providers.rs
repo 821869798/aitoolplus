@@ -929,7 +929,15 @@ pub(super) fn provider_row(
                     .iter()
                     .any(|provider| provider.id == launch_id && provider.is_applied)
                 {
-                    ws.apply_provider(tool, &launch_id, cx);
+                    match tool {
+                        ToolId::Pi => ws.set_pi_provider_enabled(&launch_id, true, cx),
+                        ToolId::OpenCode => ws.set_opencode_provider_enabled(&launch_id, true, cx),
+                        ToolId::OpenClaw => ws.set_openclaw_provider_enabled(&launch_id, true, cx),
+                        ToolId::Mcode => ws.set_mcode_provider_enabled(&launch_id, true, cx),
+                        ToolId::Hermes => ws.set_hermes_provider_enabled(&launch_id, true, cx),
+                        ToolId::Dsh => ws.set_dsh_provider_enabled(&launch_id, true, cx),
+                        _ => ws.apply_provider(tool, &launch_id, cx),
+                    }
                 }
                 match aitoolplus_core::cli_launch::launch(
                     &ws.paths,
