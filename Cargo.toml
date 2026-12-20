@@ -8,7 +8,6 @@ edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/821869798/aitoolplus"
-authors = ["aitoolplus contributors"]
 
 [workspace.dependencies]
 aitoolplus-core = { path = "crates/aitoolplus-core" }
@@ -32,7 +31,7 @@ http = "1"
 futures-util = "0.3"
 
 # GPUI Kit (crates.io, without gpui-shell)
-gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 async-channel = "2"
 rfd = "0.15"
 opener = { version = "0.8", features = ["reveal"] }
@@ -42,9 +41,13 @@ rust-i18n = "4.2"
 opt-level = 1
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "thin"
-codegen-units = 8
+codegen-units = 4
 panic = "abort"
-strip = true
+debug = 0
+strip = "symbols"
+
+[profile.release.build-override]
+strip = "none"
 

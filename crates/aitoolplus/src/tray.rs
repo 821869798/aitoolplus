@@ -172,7 +172,7 @@ pub fn init_tray(
         while let Ok(action) = rx.recv().await {
             match action {
                 TrayAction::ShowWindow => {
-                    if let Some(window) = ensure_workspace_window(cx, &updater_for_pump) {
+                    if let Some(window) = ensure_workspace_window(cx, &updater_for_pump).await {
                         let _ = window.update(cx, |_, window, cx| {
                             crate::app::restore_window_from_tray(window);
                             cx.activate(true);
@@ -191,7 +191,7 @@ pub fn init_tray(
                     provider_id,
                     provider_name,
                 } => {
-                    if let Some(handle) = ensure_workspace_window(cx, &updater_for_pump) {
+                    if let Some(handle) = ensure_workspace_window(cx, &updater_for_pump).await {
                         let _ = handle.update(cx, |root, window, cx| {
                             if let Ok(ws) = root.view().clone().downcast::<aitoolplus_ui::Workspace>() {
                                 ws.update(cx, |ws, cx| {
@@ -338,33 +338,47 @@ fn pretty_tool_name(tool: &str) -> &'static str {
         .unwrap_or("Tool")
 }
 
-pub fn ensure_workspace_window(
+pub async fn ensure_workspace_window(
     cx: &mut gpui::AsyncApp,
     updater: &TrayMenuUpdater,
 ) -> Option<gpui::WindowHandle<gpui_kit::component::Root>> {
-    cx.update(|cx| {
+    enum OpenState {
+        Existing(gpui::WindowHandle<gpui_kit::component::Root>),
+        Opening(gpui::Task<anyhow::Result<gpui::WindowHandle<gpui_kit::component::Root>>>),
+        Failed,
+    }
+    let state = cx.update(|cx| {
         if let Some(existing) = cx
             .windows()
             .into_iter()
             .find_map(|window| window.downcast::<gpui_kit::component::Root>())
         {
-            return Some(existing);
+            return OpenState::Existing(existing);
         }
         let mut application = match crate::app::App::load() {
             Ok(app) => app,
             Err(error) => {
                 tracing::error!("failed to reload app from tray: {error}");
-                return None;
+                return OpenState::Failed;
             }
         };
-        match crate::app::open_main_window(&mut application, updater.clone(), cx) {
+        OpenState::Opening(crate::app::open_main_window(
+            &mut application,
+            updater.clone(),
+            cx,
+        ))
+    });
+    match state {
+        OpenState::Existing(window) => Some(window),
+        OpenState::Opening(task) => match task.await {
             Ok(window) => Some(window),
             Err(error) => {
                 tracing::error!("failed to reopen main window from tray: {error}");
                 None
             }
-        }
-    })
+        },
+        OpenState::Failed => None,
+    }
 }
 
 /// Build the tray snapshot from the store: every non-disabled provider per

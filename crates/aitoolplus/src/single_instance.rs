@@ -136,7 +136,7 @@ pub fn pump_messages(
     cx.spawn(async move |cx| {
         while let Ok(message) = receiver.recv().await {
             tracing::info!(message = %message, "pump_messages processing message");
-            if let Some(handle) = crate::tray::ensure_workspace_window(cx, &updater) {
+            if let Some(handle) = crate::tray::ensure_workspace_window(cx, &updater).await {
                 tracing::info!("pump_messages got window handle");
                 let _ = handle.update(cx, |root, window, cx| {
                     if let Ok(workspace) = root.view().clone().downcast::<aitoolplus_ui::Workspace>() {

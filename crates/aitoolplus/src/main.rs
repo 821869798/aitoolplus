@@ -121,11 +121,14 @@ fn main() {
         );
         let tray_updater = tray::init_tray(initial_groups, application.paths.clone(), cx);
 
-        if let Err(e) = app::open_main_window(&mut application, tray_updater.clone(), cx) {
-            tracing::error!("failed to open main window: {e}");
-            cx.quit();
-            return;
-        }
+        let open_task = app::open_main_window(&mut application, tray_updater.clone(), cx);
+        cx.spawn(async move |cx| {
+            if let Err(e) = open_task.await {
+                tracing::error!("failed to open main window: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
 
         single_instance::pump_messages(message_receiver, tray_updater, cx);
         config_watch::pump(config_events, cx);

@@ -413,7 +413,7 @@ pub fn open_main_window(
     application: &mut App,
     tray: crate::tray::TrayMenuUpdater,
     cx: &mut GpuiAppContext,
-) -> anyhow::Result<gpui::WindowHandle<gpui_kit::component::Root>> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<gpui_kit::component::Root>>> {
     let paths = application.paths.clone();
     // Move the store loaded at startup. Re-opening here parsed store.json
     // again and kept that second copy for the process lifetime.
@@ -453,7 +453,7 @@ pub fn open_main_window(
     if start_minimized {
         aitoolplus_ui::set_window_on_screen(false);
     }
-    let handle = cx.open_window(options, |window, cx| {
+    let window_task = cx.open_window(options, move |window, cx| {
         // Persist settings on each change (KB file; sync write is fine).
         let settings_file = settings_file.clone();
         let save_settings: Box<dyn Fn(&AppSettings)> = Box::new(move |s| {
@@ -728,19 +728,22 @@ pub fn open_main_window(
         .detach();
 
         cx.new(|cx| gpui_kit::component::Root::new(workspace, window, cx))
-    })?;
+    });
 
-    if start_minimized {
-        let _ = handle.update(cx, |_, window, _| hide_window_to_tray(window));
-        cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(800))
-                .await;
-            trim_working_set();
-        })
-        .detach();
-    }
-    Ok(handle)
+    cx.spawn(async move |cx| {
+        let handle = window_task.await?;
+        if start_minimized {
+            let _ = handle.update(cx, |_, window, _| hide_window_to_tray(window));
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(800))
+                    .await;
+                trim_working_set();
+            })
+            .detach();
+        }
+        Ok(handle)
+    })
 }
 
 #[cfg(test)]
