@@ -540,7 +540,7 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                         .items_center()
                         .gap(px(10.0))
                         .flex_wrap()
-                        // Account tier filter (全部 | PRO | ULTRA | FREE)
+                        // Account tier filter (全部 | PLUS | PRO | ULTRA | FREE)
                         .child({
                             let cur_tier = cur_tier_filter;
                             let make_pill = |id_str: &'static str, label: SharedString, count: usize, filter_val: AntigravityTierFilter| {
@@ -591,16 +591,16 @@ pub fn render_accounts_tab(ws: &mut Workspace, cx: &mut Context<Workspace>) -> g
                                     AntigravityTierFilter::All,
                                 ))
                                 .child(make_pill(
-                                    "toggle-tier-pro",
-                                    SharedString::from("PRO"),
-                                    count_pro,
-                                    AntigravityTierFilter::Pro,
-                                ))
-                                .child(make_pill(
                                     "toggle-tier-plus",
                                     SharedString::from("PLUS"),
                                     count_plus,
                                     AntigravityTierFilter::Plus,
+                                ))
+                                .child(make_pill(
+                                    "toggle-tier-pro",
+                                    SharedString::from("PRO"),
+                                    count_pro,
+                                    AntigravityTierFilter::Pro,
                                 ))
                                 .child(make_pill(
                                     "toggle-tier-ultra",

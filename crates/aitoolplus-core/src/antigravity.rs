@@ -278,7 +278,7 @@ impl AntigravityAccount {
                 continue;
             }
             if let Some(code) = extract_gemini4_codename(&nl) {
-                if !active_codenames.iter().any(|c| c == &code) {
+                if code != "hydrogen" && !active_codenames.iter().any(|c| c == &code) {
                     active_codenames.push(code);
                 }
             }
@@ -298,7 +298,7 @@ impl AntigravityAccount {
             let d = g.display_name.to_lowercase();
             let bid = g.bucket_id.as_deref().unwrap_or("").to_lowercase();
             if let Some(code) = extract_group_g4_codename_with_known(&d, &bid, &active_codenames) {
-                if !dedicated_group_codes.iter().any(|c| c == &code) {
+                if code != "hydrogen" && !dedicated_group_codes.iter().any(|c| c == &code) {
                     dedicated_group_codes.push(code);
                 }
             }
@@ -6088,6 +6088,22 @@ mod tests {
         assert_eq!(empty_pro.get_effective_tier(), "PRO");
 
         // 4. ULTRA and FREE must never become PLUS even if models lack Argon/Neon
+        let mut hydrogen_only = AntigravityAccount::new(
+            "hydrogen-only".into(),
+            "h@example.com".into(),
+            "at".into(),
+            "rt".into(),
+            1800000000,
+        );
+        hydrogen_only.tier = Some("FREE".into());
+        hydrogen_only.quota = Some(AntigravityQuota {
+            models: vec![mk_model("gemini-4-hydrogen-high")],
+            ..Default::default()
+        });
+        let h_caps = hydrogen_only.model_capabilities();
+        assert!(!h_caps.has_flagship);
+        assert_eq!(h_caps.flagship_label, None);
+
         let mut ultra = AntigravityAccount::new(
             "ultra-1".into(),
             "ultra@example.com".into(),
