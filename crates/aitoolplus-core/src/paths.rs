@@ -156,6 +156,8 @@ impl Paths {
             ToolId::ClaudeCode => self.home.join(".claude.json"),
             ToolId::Codex => self.tool_root(tool).join("config.toml"),
             ToolId::OpenCode => self.tool_root(tool).join("opencode.json"),
+            ToolId::Pi => self.tool_root(tool).join("mcp.json"),
+            ToolId::Mcode => self.tool_root(tool).join("mcp.json"),
             _ => return None,
         })
     }

@@ -20,6 +20,16 @@ impl ToolAdapter for PiAdapter {
     fn prompt_file(&self, paths: &Paths) -> Option<std::path::PathBuf> {
         Some(paths.tool_root(ToolId::Pi).join("AGENTS.md"))
     }
+
+    fn runtime_files(&self, paths: &Paths) -> Vec<(String, std::path::PathBuf)> {
+        let rt = crate::pi_runtime::PiRuntimePaths::from_paths(paths);
+        vec![
+            ("settings.json".into(), rt.settings),
+            ("models.json".into(), rt.models),
+            ("auth.json".into(), rt.auth),
+            ("mcp.json".into(), rt.root.join("mcp.json")),
+        ]
+    }
 }
 
 #[cfg(test)]

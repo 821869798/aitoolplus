@@ -578,7 +578,7 @@ pub fn mcp_config_path(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
         ToolId::Grok => paths.tool_root(tool).join("config.toml"),
         ToolId::Kimi => paths.tool_root(tool).join("config.toml"),
         ToolId::OpenClaw => paths.tool_root(tool).join("openclaw.json"),
-        ToolId::Pi => paths.tool_root(tool).join("settings.json"),
+        ToolId::Pi => paths.tool_root(tool).join("mcp.json"),
         ToolId::Mcode => paths.tool_root(tool).join("mcp.json"),
         _ => return None,
     })
@@ -743,6 +743,12 @@ fn json_standard_entry(
     tool: ToolId,
     should_wrap: bool,
 ) -> Result<Value, String> {
+    if tool == ToolId::Pi && server.server_type == McpServerType::Sse {
+        return Err(
+            "Pi 1.10+ does not support legacy SSE MCP transport; use HTTP (streamable-http) instead"
+                .into(),
+        );
+    }
     let mut config = server.server_config.clone();
     config
         .as_object_mut()
@@ -1724,5 +1730,55 @@ mod tests {
         let github = servers.iter().find(|(name, _, _)| name == "github").unwrap();
         assert_eq!(github.1, McpServerType::Http);
         assert_eq!(github.2["url"], "https://api.githubcopilot.com/mcp");
+    }
+
+    #[test]
+    fn pi_mcp_sync_writes_mcp_json_not_settings_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let pi_root = paths.tool_root(ToolId::Pi);
+        let server = McpServer::new(
+            "docs",
+            McpServerType::Http,
+            serde_json::json!({ "url": "https://example.com/mcp" }),
+        );
+
+        sync_server_to_tool(&paths, &server, ToolId::Pi).unwrap();
+
+        let mcp_json = pi_root.join("mcp.json");
+        let settings_json = pi_root.join("settings.json");
+        assert!(mcp_json.exists(), "Pi MCP must write to mcp.json");
+        assert!(
+            !settings_json.exists(),
+            "Pi MCP must not write to settings.json"
+        );
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&mcp_json).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["docs"]["url"], "https://example.com/mcp");
+
+        let scanned = scan_tool_configs(&paths);
+        assert!(
+            scanned
+                .iter()
+                .any(|(t, n, ty, _)| *t == ToolId::Pi && n == "docs" && *ty == McpServerType::Http),
+            "scan_tool_configs should discover Pi mcp.json entries"
+        );
+
+        remove_server_from_tool(&paths, "docs", ToolId::Pi).unwrap();
+        let parsed_after: Value =
+            serde_json::from_str(&fs::read_to_string(&mcp_json).unwrap()).unwrap();
+        assert!(parsed_after["mcpServers"].get("docs").is_none());
+    }
+
+    #[test]
+    fn pi_mcp_rejects_legacy_sse() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let server = McpServer::new(
+            "legacy",
+            McpServerType::Sse,
+            serde_json::json!({ "url": "https://example.com/sse" }),
+        );
+        let err = sync_server_to_tool(&paths, &server, ToolId::Pi).unwrap_err();
+        assert!(err.contains("SSE"), "unexpected error: {err}");
     }
 }

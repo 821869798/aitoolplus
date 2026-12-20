@@ -401,6 +401,7 @@ mod tests {
                 provider_key: Some("gt-token".into()),
                 model_id: Some("model-a".into()),
                 thinking_level: Some("high".into()),
+                ..Default::default()
             },
         )
         .unwrap();

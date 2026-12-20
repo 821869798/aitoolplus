@@ -211,6 +211,8 @@ pub struct WorkspaceState {
     pub pi_ms_provider: Option<String>,
     pub pi_ms_model: Option<String>,
     pub pi_ms_thinking: Option<String>,
+    pub pi_ms_transport: Option<String>,
+    pub pi_ms_cache_warming: Option<String>,
     /// OpenCode top-level default model settings (`model` / `small_model`).
     pub opencode_ms_initialized: bool,
     pub opencode_ms_model: Option<String>,
@@ -731,7 +733,11 @@ pub struct ProviderDialogState {
     // Pi specific
     pub pi_provider_key: gpui::Entity<TextInput>,
     pub pi_api_format: String,
+    pub pi_auth_header: bool,
     pub pi_models: Vec<PiModelDraft>,
+
+    // OpenCode specific
+    pub opencode_timeout: gpui::Entity<TextInput>,
 
     // Codex specific
     pub codex_wire_api: String,
@@ -1183,6 +1189,8 @@ impl WorkspaceState {
             pi_ms_provider: None,
             pi_ms_model: None,
             pi_ms_thinking: None,
+            pi_ms_transport: None,
+            pi_ms_cache_warming: None,
             opencode_ms_initialized: false,
             opencode_ms_model: None,
             opencode_ms_small_model: None,

@@ -606,6 +606,8 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
                 ws.ui.pi_ms_provider = current.provider_key.clone();
                 ws.ui.pi_ms_model = current.model_id.clone();
                 ws.ui.pi_ms_thinking = current.thinking_level.clone();
+                ws.ui.pi_ms_transport = current.transport.clone();
+                ws.ui.pi_ms_cache_warming = current.cache_warming.clone();
                 let p_str = current.provider_key.as_deref().unwrap_or("");
                 let m_str = current.model_id.as_deref().unwrap_or("");
                 let t_str = current.thinking_level.as_deref().unwrap_or("");
@@ -655,6 +657,8 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
                             provider_key: clean(&ws.ui.pi_ms_provider),
                             model_id: clean(&ws.ui.pi_ms_model),
                             thinking_level: clean(&ws.ui.pi_ms_thinking),
+                            transport: clean(&ws.ui.pi_ms_transport),
+                            cache_warming: clean(&ws.ui.pi_ms_cache_warming),
                         };
                         match aitoolplus_core::pi_pages::models_catalog(&ws.paths) {
                             Ok(cat) => {
@@ -723,7 +727,96 @@ pub(super) fn pi_model_settings_section(ws: &mut Workspace, cx: &mut Context<Wor
                     cx,
                 ));
 
-            section = section.child(header).child(row);
+            let cur_transport = ws.ui.pi_ms_transport.clone();
+            let mut transport_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_secondary)
+                        .mr(px(4.0))
+                        .child(i.raw("传输协议 (transport)", "Transport")),
+                );
+            for (opt_val, opt_lbl) in [
+                (None, "默认"),
+                (Some("auto"), "auto"),
+                (Some("sse"), "sse"),
+                (Some("websocket"), "websocket"),
+                (Some("websocket-cached"), "websocket-cached"),
+            ] {
+                let is_curr = cur_transport.as_deref() == opt_val;
+                let next_val = opt_val.map(str::to_string);
+                let id_suffix = opt_val.unwrap_or("default");
+                transport_row = transport_row.child(button_l(
+                    gpui::SharedString::from(format!("pi-ms-transport-{id_suffix}")),
+                    opt_lbl,
+                    if is_curr {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        ws.ui.pi_ms_transport = next_val.clone();
+                        cx.notify();
+                    },
+                ));
+            }
+
+            let cur_cache_warming = ws.ui.pi_ms_cache_warming.clone();
+            let mut warming_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_secondary)
+                        .mr(px(4.0))
+                        .child(i.raw("缓存预热 (cacheWarming)", "Cache Warming")),
+                );
+            for (opt_val, opt_lbl) in [
+                (None, "默认"),
+                (Some("idle"), "idle"),
+                (Some("streaming"), "streaming"),
+                (Some("off"), "off"),
+            ] {
+                let is_curr = cur_cache_warming.as_deref() == opt_val;
+                let next_val = opt_val.map(str::to_string);
+                let id_suffix = opt_val.unwrap_or("default");
+                warming_row = warming_row.child(button_l(
+                    gpui::SharedString::from(format!("pi-ms-warming-{id_suffix}")),
+                    opt_lbl,
+                    if is_curr {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    &t,
+                    cx,
+                    move |ws, _, _, cx| {
+                        ws.ui.pi_ms_cache_warming = next_val.clone();
+                        cx.notify();
+                    },
+                ));
+            }
+
+            let extra_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .pt(px(4.0))
+                .child(transport_row)
+                .child(warming_row);
+
+            section = section.child(header).child(row).child(extra_row);
         }
         (Err(e), _) | (_, Err(e)) => {
             section = section.child(crate::components::error_strip(

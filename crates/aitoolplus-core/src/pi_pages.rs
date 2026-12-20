@@ -27,9 +27,17 @@ pub struct PiModelSettings {
     pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_warming: Option<String>,
 }
 
-pub const KNOWN_THINKING_LEVELS: [&str; 4] = ["off", "minimal", "medium", "high"];
+pub const KNOWN_THINKING_LEVELS: [&str; 7] = [
+    "off", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+pub const KNOWN_TRANSPORTS: [&str; 4] = ["auto", "sse", "websocket", "websocket-cached"];
+pub const KNOWN_CACHE_WARMING: [&str; 3] = ["idle", "streaming", "off"];
 
 /// Read the current model settings from `settings.json`.
 pub fn read_model_settings(paths: &Paths) -> Result<PiModelSettings, String> {
@@ -46,6 +54,14 @@ pub fn read_model_settings(paths: &Paths) -> Result<PiModelSettings, String> {
             .map(String::from),
         thinking_level: settings
             .get("defaultThinkingLevel")
+            .and_then(Value::as_str)
+            .map(String::from),
+        transport: settings
+            .get("transport")
+            .and_then(Value::as_str)
+            .map(String::from),
+        cache_warming: settings
+            .get("cacheWarming")
             .and_then(Value::as_str)
             .map(String::from),
     })
@@ -143,6 +159,22 @@ pub fn write_model_settings(
         }
         _ => {
             obj.remove("defaultThinkingLevel");
+        }
+    }
+    match &settings.transport {
+        Some(v) if !v.is_empty() => {
+            obj.insert("transport".into(), Value::String(v.clone()));
+        }
+        _ => {
+            obj.remove("transport");
+        }
+    }
+    match &settings.cache_warming {
+        Some(v) if !v.is_empty() => {
+            obj.insert("cacheWarming".into(), Value::String(v.clone()));
+        }
+        _ => {
+            obj.remove("cacheWarming");
         }
     }
 
@@ -249,7 +281,9 @@ mod tests {
         let updated = PiModelSettings {
             provider_key: Some("alpha".into()),
             model_id: Some("m2".into()),
-            thinking_level: Some("high".into()),
+            thinking_level: Some("xhigh".into()),
+            transport: Some("websocket-cached".into()),
+            cache_warming: Some("streaming".into()),
         };
         let files = write_model_settings(&paths, &updated).unwrap();
         assert_eq!(files.len(), 1);
@@ -264,7 +298,9 @@ mod tests {
         assert_eq!(v["packages"][0], "npm:pi-goal", "packages must survive");
         assert_eq!(v["theme"], "dark", "unrelated settings survive");
         assert_eq!(v["defaultModel"], "m2");
-        assert_eq!(v["defaultThinkingLevel"], "high");
+        assert_eq!(v["defaultThinkingLevel"], "xhigh");
+        assert_eq!(v["transport"], "websocket-cached");
+        assert_eq!(v["cacheWarming"], "streaming");
     }
 
     #[test]
@@ -273,12 +309,15 @@ mod tests {
         write_model_settings(
             &paths,
             &PiModelSettings {
-                provider_key: None,
-                model_id: None,
-                thinking_level: None,
+                provider_key: Some("alpha".into()),
+                model_id: Some("m1".into()),
+                thinking_level: Some("max".into()),
+                transport: Some("sse".into()),
+                cache_warming: Some("off".into()),
             },
         )
         .unwrap();
+        write_model_settings(&paths, &PiModelSettings::default()).unwrap();
         let back = read_model_settings(&paths).unwrap();
         assert_eq!(back, PiModelSettings::default());
         let v: Value = serde_json::from_str(
@@ -287,6 +326,9 @@ mod tests {
         .unwrap();
         assert!(v.get("defaultProvider").is_none());
         assert!(v.get("defaultModel").is_none());
+        assert!(v.get("defaultThinkingLevel").is_none());
+        assert!(v.get("transport").is_none());
+        assert!(v.get("cacheWarming").is_none());
     }
 
     #[test]
@@ -305,7 +347,7 @@ mod tests {
                 &PiModelSettings {
                     provider_key: Some("alpha".into()),
                     model_id: Some("m2".into()),
-                    thinking_level: None
+                    ..Default::default()
                 }
             )
             .is_ok()
@@ -315,8 +357,7 @@ mod tests {
                 &catalog,
                 &PiModelSettings {
                     provider_key: Some("nope".into()),
-                    model_id: None,
-                    thinking_level: None
+                    ..Default::default()
                 }
             )
             .is_err()
@@ -327,7 +368,7 @@ mod tests {
                 &PiModelSettings {
                     provider_key: Some("alpha".into()),
                     model_id: Some("mX".into()),
-                    thinking_level: None
+                    ..Default::default()
                 }
             )
             .is_err()
@@ -339,7 +380,7 @@ mod tests {
                 &PiModelSettings {
                     provider_key: Some("beta".into()),
                     model_id: Some("anything".into()),
-                    thinking_level: None
+                    ..Default::default()
                 }
             )
             .is_ok()
@@ -348,9 +389,8 @@ mod tests {
             validate_model_settings(
                 &catalog,
                 &PiModelSettings {
-                    provider_key: None,
                     model_id: Some("m1".into()),
-                    thinking_level: None
+                    ..Default::default()
                 }
             )
             .is_err()

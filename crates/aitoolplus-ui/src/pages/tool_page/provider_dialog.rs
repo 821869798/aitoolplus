@@ -90,6 +90,7 @@ pub fn infer_pi_thinking_profile(
     let is_openai = api_format.is_empty()
         || api_format == "openai-completions"
         || api_format == "openai-responses"
+        || api_format == "openai-codex-responses"
         || api_format == "anyrouter-codex"
         || api_format == "@ai-sdk/openai-compatible"
         || api_format == "@ai-sdk/openai";
@@ -663,7 +664,7 @@ pub(super) fn extract_provider_config(tool: ToolId, raw_json: &str) -> Extracted
             if let Some(api) = val.get("api").and_then(Value::as_str) {
                 cfg.api_format = match api {
                     "anthropic-messages" => "anthropic".to_string(),
-                    "openai-responses" => "openai_responses".to_string(),
+                    "openai-responses" | "openai-codex-responses" => "openai_responses".to_string(),
                     "google-generative-ai" => "gemini".to_string(),
                     _ => "openai".to_string(),
                 };
@@ -1189,6 +1190,31 @@ pub fn open_provider_dialog(
             .to_string()
     };
 
+    let pi_auth_header = raw_val
+        .get("authHeader")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let opencode_timeout_init = raw_val
+        .get("options")
+        .and_then(|o| o.get("timeout"))
+        .map(|v| match v {
+            Value::Bool(false) => "false".to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        })
+        .unwrap_or_default();
+    let opencode_timeout = cx.new(|cx| {
+        let mut input = TextInput::new(
+            i.raw(
+                "留空默认 · 毫秒数如 600000 或 false 禁用",
+                "Optional · ms e.g. 600000 or false",
+            ),
+            cx,
+        );
+        input.set_text_silent(opencode_timeout_init, cx);
+        input
+    });
+
     let mut pi_models: Vec<crate::pages::PiModelDraft> = Vec::new();
     if matches!(tool, ToolId::OpenCode | ToolId::Hermes | ToolId::Dsh | ToolId::Mcode) {
         let oc_opt_ph = i.raw("可选，留空自动", "Optional (auto)").to_string();
@@ -1607,7 +1633,9 @@ pub fn open_provider_dialog(
         subagent_1m: extracted.subagent_1m,
         pi_provider_key,
         pi_api_format,
+        pi_auth_header,
         pi_models,
+        opencode_timeout,
         codex_wire_api: extracted.codex_wire_api,
         codex_reasoning_effort: extracted.codex_reasoning_effort,
         codex_catalog_models,
@@ -1643,7 +1671,7 @@ pub fn fetch_upstream_models_for_dialog(ws: &mut Workspace, cx: &mut Context<Wor
         ToolId::Pi | ToolId::Mcode | ToolId::OpenClaw | ToolId::Dsh => {
             match dialog.pi_api_format.as_str() {
                 "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),
-                "anyrouter-codex" | "openai-responses" => "openai_responses".to_string(),
+                "anyrouter-codex" | "openai-responses" | "openai-codex-responses" => "openai_responses".to_string(),
                 "openai-completions" => "openai".to_string(),
                 "google-generative-ai" => "gemini".to_string(),
                 _ => dialog.pi_api_format.clone(),
@@ -1787,7 +1815,9 @@ pub fn render_provider_dialog(
         subagent_1m,
         pi_provider_key,
         pi_api_format,
+        pi_auth_header,
         pi_models,
+        opencode_timeout,
         codex_wire_api,
         codex_reasoning_effort,
         codex_catalog_models,
@@ -2029,6 +2059,19 @@ pub fn render_provider_dialog(
                                                     _ => "openai".to_string(),
                                                 };
                                             }
+                                            let preset_timeout = preset
+                                                .settings
+                                                .get("options")
+                                                .and_then(|o| o.get("timeout"))
+                                                .map(|v| match v {
+                                                    Value::Bool(false) => "false".to_string(),
+                                                    Value::Number(n) => n.to_string(),
+                                                    _ => String::new(),
+                                                })
+                                                .unwrap_or_default();
+                                            dialog.opencode_timeout.update(cx, |inp, cx| {
+                                                inp.set_text_silent(preset_timeout, cx);
+                                            });
                                             if preset.settings.get("models").is_some_and(Value::is_object) {
                                                 let oc_opt_ph = ws.i18n.raw("可选，留空自动", "Optional (auto)").to_string();
                                                 dialog.pi_models = parse_opencode_models_drafts(
@@ -2081,6 +2124,11 @@ pub fn render_provider_dialog(
                                             if let Some(fmt) = preset.settings.get("api").and_then(Value::as_str) {
                                                 dialog.pi_api_format = fmt.to_string();
                                             }
+                                            dialog.pi_auth_header = preset
+                                                .settings
+                                                .get("authHeader")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
                                             if let Some(arr) = preset.settings.get("models").and_then(Value::as_array) {
                                                 dialog.pi_models.clear();
                                                 for (m_i, item) in arr.iter().enumerate() {
@@ -2503,6 +2551,7 @@ pub fn render_provider_dialog(
                         let formats = [
                             ("openai-completions", "OpenAI Chat Completions"),
                             ("openai-responses", "OpenAI Responses"),
+                            ("openai-codex-responses", "OpenAI Codex Responses"),
                             ("anthropic-messages", "Anthropic Messages"),
                             ("anyrouter-claude", "AnyRouter Claude Code"),
                             ("anyrouter-codex", "AnyRouter Codex"),
@@ -2545,7 +2594,7 @@ pub fn render_provider_dialog(
                                         dialog.pi_api_format = f_val2.clone();
                                         dialog.api_format = match f_val2.as_str() {
                                             "anyrouter-claude" | "anthropic-messages" => "anthropic".to_string(),
-                                            "anyrouter-codex" | "openai-responses" => "openai_responses".to_string(),
+                                            "anyrouter-codex" | "openai-responses" | "openai-codex-responses" => "openai_responses".to_string(),
                                             "openai-completions" => "openai".to_string(),
                                             "google-generative-ai" => "gemini".to_string(),
                                             _ => f_val2.clone(),
@@ -2601,6 +2650,57 @@ pub fn render_provider_dialog(
                                 }),
                         )
                     }),
+            );
+        }
+        if tool == ToolId::Pi {
+            connection_section = connection_section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(6.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(t.input_bg.opacity(0.35))
+                    .border_1()
+                    .border_color(t.card_border.opacity(0.5))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(i.raw(
+                                        "发送 Bearer 认证头 (authHeader)",
+                                        "Send Bearer Auth Header (authHeader)",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .child(i.raw(
+                                        "自动将 API Key 作为 Authorization: Bearer 发送（Pi 默认关闭）",
+                                        "Send resolved API key as Authorization: Bearer (off by default in Pi)",
+                                    )),
+                            ),
+                    )
+                    .child(crate::components::toggle(
+                        "pi-auth-header-toggle",
+                        pi_auth_header,
+                        &t,
+                        cx,
+                        |ws, _ev, _w, cx| {
+                            if let Some(dialog) = ws.ui.provider_dialog.as_mut() {
+                                dialog.pi_auth_header = !dialog.pi_auth_header;
+                            }
+                            cx.notify();
+                        },
+                    )),
             );
         }
         if tool == ToolId::Hermes {
@@ -2695,6 +2795,26 @@ pub fn render_provider_dialog(
                         }
                         fmt_row
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(field_label(i.raw(
+                        "请求超时 (options.timeout)",
+                        "Request Timeout (options.timeout)",
+                    )))
+                    .child(input_container(&t, opencode_timeout.clone()))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(t.text_muted)
+                            .child(i.raw(
+                                "留空使用默认超时；填写毫秒整数（如 600000）或 false 禁用超时",
+                                "Leave blank for default; enter milliseconds (e.g. 600000) or false to disable",
+                            )),
+                    ),
             );
         }
         if tool == ToolId::Codex && category != "official" {
@@ -4194,6 +4314,240 @@ pub fn render_provider_dialog(
                             }
 
                             exp_panel = exp_panel.child(tm_card);
+                        }
+
+                        // 3.8. Pi model compat quick toggles (read/write draft.raw_compat directly)
+                        if is_pi_only {
+                            let is_responses_compat = matches!(
+                                pi_api_format.as_str(),
+                                "openai-responses" | "openai-codex-responses" | "anyrouter-codex"
+                            );
+                            let is_anthropic_compat = matches!(
+                                pi_api_format.as_str(),
+                                "anthropic-messages" | "anyrouter-claude"
+                            );
+                            let is_completions_compat = pi_api_format == "openai-completions";
+
+                            if is_responses_compat || is_anthropic_compat || is_completions_compat {
+                                let cur_compat = draft.raw_compat.clone().unwrap_or_default();
+                                let mut compat_card = div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .py(px(6.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(t2.input_bg.opacity(0.35))
+                                    .border_1()
+                                    .border_color(t2.card_border.opacity(0.5))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t2.text_primary)
+                                            .child("🔧 协议兼容选项 (compat)"),
+                                    );
+
+                                let make_compat_pill =
+                                    |id: String,
+                                     lbl: &'static str,
+                                     is_sel: bool,
+                                     key: &'static str,
+                                     next_val: Option<Value>,
+                                     cx: &mut Context<Workspace>| {
+                                        let t_p = t2.clone();
+                                        div()
+                                            .id(gpui::SharedString::from(id))
+                                            .cursor_pointer()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if is_sel { t_p.accent } else { t_p.card_border })
+                                            .bg(if is_sel { t_p.accent.opacity(0.15) } else { t_p.input_bg.opacity(0.4) })
+                                            .text_size(px(10.5))
+                                            .text_color(if is_sel { t_p.accent } else { t_p.text_secondary })
+                                            .child(lbl)
+                                            .on_click(cx.listener(move |ws, _ev, _w, cx| {
+                                                if let Some(d) = ws.ui.provider_dialog.as_mut() {
+                                                    if let Some(m) = d.pi_models.get_mut(idx) {
+                                                        let mut map = m.raw_compat.take().unwrap_or_default();
+                                                        match &next_val {
+                                                            Some(v) => {
+                                                                map.insert(key.to_string(), v.clone());
+                                                            }
+                                                            None => {
+                                                                map.remove(key);
+                                                            }
+                                                        }
+                                                        m.raw_compat = if map.is_empty() { None } else { Some(map) };
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }))
+                                    };
+
+                                if is_responses_compat {
+                                    let max_out_val = cur_compat.get("supportsMaxOutputTokens").and_then(Value::as_bool);
+                                    compat_card = compat_card.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t2.text_secondary)
+                                                    .child("max_output_tokens"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap(px(4.0))
+                                                    .child(make_compat_pill(
+                                                        format!("pi-compat-{idx}-maxout-def"),
+                                                        "默认 (发送)",
+                                                        max_out_val != Some(false),
+                                                        "supportsMaxOutputTokens",
+                                                        None,
+                                                        cx,
+                                                    ))
+                                                    .child(make_compat_pill(
+                                                        format!("pi-compat-{idx}-maxout-off"),
+                                                        "禁用 (false)",
+                                                        max_out_val == Some(false),
+                                                        "supportsMaxOutputTokens",
+                                                        Some(Value::Bool(false)),
+                                                        cx,
+                                                    )),
+                                            ),
+                                    );
+                                }
+
+                                if is_anthropic_compat {
+                                    let temp_val = cur_compat.get("supportsTemperature").and_then(Value::as_bool);
+                                    compat_card = compat_card.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t2.text_secondary)
+                                                    .child("temperature"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap(px(4.0))
+                                                    .child(make_compat_pill(
+                                                        format!("pi-compat-{idx}-temp-def"),
+                                                        "默认",
+                                                        temp_val.is_none(),
+                                                        "supportsTemperature",
+                                                        None,
+                                                        cx,
+                                                    ))
+                                                    .child(make_compat_pill(
+                                                        format!("pi-compat-{idx}-temp-true"),
+                                                        "支持 (true)",
+                                                        temp_val == Some(true),
+                                                        "supportsTemperature",
+                                                        Some(Value::Bool(true)),
+                                                        cx,
+                                                    ))
+                                                    .child(make_compat_pill(
+                                                        format!("pi-compat-{idx}-temp-false"),
+                                                        "禁用 (false)",
+                                                        temp_val == Some(false),
+                                                        "supportsTemperature",
+                                                        Some(Value::Bool(false)),
+                                                        cx,
+                                                    )),
+                                            ),
+                                    );
+                                }
+
+                                if is_completions_compat {
+                                    let tf_val = cur_compat.get("thinkingFormat").and_then(Value::as_str);
+                                    let mut tf_pills = div().flex().flex_wrap().gap(px(4.0));
+                                    for (opt, lbl) in [
+                                        (None, "默认(自动)"),
+                                        (Some("openai"), "openai"),
+                                        (Some("openrouter"), "openrouter"),
+                                        (Some("deepseek"), "deepseek"),
+                                        (Some("qwen"), "qwen"),
+                                        (Some("zai"), "zai"),
+                                        (Some("together"), "together"),
+                                    ] {
+                                        let id_suffix = opt.unwrap_or("default");
+                                        tf_pills = tf_pills.child(make_compat_pill(
+                                            format!("pi-compat-{idx}-tf-{id_suffix}"),
+                                            lbl,
+                                            tf_val == opt,
+                                            "thinkingFormat",
+                                            opt.map(|s| Value::String(s.to_string())),
+                                            cx,
+                                        ));
+                                    }
+                                    compat_card = compat_card.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t2.text_secondary)
+                                                    .child("thinkingFormat"),
+                                            )
+                                            .child(tf_pills),
+                                    );
+                                }
+
+                                if is_responses_compat || is_completions_compat {
+                                    let pck_val = cur_compat.get("promptCacheKeyMode").and_then(Value::as_str);
+                                    let mut pck_pills = div().flex().flex_wrap().gap(px(4.0));
+                                    for (opt, lbl) in [
+                                        (None, "默认"),
+                                        (Some("auto"), "auto"),
+                                        (Some("enabled"), "enabled"),
+                                        (Some("disabled"), "disabled"),
+                                    ] {
+                                        let id_suffix = opt.unwrap_or("default");
+                                        pck_pills = pck_pills.child(make_compat_pill(
+                                            format!("pi-compat-{idx}-pck-{id_suffix}"),
+                                            lbl,
+                                            pck_val == opt,
+                                            "promptCacheKeyMode",
+                                            opt.map(|s| Value::String(s.to_string())),
+                                            cx,
+                                        ));
+                                    }
+                                    compat_card = compat_card.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t2.text_secondary)
+                                                    .child("promptCacheKeyMode"),
+                                            )
+                                            .child(pck_pills),
+                                    );
+                                }
+
+                                exp_panel = exp_panel.child(compat_card);
+                            }
                         }
 
                         // 4. Numeric parameters row (Context Window & Max Tokens)
@@ -5942,7 +6296,9 @@ pub struct ProviderFormData<'a> {
     pub subagent_1m: bool,
     pub pi_provider_key: &'a str,
     pub pi_api_format: &'a str,
+    pub pi_auth_header: Option<bool>,
     pub pi_models: &'a [Value],
+    pub opencode_timeout: Option<&'a str>,
     pub codex_wire_api: &'a str,
     pub codex_reasoning_effort: &'a str,
     pub codex_catalog_models: &'a [Value],
@@ -5977,7 +6333,9 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
         subagent_1m,
         pi_provider_key,
         pi_api_format,
+        pi_auth_header,
         pi_models,
+        opencode_timeout,
         codex_wire_api,
         codex_reasoning_effort,
         codex_catalog_models,
@@ -6322,6 +6680,15 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                 if !pi_provider_key.trim().is_empty() {
                     obj.insert("_providerKey".into(), Value::String(pi_provider_key.trim().into()));
                 }
+                match pi_auth_header {
+                    Some(true) => {
+                        obj.insert("authHeader".into(), Value::Bool(true));
+                    }
+                    Some(false) => {
+                        obj.remove("authHeader");
+                    }
+                    None => {}
+                }
                 obj.insert("models".into(), Value::Array(pi_models.to_vec()));
                 let mut h_obj = serde_json::Map::new();
                 if !custom_user_agent.trim().is_empty() {
@@ -6396,6 +6763,18 @@ pub(super) fn build_provider_settings(form: &ProviderFormData<'_>) -> Result<Str
                         opt_obj.insert("headers".into(), Value::Object(h_obj));
                     } else {
                         opt_obj.remove("headers");
+                    }
+                    if let Some(raw_timeout) = opencode_timeout {
+                        let trimmed = raw_timeout.trim();
+                        if trimmed.is_empty() {
+                            opt_obj.remove("timeout");
+                        } else if trimmed.eq_ignore_ascii_case("false") {
+                            opt_obj.insert("timeout".into(), Value::Bool(false));
+                        } else if let Ok(ms) = trimmed.parse::<u64>() {
+                            opt_obj.insert("timeout".into(), Value::Number(ms.into()));
+                        } else {
+                            return Err("OpenCode 超时格式无效：请填写毫秒整数或 false".into());
+                        }
                     }
                 }
 
@@ -7064,6 +7443,8 @@ pub(super) fn save_provider(
     let subagent_1m: bool = state.subagent_1m;
     let pi_provider_key_txt: String = state.pi_provider_key.update(cx, |inp, _| inp.text().trim().to_string());
     let pi_api_format: String = state.pi_api_format.clone();
+    let pi_auth_header: bool = state.pi_auth_header;
+    let opencode_timeout_txt: String = state.opencode_timeout.update(cx, |inp, _| inp.text().trim().to_string());
     let codex_wire_api: String = state.codex_wire_api.clone();
     let codex_reasoning_effort: String = state.codex_reasoning_effort.clone();
     let custom_headers_txt: String = state.custom_headers.update(cx, |inp, _| inp.text().trim().to_string());
@@ -7183,7 +7564,9 @@ pub(super) fn save_provider(
                 } else if draft.force_adaptive_thinking {
                     let mut compat_obj = draft.raw_compat.clone().unwrap_or_default();
                     compat_obj.insert("forceAdaptiveThinking".into(), Value::Bool(true));
-                    compat_obj.insert("supportsTemperature".into(), Value::Bool(false));
+                    compat_obj
+                        .entry("supportsTemperature")
+                        .or_insert(Value::Bool(false));
                     m_obj.insert("compat".into(), Value::Object(compat_obj));
 
                     if resolved_thinking_map.is_empty() {
@@ -7270,7 +7653,9 @@ pub(super) fn save_provider(
         subagent_1m,
         pi_provider_key: &pi_provider_key_txt,
         pi_api_format: &pi_api_format,
+        pi_auth_header: Some(pi_auth_header),
         pi_models: &pi_models_json,
+        opencode_timeout: Some(&opencode_timeout_txt),
         codex_wire_api: &codex_wire_api,
         codex_reasoning_effort: &codex_reasoning_effort,
         codex_catalog_models: &codex_catalog_models_json,
@@ -7657,7 +8042,9 @@ mod tests {
             subagent_1m: false,
             pi_provider_key: "",
             pi_api_format: "openai-completions",
+            pi_auth_header: None,
             pi_models: &[],
+            opencode_timeout: None,
             codex_wire_api: "responses",
             codex_reasoning_effort: "default",
             codex_catalog_models: &[],
@@ -8187,6 +8574,95 @@ mod tests {
         assert_eq!(extracted.api_key, "sk-mcode");
         assert_eq!(extracted.api_format, "anthropic");
         assert_eq!(extracted.model, "MiniMax-M2.5");
+    }
+
+    #[test]
+    fn pi_codex_responses_auth_header_and_compat_roundtrip() {
+        let (profile, adaptive) =
+            infer_pi_thinking_profile("gpt-6.3-astra", "openai-codex-responses")
+                .expect("gpt-6.3-astra codex responses profile");
+        assert!(!adaptive);
+        assert_eq!(profile.get("off"), Some(&Value::Null));
+        assert_eq!(profile.get("minimal"), Some(&Value::Null));
+        assert_eq!(profile.get("xhigh"), Some(&Value::String("xhigh".into())));
+        assert_eq!(profile.get("max"), Some(&Value::String("max".into())));
+
+        let models = vec![serde_json::json!({
+            "id": "gpt-6.3-astra",
+            "name": "GPT-6.3 Astra",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "compat": {
+                "supportsMaxOutputTokens": false,
+                "promptCacheKeyMode": "disabled",
+                "customUnknown": "keep"
+            }
+        })];
+
+        let mut form = empty_form(
+            ToolId::Pi,
+            "Codex Relay",
+            "https://relay.example/v1",
+            "sk-relay",
+            "",
+            r#"{"authHeader":false}"#,
+        );
+        form.pi_provider_key = "codex-relay";
+        form.pi_api_format = "openai-codex-responses";
+        form.pi_auth_header = Some(true);
+        form.pi_models = &models;
+
+        let built = build_provider_settings(&form).expect("build pi codex responses");
+        let v: Value = serde_json::from_str(&built).expect("json");
+        assert_eq!(v["api"], "openai-codex-responses");
+        assert_eq!(v["authHeader"], true);
+        assert_eq!(v["models"][0]["compat"]["supportsMaxOutputTokens"], false);
+        assert_eq!(v["models"][0]["compat"]["promptCacheKeyMode"], "disabled");
+        assert_eq!(v["models"][0]["compat"]["customUnknown"], "keep");
+
+        let extracted = extract_provider_config(ToolId::Pi, &built);
+        assert_eq!(extracted.base_url, "https://relay.example/v1");
+        assert_eq!(extracted.api_key, "sk-relay");
+        let extracted_dsh = extract_provider_config(ToolId::Dsh, &built);
+        assert_eq!(extracted_dsh.api_format, "openai_responses");
+
+        form.pi_auth_header = Some(false);
+        form.raw_settings_json = &built;
+        let cleared = build_provider_settings(&form).expect("clear authHeader");
+        let v2: Value = serde_json::from_str(&cleared).expect("json");
+        assert!(v2.get("authHeader").is_none());
+    }
+
+    #[test]
+    fn opencode_timeout_number_false_clear_and_invalid() {
+        let mut form = empty_form(
+            ToolId::OpenCode,
+            "OC",
+            "https://oc.example/v1",
+            "sk-oc",
+            "",
+            r#"{"options":{"timeout":12345}}"#,
+        );
+        form.pi_api_format = "@ai-sdk/openai".into();
+
+        form.opencode_timeout = Some("600000");
+        let built_num: Value =
+            serde_json::from_str(&build_provider_settings(&form).expect("num timeout")).unwrap();
+        assert_eq!(built_num["options"]["timeout"], 600000);
+
+        form.opencode_timeout = Some("false");
+        let built_false: Value =
+            serde_json::from_str(&build_provider_settings(&form).expect("false timeout")).unwrap();
+        assert_eq!(built_false["options"]["timeout"], false);
+
+        form.opencode_timeout = Some("");
+        let built_clear: Value =
+            serde_json::from_str(&build_provider_settings(&form).expect("clear timeout")).unwrap();
+        assert!(built_clear["options"].get("timeout").is_none());
+
+        form.opencode_timeout = Some("abc");
+        let err = build_provider_settings(&form).unwrap_err();
+        assert!(err.contains("timeout") || err.contains("超时"), "unexpected err: {err}");
     }
 }
 
