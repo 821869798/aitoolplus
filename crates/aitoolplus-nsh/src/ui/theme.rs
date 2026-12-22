@@ -175,6 +175,16 @@ pub fn ag_cli_subtle() -> AdaptiveColor {
     custom("ag-cli-subtle", success_subtle())
 }
 
+pub fn heat_level(level: u8) -> AdaptiveColor {
+    match level {
+        1 => custom("heat-1", accent_subtle()),
+        2 => custom("heat-2", accent_subtle()),
+        3 => custom("heat-3", theme().primary),
+        4 => custom("heat-4", primary_hover()),
+        _ => custom("heat-0", theme().muted),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

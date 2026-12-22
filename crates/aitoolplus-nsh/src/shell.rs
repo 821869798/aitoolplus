@@ -86,6 +86,9 @@ pub fn shell(app: AppStore) -> impl IntoElement {
     // Hydrate live gateway takeover status and active startup page data once on mount.
     app.init_gateway_on_startup();
     app.ensure_usage_background_worker();
+    if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty) {
+        app.refresh_today_usage_summary();
+    }
     match app.page() {
         Page::Usage => app.catch_up_usage_if_due(true),
         Page::Antigravity => app.catch_up_antigravity_if_due(),
@@ -224,6 +227,10 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                     .child(sidebar_item(app, Page::Usage)),
             ),
         )
+        .child(when(
+            move || !app.usage_sidebar_today_items.with(Vec::is_empty),
+            move || sidebar_today_widget(app),
+        ))
         .child(
             view()
                 .test_id("sidebar-footer")
@@ -487,6 +494,124 @@ fn sidebar_footer_item(
         }));
     }
     btn
+}
+
+fn sidebar_today_widget(app: AppStore) -> impl IntoElement {
+    use crate::pages::usage_page::format::{
+        currency_and_rate, format_comma_u64, format_hit_rate, format_money_compact,
+        format_tokens_locale,
+    };
+
+    let rows = dynamic(move || {
+        let items = app.usage_sidebar_today_items.get();
+        let summary_opt = app.usage_today_summary.get();
+        let (meta, rate) = currency_and_rate(app);
+        let lang = app.language();
+
+        let mut col = view().w_full().flex_row().items_center().gap(px(8.0));
+        for key in items.into_iter().take(2) {
+            let (label, value) = match key.as_str() {
+                "cost" => {
+                    let v = summary_opt
+                        .as_ref()
+                        .and_then(|s| s.total_cost.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    (
+                        app.raw("费用", "Cost"),
+                        SharedString::from(format_money_compact(v, meta, rate)),
+                    )
+                }
+                "tokens" => {
+                    let v = summary_opt.as_ref().map_or(0, |s| s.real_total_tokens);
+                    (
+                        SharedString::from("Tokens"),
+                        SharedString::from(format_tokens_locale(v, lang)),
+                    )
+                }
+                "requests" => {
+                    let v = summary_opt.as_ref().map_or(0, |s| s.total_requests);
+                    (
+                        app.raw("请求", "Reqs"),
+                        SharedString::from(format_comma_u64(v)),
+                    )
+                }
+                "hitRate" => {
+                    let v = summary_opt.as_ref().map_or(0.0, |s| {
+                        let denom =
+                            s.total_input_tokens + s.total_cache_creation_tokens + s.total_cache_read_tokens;
+                        if denom == 0 {
+                            0.0
+                        } else {
+                            s.total_cache_read_tokens as f64 / denom as f64
+                        }
+                    });
+                    (
+                        app.raw("命中率", "Cache"),
+                        SharedString::from(format_hit_rate(v)),
+                    )
+                }
+                _ => continue,
+            };
+            col = col.child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(1.0))
+                    .child(
+                        text(label)
+                            .text_size(px(10.0))
+                            .line_height(ui::safe_line_height(10.0))
+                            .text_color(move || theme().muted_foreground)
+                            .number_of_lines(1),
+                    )
+                    .child(
+                        text(value)
+                            .text_size(px(11.5))
+                            .line_height(ui::safe_line_height(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().sidebar_foreground)
+                            .number_of_lines(1),
+                    ),
+            );
+        }
+        col
+    });
+
+    button()
+        .test_id("sidebar-today-usage")
+        .on_press(move || app.navigate(Page::Usage))
+        .mx(px(8.0))
+        .mb(px(6.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .gap(px(3.0))
+        .flex_shrink_0()
+        .flex_col()
+        .items_start()
+        .rounded(px(8.0))
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .hover(|s| s.bg(ut::row_hover))
+        .active(|s| s.bg(ut::row_selected))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(move || app.raw("今日用量", "Today"))
+                        .text_size(px(10.5))
+                        .line_height(ui::safe_line_height(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(icons::icon(icons::CHEVRON_RIGHT_SVG, 11.0, || {
+                    theme().muted_foreground
+                })),
+        )
+        .child(rows)
 }
 
 fn sidebar_toggle_button(app: AppStore) -> impl IntoElement {

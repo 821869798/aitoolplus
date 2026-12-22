@@ -646,11 +646,11 @@ fn usage_page_seeded_plot_ranges_and_subtabs() {
                 request_id, provider_id, app_type, model, request_model,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-                total_cost_usd, latency_ms, status_code, is_streaming, cost_multiplier,
-                created_at, data_source
+                total_cost_usd, latency_ms, first_token_ms, duration_ms,
+                status_code, is_streaming, cost_multiplier, created_at, data_source
             ) VALUES (?1, ?2, ?3, ?4, ?5,
-                      ?6, ?7, 2000, 500, '0.05', '0.07', '0', '0',
-                      ?8, 820, 200, 1, '1.0', ?9, 'proxy')",
+                      ?6, ?7, 2000, 500, '0.05', '0.07', '0.01', '0.02',
+                      ?8, 2820, 420, 2820, 200, 1, '1.0', ?9, 'proxy')",
             (req_id, prov, app_type, model, req_model, input_tok, output_tok, cost, ts),
         )
         .expect("seed usage log row");
@@ -667,39 +667,97 @@ fn usage_page_seeded_plot_ranges_and_subtabs() {
         "usage page should load cleanly without error banner"
     );
 
-    // Switch ranges via localized dropdown selector (Today / 7d / 30d / 6m)
+    // Hero KPI clickable metrics + collapsible sub-metrics row
+    app.wait_for("id:usage-hero-more").unwrap();
+    app.press("id:usage-hero-more").unwrap();
+    app.wait_for("id:usage-hero-submetrics").unwrap();
+    for hid in [
+        "id:usage-hero-cost",
+        "id:usage-hero-requests",
+        "id:usage-hero-tokens",
+        "id:usage-hero-hitrate",
+    ] {
+        app.press(hid).unwrap();
+        assert_no_horizontal_overflow(&app, 1180.0, hid);
+    }
+
+    // Switch ranges via Date Range Picker popover (Today -> 30d -> All / Heatmap)
     app.wait_for("id:usage-range-select").unwrap();
     app.press("id:usage-range-select").unwrap();
+    app.wait_for("id:usage-date-picker-popover").unwrap();
     app.wait_for("text:近 30 天")
-        .or_else(|_| app.wait_for("text:30 Days"))
+        .or_else(|_| app.wait_for("text:Last 30 Days"))
         .unwrap();
     app.press("text:近 30 天")
-        .or_else(|_| app.press("text:30 Days"))
+        .or_else(|_| app.press("text:Last 30 Days"))
         .unwrap();
     assert_shell_geometry(&app, 1180.0, "usage-range-30d");
 
-    app.press("id:usage-range-select").unwrap();
-    app.wait_for("text:近 6 个月")
-        .or_else(|_| app.wait_for("text:6 Months"))
-        .unwrap();
-    app.press("text:近 6 个月")
-        .or_else(|_| app.press("text:6 Months"))
-        .unwrap();
-    // Wait for 10 seeded rows across 6 months to render non-zero KPI / logs
-    app.wait_for("text:gpt-4o").unwrap();
-    assert_shell_geometry(&app, 1180.0, "usage-range-6m");
-    // Switch chart metrics (Tokens / Requests / Cost) and types (Area / Bar)
-    for m_idx in 0..3 {
-        app.press(&format!("id:usage-metric-tab-{m_idx}")).unwrap();
-        assert_no_horizontal_overflow(&app, 1180.0, &format!("usage-metric-{m_idx}"));
-    }
+    // Switch chart types (Bar / Area)
     for t_idx in 0..2 {
         app.press(&format!("id:usage-type-tab-{t_idx}")).unwrap();
         assert_no_horizontal_overflow(&app, 1180.0, &format!("usage-type-{t_idx}"));
     }
-    // Switch sub-tabs (Logs / Providers / Models / Pricing)
+
+    // Switch to All Time -> renders 53-week Usage Heatmap + clickable day drilldown drawer
+    app.press("id:usage-range-select").unwrap();
+    app.wait_for("id:usage-date-picker-popover").unwrap();
+    app.press("text:全部")
+        .or_else(|_| app.press("text:All Time"))
+        .unwrap();
+    app.wait_for("id:usage-heatmap").unwrap();
+    app.wait_for("text:gpt-4o").unwrap();
+    assert_shell_geometry(&app, 1180.0, "usage-range-all-heatmap");
+    app.press("id:usage-heatmap-today").unwrap();
+    app.wait_for("id:usage-heatmap-drawer").unwrap();
+    let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let yest_str = (chrono::Local::now().date_naive() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    app.wait_for(&format!("text:{today_str}")).unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "usage-heatmap-drawer");
+    // Clicking a second day while the drilldown drawer is already open must update its heading & KPIs!
+    app.press(&format!("id:usage-hm-{yest_str}")).unwrap();
+    app.wait_for(&format!("text:{yest_str}")).unwrap();
+
+    // Click a request log row -> opens RequestDetailDrawer
+    app.press("id:usage-log-row-0").unwrap();
+    app.wait_for("id:usage-request-detail-drawer").unwrap();
+    app.press("text:关闭")
+        .or_else(|_| app.press("text:Close"))
+        .unwrap();
+
+    // Open custom columns menu & toggle cache_write
+    app.press("id:usage-log-columns-btn").unwrap();
+    app.wait_for("id:usage-log-columns-menu").unwrap();
+    app.press("id:usage-col-toggle-cache_write").unwrap();
+    app.press("id:usage-log-columns-btn").unwrap();
+
+    // Open UsageSettingsDrawer & switch currency to CNY
+    app.press("id:usage-settings-btn").unwrap();
+    app.wait_for("id:usage-settings-drawer").unwrap();
+    app.press("id:usage-currency-select").unwrap();
+    app.wait_for("text:人民币 (CNY)")
+        .or_else(|_| app.wait_for("text:Chinese Yuan (CNY)"))
+        .unwrap();
+    app.press("text:人民币 (CNY)")
+        .or_else(|_| app.press("text:Chinese Yuan (CNY)"))
+        .unwrap();
+    app.press("text:完成")
+        .or_else(|_| app.press("text:Done"))
+        .unwrap();
+    app.wait_for("text:¥79.54")
+        .or_else(|_| app.wait_for("text:¥1.68"))
+        .unwrap();
+
+    // Switch sub-tabs (Logs / Providers / Models / Pricing) and verify sortable headers
     for s_idx in 0..4 {
         app.press(&format!("id:usage-subtab-tab-{s_idx}")).unwrap();
+        if s_idx == 1 {
+            app.press("id:usage-prov-sort-cost").unwrap();
+        } else if s_idx == 2 {
+            app.press("id:usage-model-sort-spd").unwrap();
+        }
         assert_no_horizontal_overflow(&app, 1180.0, &format!("usage-subtab-{s_idx}"));
     }
     // Verify Pricing tab renders unpriced banner chip for custom-unpriced-model-x and virtualized pricing list
@@ -1104,7 +1162,7 @@ fn usage_global_pricing_defaults_keeps_focus_while_typing() {
         .y
         .0;
     app.press("id:usage-subtab-tab-3").unwrap();
-    app.wait_for("id:usage-global-mult-0").unwrap();
+    app.wait_for("id:usage-billing-defaults-edit").unwrap();
     assert!(
         app.screen().matches("id:usage-chart-card").unwrap_or(false),
         "usage chart card must stay visible on Pricing tab"
@@ -1122,6 +1180,10 @@ fn usage_global_pricing_defaults_keeps_focus_while_typing() {
         (tab_y_after - tab_y_before).abs() <= 1.0,
         "pricing tab must not jump vertically: before={tab_y_before:.2}, after={tab_y_after:.2}"
     );
+
+    // Open compact Billing Defaults modal before editing multiplier
+    app.press("id:usage-billing-defaults-edit").unwrap();
+    app.wait_for("id:usage-global-mult-0").unwrap();
 
     // Typing multiple characters must not recreate the input or drop the edited value
     app.clear("id:usage-global-mult-0").unwrap();
@@ -1615,6 +1677,8 @@ fn derived_settings_signals_sync_without_spurious_notifications() {
         let lang_ticks = signal(0usize);
         let vis_ticks = signal(0usize);
         let proxy_ticks = signal(0usize);
+        let cur_ticks = signal(0usize);
+        let col_ticks = signal(0usize);
 
         effect(move || {
             let _ = store.language();
@@ -1628,15 +1692,25 @@ fn derived_settings_signals_sync_without_spurious_notifications() {
             let _ = store.proxy_active.get();
             proxy_ticks.update(|n| *n += 1);
         });
+        effect(move || {
+            store.usage_currency_rate.with(|_| ());
+            cur_ticks.update(|n| *n += 1);
+        });
+        effect(move || {
+            store.usage_log_columns.with(|_| ());
+            col_ticks.update(|n| *n += 1);
+        });
 
         view()
             .child(
                 text(move || {
                     format!(
-                        "TICKS:{}:{}:{}",
+                        "TICKS:{}:{}:{}:{}:{}",
                         lang_ticks.get(),
                         vis_ticks.get(),
-                        proxy_ticks.get()
+                        proxy_ticks.get(),
+                        cur_ticks.get(),
+                        col_ticks.get(),
                     )
                 })
                 .test_id("ticks"),
@@ -1669,17 +1743,109 @@ fn derived_settings_signals_sync_without_spurious_notifications() {
     let mut cfg = EngineConfig::new(Root::of::<DerivedProbe>());
     cfg.viewport = Size::new(Points(400.0), Points(300.0));
     let mut app = Headless::start(cfg).expect("headless start failed");
-    app.wait_for("TICKS:1:1:1").unwrap();
+    app.wait_for("TICKS:1:1:1:1:1").unwrap();
 
     // Unrelated setting change must NOT notify any derived signal
     app.press("id:btn-last-page").unwrap();
-    app.wait_for("TICKS:1:1:1").unwrap();
+    app.wait_for("TICKS:1:1:1:1:1").unwrap();
 
     // Language change notifies ONLY language
     app.press("id:btn-lang").unwrap();
-    app.wait_for("TICKS:2:1:1").unwrap();
+    app.wait_for("TICKS:2:1:1:1:1").unwrap();
 
     // Proxy change notifies ONLY proxy_active
     app.press("id:btn-proxy").unwrap();
-    app.wait_for("TICKS:2:1:2").unwrap();
+    app.wait_for("TICKS:2:1:2:1:1").unwrap();
+}
+
+#[test]
+fn usage_sidebar_today_widget_and_drawer_toggle() {
+    let env = TempEnv::new("usage-sidebar-today");
+    let paths = aitoolplus_core::Paths::new(env.dir.join("home"), env.dir.join("appdata"));
+    let db = aitoolplus_core::usage::UsageDb::open(&paths).unwrap();
+    let conn = db.connect().unwrap();
+    let now = chrono::Local::now().timestamp();
+    conn.execute(
+        "INSERT INTO proxy_request_logs (
+            request_id, provider_id, app_type, model,
+            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+            total_cost_usd, latency_ms, status_code, is_streaming, cost_multiplier,
+            created_at, data_source, reasoning_effort, service_tier
+        ) VALUES (
+            'today-1', 'openai', 'codex', 'deepseek-v4-pro',
+            300000, 1200, 50000, 0, '1.25', 2200, 200, 1, '2.0',
+            ?1, 'session_log', 'high', 'fast'
+        )",
+        (now,),
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.wait_for("id:sidebar-today-usage").unwrap();
+    app.press("id:sidebar-today-usage").unwrap();
+    app.wait_for("id:usage-chart-card").unwrap();
+
+    // Open request detail drawer and verify reasoning_effort + pricing marks surface
+    app.wait_for("id:usage-log-row-0").unwrap();
+    app.press("id:usage-log-row-0").unwrap();
+    app.wait_for("id:usage-request-detail-drawer").unwrap();
+    let drawer_texts = app.screen().texts();
+    assert!(
+        drawer_texts.iter().any(|t| t.contains("high") || t.contains("High")),
+        "expected reasoning_effort 'high' in detail drawer, got: {drawer_texts:?}"
+    );
+    assert!(
+        drawer_texts.iter().any(|t| t.contains("Fast")),
+        "expected Fast Mode indicator in detail drawer, got: {drawer_texts:?}"
+    );
+    assert!(
+        drawer_texts.iter().any(|t| t.contains("272K") || t.contains("DeepSeek")),
+        "expected Pricing Tier marks in detail drawer, got: {drawer_texts:?}"
+    );
+    app.press("text:关闭").or_else(|_| app.press("text:Close")).unwrap();
+
+    // Open Usage Settings Drawer and toggle off both default Today items -> widget hides
+    app.press("id:usage-settings-btn").unwrap();
+    app.wait_for("id:usage-sidebar-today-config").unwrap();
+    app.press("id:usage-sidebar-today-opt-cost").unwrap();
+    app.press("id:usage-sidebar-today-opt-tokens").unwrap();
+    let still_visible = app.screen().matches("id:sidebar-today-usage").unwrap_or(false);
+    assert!(!still_visible, "sidebar Today widget should hide when 0 items selected");
+}
+
+#[test]
+fn usage_pricing_v4_source_search_enter_and_modals() {
+    let env = TempEnv::new("usage-pricing-v4");
+    let paths = aitoolplus_core::Paths::new(env.dir.join("home"), env.dir.join("appdata"));
+    let db = aitoolplus_core::usage::UsageDb::open(&paths).unwrap();
+    db.update_model_pricing(&aitoolplus_core::usage::ModelPricingInfo {
+        model_id: "claude-sonnet-4-5".into(),
+        display_name: "Claude Sonnet 4.5".into(),
+        input_cost_per_million: "3".into(),
+        output_cost_per_million: "15".into(),
+        cache_read_cost_per_million: "0.3".into(),
+        cache_creation_cost_per_million: "3.75".into(),
+    })
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-usage").unwrap();
+    app.wait_for("id:usage-subtab-tab-3").unwrap();
+    app.press("id:usage-subtab-tab-3").unwrap();
+    app.wait_for("id:usage-billing-defaults-bar").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "usage-pricing-v4");
+
+    // Word-boundary prefix search + Enter opens first matching model edit dialog
+    app.wait_for("id:usage-pricing-search").unwrap();
+    app.type_text("id:usage-pricing-search", "son").unwrap();
+    app.submit("id:usage-pricing-search").unwrap();
+    app.wait_for("id:usage-pricing-dialog").unwrap();
+    let texts = app.screen().texts();
+    assert!(
+        texts.iter().any(|t| t.contains("编辑模型定价") || t.contains("Edit Model Pricing")),
+        "expected edit dialog on Enter for matched model, got: {texts:?}"
+    );
+    app.press("text:取消").or_else(|_| app.press("text:Cancel")).unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "usage-pricing-v4-after-enter");
 }

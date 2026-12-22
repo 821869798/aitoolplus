@@ -75,7 +75,12 @@
       "ag-ide": "#0ea5e9",
       "ag-ide-subtle": "#0ea5e920",
       "ag-cli": "#10b981",
-      "ag-cli-subtle": "#10b98120"
+      "ag-cli-subtle": "#10b98120",
+      "heat-0": "#ededf0",
+      "heat-1": "#cfe4ff",
+      "heat-2": "#88bdff",
+      "heat-3": "#3689f2",
+      "heat-4": "#005ecc"
     },
     "dark": {
       "background": "#1c1c1e",
@@ -148,7 +153,12 @@
       "ag-ide": "#38bdf8",
       "ag-ide-subtle": "#0ea5e926",
       "ag-cli": "#34d399",
-      "ag-cli-subtle": "#10b98126"
+      "ag-cli-subtle": "#10b98126",
+      "heat-0": "#2c2c2e",
+      "heat-1": "#173254",
+      "heat-2": "#1d4f8a",
+      "heat-3": "#2472cc",
+      "heat-4": "#479cff"
     }
   }
 }

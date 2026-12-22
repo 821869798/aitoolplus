@@ -65,6 +65,20 @@ pub struct ProviderStats {
     pub total_cost: String,
     pub success_rate: f32,
     pub avg_latency_ms: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cacheable_input_tokens: u64,
+    #[serde(default)]
+    pub speed_output_tokens: u64,
+    #[serde(default)]
+    pub speed_generation_ms: u64,
+    #[serde(default)]
+    pub est_speed_output_tokens: u64,
+    #[serde(default)]
+    pub est_speed_duration_ms: u64,
+    #[serde(default)]
+    pub first_token_median_ms: Option<u64>,
 }
 
 /// Model breakdown row.
@@ -76,6 +90,24 @@ pub struct ModelStats {
     pub total_tokens: u64,
     pub total_cost: String,
     pub avg_cost_per_request: String,
+    #[serde(default)]
+    pub success_rate: f32,
+    #[serde(default)]
+    pub avg_latency_ms: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cacheable_input_tokens: u64,
+    #[serde(default)]
+    pub speed_output_tokens: u64,
+    #[serde(default)]
+    pub speed_generation_ms: u64,
+    #[serde(default)]
+    pub est_speed_output_tokens: u64,
+    #[serde(default)]
+    pub est_speed_duration_ms: u64,
+    #[serde(default)]
+    pub first_token_median_ms: Option<u64>,
 }
 
 /// Request log filter criteria.
@@ -115,6 +147,22 @@ pub struct RequestLogDetail {
     pub created_at: i64,
     pub data_source: Option<String>,
     pub pricing_model: Option<String>,
+    #[serde(default)]
+    pub first_token_ms: Option<u64>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub input_cost_usd: String,
+    #[serde(default)]
+    pub output_cost_usd: String,
+    #[serde(default)]
+    pub cache_read_cost_usd: String,
+    #[serde(default)]
+    pub cache_creation_cost_usd: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub service_tier: Option<String>,
 }
 
 /// Paginated request log response.
@@ -267,7 +315,8 @@ impl UsageDb {
         .map_err(|e| format!("打开使用统计数据库失败: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        let _ = conn.pragma_update(None, "cache_size", -2000);
+        let _ = conn.pragma_update(None, "cache_size", -32000);
+        let _ = conn.pragma_update(None, "mmap_size", 268_435_456_i64);
         Ok(conn)
     }
 
@@ -431,6 +480,65 @@ impl UsageDb {
             "CREATE INDEX IF NOT EXISTS idx_request_logs_proxy_source ON proxy_request_logs(COALESCE(data_source, 'proxy')) WHERE COALESCE(data_source, 'proxy') = 'proxy'",
             [],
         );
+
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_ttft ON proxy_request_logs(created_at) WHERE first_token_ms IS NOT NULL AND first_token_ms > 0",
+            [],
+        );
+
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage_daily_cache (
+                day TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                effective_model TEXT NOT NULL,
+                raw_model TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                success_count INTEGER NOT NULL DEFAULT 0,
+                total_cost REAL NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                latency_sum INTEGER NOT NULL DEFAULT 0,
+                spd_out INTEGER NOT NULL DEFAULT 0,
+                spd_ms INTEGER NOT NULL DEFAULT 0,
+                est_out INTEGER NOT NULL DEFAULT 0,
+                est_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, app_type, provider_id, effective_model, raw_model)
+            );
+            CREATE TABLE IF NOT EXISTS usage_cache_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                dirty INTEGER NOT NULL DEFAULT 1,
+                max_rowid INTEGER NOT NULL DEFAULT 0,
+                row_count INTEGER NOT NULL DEFAULT 0,
+                tz_offset_secs INTEGER NOT NULL DEFAULT 0
+            );",
+        );
+
+        // Idempotent column migrations for existing usage.db files
+        {
+            let mut existing_cols = std::collections::HashSet::new();
+            if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(proxy_request_logs)") {
+                if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+                    for name in rows.flatten() {
+                        existing_cols.insert(name);
+                    }
+                }
+            }
+            if !existing_cols.contains("reasoning_effort") {
+                let _ = conn.execute(
+                    "ALTER TABLE proxy_request_logs ADD COLUMN reasoning_effort TEXT",
+                    [],
+                );
+            }
+            if !existing_cols.contains("service_tier") {
+                let _ = conn.execute(
+                    "ALTER TABLE proxy_request_logs ADD COLUMN service_tier TEXT",
+                    [],
+                );
+            }
+        }
 
         Ok(())
     }
@@ -598,7 +706,11 @@ impl UsageDb {
     /// Backfill stored zero-cost usage rows once pricing becomes available.
     pub fn backfill_missing_costs(&self) -> Result<u64, String> {
         let conn = self.connect()?;
-        crate::session_usage::backfill_missing_usage_costs_on_conn(&conn, None)
+        let updated = crate::session_usage::backfill_missing_usage_costs_on_conn(&conn, None)?;
+        if updated > 0 {
+            mark_daily_cache_dirty(&conn);
+        }
+        Ok(updated)
     }
 
     /// Import all data from CC-Switch database into this usage database using ATTACH DATABASE.
@@ -638,6 +750,9 @@ impl UsageDb {
         // aitoolplus's 13-digit millisecond cursors and trigger full session re-scans.
         let _ = conn.execute("INSERT OR IGNORE INTO main.session_log_sync SELECT * FROM src.session_log_sync;", []);
         let _ = conn.execute("DETACH DATABASE src;", []);
+        if logs_count > 0 || rollups_count > 0 {
+            mark_daily_cache_dirty(&conn);
+        }
 
         drop(conn);
         let _ = self.ensure_default_pricing();
@@ -1080,13 +1195,14 @@ impl UsageDb {
         page_size: u32,
     ) -> Result<DashboardUsageStats, String> {
         let conn = self.connect_readonly()?;
+        let use_bridge = has_bridge_turns(&conn);
 
         let now_ts = Local::now().timestamp();
         let end_ts = end_date.unwrap_or(now_ts);
         let start_ts = match start_date {
             Some(s) => s,
             None => {
-                let (min_where, min_params) = build_usage_where(
+                let (min_where, min_params) = build_usage_where_with_bridge(
                     None,
                     end_date,
                     app_type,
@@ -1094,6 +1210,7 @@ impl UsageDb {
                     provider_name,
                     model,
                     None,
+                    use_bridge,
                 );
                 let min_sql = format!("SELECT MIN(created_at) FROM proxy_request_logs {min_where}");
                 let min_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1110,7 +1227,7 @@ impl UsageDb {
 
         // Query once across (start_date, end_date, app_type, allowed_apps) without provider/model
         // filters so one scan builds option pools and all filtered aggregations.
-        let (where_clause, params_vec) = build_usage_where(
+        let (where_clause, params_vec) = build_usage_where_with_bridge(
             start_date,
             end_date,
             app_type,
@@ -1118,6 +1235,7 @@ impl UsageDb {
             None,
             None,
             None,
+            use_bridge,
         );
         let sql = format!(
             "SELECT
@@ -1132,7 +1250,37 @@ impl UsageDb {
                 COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(cache_creation_tokens), 0),
                 COALESCE(SUM(cache_read_tokens), 0),
-                COALESCE(SUM(latency_ms), 0)
+                COALESCE(SUM(latency_ms), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') = 'proxy'
+                     AND output_tokens >= 100
+                     AND first_token_ms IS NOT NULL
+                     AND COALESCE(duration_ms, latency_ms) > first_token_ms
+                     AND (output_tokens * 1000.0 / (COALESCE(duration_ms, latency_ms) - first_token_ms)) <= 10000.0
+                    THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') = 'proxy'
+                     AND output_tokens >= 100
+                     AND first_token_ms IS NOT NULL
+                     AND COALESCE(duration_ms, latency_ms) > first_token_ms
+                     AND (output_tokens * 1000.0 / (COALESCE(duration_ms, latency_ms) - first_token_ms)) <= 10000.0
+                    THEN (COALESCE(duration_ms, latency_ms) - first_token_ms) ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') != 'proxy'
+                     AND output_tokens >= 200
+                     AND COALESCE(duration_ms, latency_ms) > 0
+                     AND (output_tokens * 1000.0 / COALESCE(duration_ms, latency_ms)) <= 10000.0
+                    THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') != 'proxy'
+                     AND output_tokens >= 200
+                     AND COALESCE(duration_ms, latency_ms) > 0
+                     AND (output_tokens * 1000.0 / COALESCE(duration_ms, latency_ms)) <= 10000.0
+                    THEN COALESCE(duration_ms, latency_ms) ELSE 0 END), 0)
              FROM proxy_request_logs
              {where_clause}
              GROUP BY q_bucket, provider_id, effective_model, model"
@@ -1182,24 +1330,36 @@ impl UsageDb {
                     row.get::<_, i64>(9)? as u64,
                     row.get::<_, i64>(10)? as u64,
                     row.get::<_, i64>(11)? as u64,
+                    row.get::<_, i64>(12)? as u64,
+                    row.get::<_, i64>(13)? as u64,
+                    row.get::<_, i64>(14)? as u64,
+                    row.get::<_, i64>(15)? as u64,
                 ))
             })
             .map_err(|e| format!("执行仪表盘聚合查询失败: {e}"))?;
 
         for row in rows {
-            let (qb, prov_id, eff_model, raw_model, req, succ, cost, inp, out, cc, cr, lat) =
-                match row {
-                    Ok(r) => r,
-                    Err(_) => continue,
-                };
+            let (
+                qb, prov_id, eff_model, raw_model, req, succ, cost, inp, out, cc, cr, lat,
+                spd_out, spd_ms, est_out, est_ms,
+            ) = match row {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
 
             let add_group = |map: &mut std::collections::HashMap<String, GroupAccum>, key: &str| {
                 let entry = map.entry(key.to_string()).or_default();
                 entry.req += req;
                 entry.succ += succ;
                 entry.cost += cost;
-                entry.tokens += inp + out + cr;
+                entry.tokens += inp + out + cc + cr;
                 entry.latency_sum += lat;
+                entry.cache_read += cr;
+                entry.cacheable_input += inp + cc + cr;
+                entry.spd_out += spd_out;
+                entry.spd_ms += spd_ms;
+                entry.est_out += est_out;
+                entry.est_ms += est_ms;
             };
 
             add_group(&mut prov_opts, &prov_id);
@@ -1310,6 +1470,51 @@ impl UsageDb {
                 .date_naive();
             build_day_or_week_trends(start_day, end_day, &day_map)
         };
+
+        // Populate median first-token latency (TTFT) per filtered provider/model.
+        let (ttft_where, ttft_params) = build_usage_where_with_bridge(
+            start_date,
+            end_date,
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+            None,
+            use_bridge,
+        );
+        let ttft_sql = if ttft_where.is_empty() {
+            "SELECT provider_id, COALESCE(NULLIF(pricing_model, ''), model), first_token_ms
+             FROM proxy_request_logs
+             WHERE first_token_ms IS NOT NULL AND first_token_ms > 0"
+                .to_string()
+        } else {
+            format!(
+                "SELECT provider_id, COALESCE(NULLIF(pricing_model, ''), model), first_token_ms
+                 FROM proxy_request_logs
+                 {ttft_where} AND first_token_ms IS NOT NULL AND first_token_ms > 0"
+            )
+        };
+        let ttft_refs: Vec<&dyn rusqlite::ToSql> =
+            ttft_params.iter().map(|p| p.as_ref()).collect();
+        if let Ok(mut tstmt) = conn.prepare(&ttft_sql)
+            && let Ok(trows) = tstmt.query_map(ttft_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                ))
+            })
+        {
+            for r in trows.flatten() {
+                let (pid, em, ms) = r;
+                if let Some(e) = prov_filtered.get_mut(&pid) {
+                    e.first_token_samples.push(ms);
+                }
+                if let Some(e) = model_filtered.get_mut(&em) {
+                    e.first_token_samples.push(ms);
+                }
+            }
+        }
 
         let providers = finalize_provider_stats(prov_filtered);
         let provider_options = if provider_name.is_none() && model.is_none() {
@@ -1432,6 +1637,13 @@ impl UsageDb {
                 total_cost: format!("{total_cost:.6}"),
                 success_rate,
                 avg_latency_ms: avg_latency as u64,
+                cache_read_tokens: 0,
+                cacheable_input_tokens: 0,
+                speed_output_tokens: 0,
+                speed_generation_ms: 0,
+                est_speed_output_tokens: 0,
+                est_speed_duration_ms: 0,
+                first_token_median_ms: None,
             })
         }).map_err(|e| format!("执行 provider 统计失败: {e}"))?;
 
@@ -1511,6 +1723,15 @@ impl UsageDb {
                 total_tokens: total_tokens as u64,
                 total_cost: format!("{total_cost:.6}"),
                 avg_cost_per_request: format!("{avg_cost:.6}"),
+                success_rate: 0.0,
+                avg_latency_ms: 0,
+                cache_read_tokens: 0,
+                cacheable_input_tokens: 0,
+                speed_output_tokens: 0,
+                speed_generation_ms: 0,
+                est_speed_output_tokens: 0,
+                est_speed_duration_ms: 0,
+                first_token_median_ms: None,
             })
         }).map_err(|e| format!("执行 model 统计失败: {e}"))?;
 
@@ -1588,6 +1809,7 @@ impl UsageDb {
             ],
         ).map_err(|e| format!("更新模型定价失败: {e}"))?;
         let _ = crate::session_usage::backfill_missing_usage_costs_on_conn(&conn, Some(&info.model_id));
+        mark_daily_cache_dirty(&conn);
         Ok(())
     }
 
@@ -1596,6 +1818,7 @@ impl UsageDb {
         let conn = self.connect()?;
         conn.execute("DELETE FROM model_pricing WHERE model_id = ?1", params![model_id])
             .map_err(|e| format!("删除模型定价失败: {e}"))?;
+        mark_daily_cache_dirty(&conn);
         Ok(())
     }
 
@@ -1643,6 +1866,7 @@ impl UsageDb {
                 pricing_model_source = excluded.pricing_model_source",
             params![app_type, multiplier, source],
         ).map_err(|e| format!("保存 app_pricing_config 失败: {e}"))?;
+        mark_daily_cache_dirty(&conn);
         Ok(())
     }
 
@@ -1653,7 +1877,11 @@ impl UsageDb {
     /// Scan local session files for all supported tools and record new usage.
     pub fn sync_session_usage(&self, paths: &Paths) -> Result<SessionSyncResult, String> {
         let conn = self.connect()?;
-        crate::session_usage::sync_all(&conn, paths)
+        let res = crate::session_usage::sync_all(&conn, paths)?;
+        if res.imported > 0 {
+            mark_daily_cache_dirty(&conn);
+        }
+        Ok(res)
     }
 
     /// Return distinct model identifiers present in `proxy_request_logs` that currently lack
@@ -1663,16 +1891,68 @@ impl UsageDb {
         get_unpriced_used_models_on_conn(&conn)
     }
 
-    /// Apply a parsed `models.dev` catalog to `model_pricing` (inserting newly released canonical
-    /// models and any unpriced models found in local request logs, plus updating 0-cost placeholder
-    /// rules without overwriting customized non-zero prices) and backfill historical `$0` rows.
-    pub fn sync_from_models_dev_entries(
+    /// Apply a parsed pricing catalog (`models.dev` or `modelinfo.dev`) to `model_pricing`
+    /// (inserting selected models plus unpriced local models and optionally common releases,
+    /// updating `$0` placeholders without overwriting customized non-zero prices) and backfill `$0` rows.
+    pub fn sync_from_catalog_entries(
         &self,
         entries: &[ModelsDevEntry],
+        selected_keys: &[String],
+        include_common: bool,
     ) -> Result<ModelsDevSyncReport, String> {
         let mut conn = self.connect()?;
         let unpriced_used = get_unpriced_used_models_on_conn(&conn)?;
-        let selected = select_models_dev_sync_candidates(entries, &unpriced_used);
+        let selected_set: std::collections::HashSet<&str> =
+            selected_keys.iter().map(String::as_str).collect();
+
+        let mut by_norm_id: std::collections::BTreeMap<String, ModelsDevEntry> =
+            std::collections::BTreeMap::new();
+
+        if include_common {
+            for item in select_models_dev_sync_candidates(entries, &unpriced_used) {
+                by_norm_id.entry(item.normalized_id.clone()).or_insert(item);
+            }
+        } else if !unpriced_used.is_empty() {
+            let mut needed = std::collections::HashSet::new();
+            for raw_used in &unpriced_used {
+                let norm = normalize_models_dev_model_id(raw_used);
+                if !norm.is_empty() {
+                    needed.insert(norm);
+                }
+                for cand in crate::session_usage::model_pricing_candidates(raw_used) {
+                    if !cand.is_empty() {
+                        needed.insert(cand);
+                    }
+                }
+            }
+            for entry in entries {
+                let raw_lower = entry.raw_model_id.to_ascii_lowercase();
+                if is_official_family_match(&entry.provider_id, &raw_lower).is_some()
+                    && needed.contains(&entry.normalized_id)
+                {
+                    by_norm_id
+                        .entry(entry.normalized_id.clone())
+                        .or_insert_with(|| entry.clone());
+                }
+            }
+            for entry in entries {
+                if needed.contains(&entry.normalized_id) {
+                    by_norm_id
+                        .entry(entry.normalized_id.clone())
+                        .or_insert_with(|| entry.clone());
+                }
+            }
+        }
+
+        if !selected_set.is_empty() {
+            for entry in entries {
+                if selected_set.contains(entry.key.as_str()) {
+                    by_norm_id.insert(entry.normalized_id.clone(), entry.clone());
+                }
+            }
+        }
+
+        let selected: Vec<ModelsDevEntry> = by_norm_id.into_values().collect();
         if selected.is_empty() {
             return Ok(ModelsDevSyncReport {
                 catalog_models: entries.len(),
@@ -1682,7 +1962,7 @@ impl UsageDb {
 
         let tx = conn
             .transaction()
-            .map_err(|e| format!("开启 models.dev 同步事务失败: {e}"))?;
+            .map_err(|e| format!("开启价格库同步事务失败: {e}"))?;
         let mut added_models = 0usize;
         let mut updated_models = 0usize;
 
@@ -1714,7 +1994,7 @@ impl UsageDb {
                             p.cache_creation_cost_per_million,
                         ],
                     )
-                    .map_err(|e| format!("写入 models.dev 模型定价失败: {e}"))?;
+                    .map_err(|e| format!("写入模型定价失败: {e}"))?;
                     added_models += 1;
                 }
                 Some((in_cost, out_cost)) if in_cost <= 0.0 && out_cost <= 0.0 => {
@@ -1747,10 +2027,14 @@ impl UsageDb {
         }
 
         tx.commit()
-            .map_err(|e| format!("提交 models.dev 同步事务失败: {e}"))?;
+            .map_err(|e| format!("提交价格库同步事务失败: {e}"))?;
 
         let backfilled_rows = if added_models > 0 || updated_models > 0 {
-            crate::session_usage::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_or(0)
+            let n = crate::session_usage::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_or(0);
+            if n > 0 {
+                mark_daily_cache_dirty(&conn);
+            }
+            n
         } else {
             0
         };
@@ -1764,13 +2048,904 @@ impl UsageDb {
         })
     }
 
+    /// Apply a parsed `models.dev` catalog to `model_pricing` (inserting newly released canonical
+    /// models and any unpriced models found in local request logs, plus updating 0-cost placeholder
+    /// rules without overwriting customized non-zero prices) and backfill historical `$0` rows.
+    pub fn sync_from_models_dev_entries(
+        &self,
+        entries: &[ModelsDevEntry],
+    ) -> Result<ModelsDevSyncReport, String> {
+        self.sync_from_catalog_entries(entries, &[], true)
+    }
+
+    /// Fetch the catalog from `source` (`"models.dev"` or `"modelinfo.dev"`), sync selected/common
+    /// models into `model_pricing`, backfill `$0` rows, and return `(report, catalog)`.
+    pub fn sync_from_pricing_source(
+        &self,
+        source: &str,
+        selected_keys: &[String],
+        include_common: bool,
+    ) -> Result<(ModelsDevSyncReport, Vec<ModelsDevEntry>), String> {
+        let entries = fetch_pricing_catalog(source)?;
+        let report = self.sync_from_catalog_entries(&entries, selected_keys, include_common)?;
+        Ok((report, entries))
+    }
+
     /// Fetch the latest catalog from `https://models.dev/api.json`, sync new/unpriced models
     /// into `model_pricing`, backfill historical `$0` rows, and return both the sync report
     /// and the full parsed catalog for interactive browsing.
     pub fn sync_from_models_dev(&self) -> Result<(ModelsDevSyncReport, Vec<ModelsDevEntry>), String> {
-        let entries = fetch_models_dev_catalog()?;
-        let report = self.sync_from_models_dev_entries(&entries)?;
-        Ok((report, entries))
+        self.sync_from_pricing_source("models.dev", &[], true)
+    }
+
+    /// Return today's usage summary (from local midnight to now) for the sidebar Today widget.
+    pub fn get_today_usage_summary_scoped(
+        &self,
+        allowed_apps: Option<&[String]>,
+    ) -> Result<UsageSummary, String> {
+        let today = Local::now().date_naive();
+        let start_ts = today
+            .and_hms_opt(0, 0, 0)
+            .and_then(|dt| dt.and_local_timezone(Local).earliest())
+            .map(|dt| dt.timestamp())
+            .unwrap_or_else(|| Local::now().timestamp() - 86_400);
+        self.get_usage_summary_scoped(Some(start_ts), None, None, allowed_apps, None, None)
+    }
+
+    /// Return the earliest local `YYYY-MM-DD` date that has usage data in either
+    /// `proxy_request_logs` or `usage_daily_rollups` matching the given scope filters.
+    pub fn get_first_usage_date_scoped(
+        &self,
+        app_type: Option<&str>,
+        allowed_apps: Option<&[String]>,
+        provider_name: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let conn = self.connect_readonly()?;
+        let use_bridge = has_bridge_turns(&conn);
+        let (where_clause, params_vec) = build_usage_where_with_bridge(
+            None,
+            None,
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+            None,
+            use_bridge,
+        );
+        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let min_ts: Option<i64> = conn
+            .query_row(
+                &format!("SELECT MIN(created_at) FROM proxy_request_logs {where_clause}"),
+                refs.as_slice(),
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        let mut earliest = min_ts.and_then(|ts| {
+            Local
+                .timestamp_opt(ts, 0)
+                .earliest()
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+        });
+
+        let (r_where, r_params) =
+            build_rollup_where(None, None, app_type, allowed_apps, provider_name, model);
+        let r_refs: Vec<&dyn rusqlite::ToSql> = r_params.iter().map(|p| p.as_ref()).collect();
+        let min_rollup_date: Option<String> = conn
+            .query_row(
+                &format!("SELECT MIN(date) FROM usage_daily_rollups {r_where}"),
+                r_refs.as_slice(),
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        if let Some(rd) = min_rollup_date
+            && !rd.trim().is_empty()
+        {
+            match earliest {
+                Some(ref cur) if rd >= *cur => {}
+                _ => earliest = Some(rd),
+            }
+        }
+        Ok(earliest)
+    }
+
+    /// Return one `DailyStats` entry per calendar day in `start_day..=end_day` (never collapsing
+    /// into weekly buckets). Raw rows from `proxy_request_logs` take precedence; archived dates
+    /// missing from raw logs fall back to `usage_daily_rollups`.
+    pub fn get_heatmap_daily_trends_scoped(
+        &self,
+        start_day: chrono::NaiveDate,
+        end_day: chrono::NaiveDate,
+        app_type: Option<&str>,
+        allowed_apps: Option<&[String]>,
+        provider_name: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Vec<DailyStats>, String> {
+        if end_day < start_day {
+            return Ok(Vec::new());
+        }
+        let conn = self.connect_readonly()?;
+        let use_bridge = has_bridge_turns(&conn);
+        let start_ts = start_day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let end_ts = end_day
+            .and_hms_opt(23, 59, 59)
+            .and_then(|n| Local.from_local_datetime(&n).latest())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(i64::MAX / 2);
+
+        let (where_clause, params_vec) = build_usage_where_with_bridge(
+            Some(start_ts),
+            Some(end_ts),
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+            None,
+            use_bridge,
+        );
+        // Group by UTC hour bucket then convert to local calendar date so timezone boundaries stay exact.
+        let sql = format!(
+            "SELECT
+                (created_at / 3600) * 3600 as h_ts,
+                COUNT(*),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0)
+             FROM proxy_request_logs
+             {where_clause}
+             GROUP BY created_at / 3600"
+        );
+        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let mut day_map: std::collections::HashMap<chrono::NaiveDate, TrendAccum> =
+            std::collections::HashMap::new();
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("准备热力图查询失败: {e}"))?;
+        let rows = stmt
+            .query_map(refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? as u64,
+                ))
+            })
+            .map_err(|e| format!("执行热力图查询失败: {e}"))?;
+        for r in rows.flatten() {
+            let (h_ts, req, cost, inp, out, cc, cr) = r;
+            let nd = Local
+                .timestamp_opt(h_ts, 0)
+                .earliest()
+                .unwrap_or_else(Local::now)
+                .date_naive();
+            if nd >= start_day && nd <= end_day {
+                day_map.entry(nd).or_default().add(TrendAccum {
+                    req,
+                    cost,
+                    inp,
+                    out,
+                    cc,
+                    cr,
+                });
+            }
+        }
+
+        // Fill dates absent from raw logs using archived daily rollups.
+        let s_str = start_day.format("%Y-%m-%d").to_string();
+        let e_str = end_day.format("%Y-%m-%d").to_string();
+        let (r_where, r_params) = build_rollup_where(
+            Some(&s_str),
+            Some(&e_str),
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+        );
+        let r_sql = format!(
+            "SELECT
+                date,
+                COALESCE(SUM(request_count), 0),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0)
+             FROM usage_daily_rollups
+             {r_where}
+             GROUP BY date"
+        );
+        let r_refs: Vec<&dyn rusqlite::ToSql> = r_params.iter().map(|p| p.as_ref()).collect();
+        if let Ok(mut rstmt) = conn.prepare(&r_sql)
+            && let Ok(rrows) = rstmt.query_map(r_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? as u64,
+                ))
+            })
+        {
+            for r in rrows.flatten() {
+                let (d_str, req, cost, inp, out, cc, cr) = r;
+                if let Ok(nd) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d")
+                    && nd >= start_day
+                    && nd <= end_day
+                    && !day_map.contains_key(&nd)
+                {
+                    day_map.insert(
+                        nd,
+                        TrendAccum {
+                            req,
+                            cost,
+                            inp,
+                            out,
+                            cc,
+                            cr,
+                        },
+                    );
+                }
+            }
+        }
+
+        let day_count = (end_day.signed_duration_since(start_day).num_days() + 1).max(1) as usize;
+        let mut out = Vec::with_capacity(day_count);
+        let mut cur = start_day;
+        while cur <= end_day {
+            let acc = day_map.get(&cur).copied().unwrap_or_default();
+            out.push(acc.into_daily_stats(cur.format("%Y-%m-%d").to_string()));
+            if cur == end_day {
+                break;
+            }
+            cur = cur.succ_opt().unwrap_or(cur);
+        }
+        Ok(out)
+    }
+
+    /// Return 24 local hourly buckets (`YYYY-MM-DDTHH:00:00`) for a single calendar day.
+    pub fn get_hourly_trends_for_day_scoped(
+        &self,
+        day: chrono::NaiveDate,
+        app_type: Option<&str>,
+        allowed_apps: Option<&[String]>,
+        provider_name: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Vec<DailyStats>, String> {
+        let conn = self.connect_readonly()?;
+        let use_bridge = has_bridge_turns(&conn);
+        let start_ts = day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let end_ts = day
+            .and_hms_opt(23, 59, 59)
+            .and_then(|n| Local.from_local_datetime(&n).latest())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(start_ts + 86_399);
+
+        let (where_clause, params_vec) = build_usage_where_with_bridge(
+            Some(start_ts),
+            Some(end_ts),
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+            None,
+            use_bridge,
+        );
+        let sql = format!(
+            "SELECT
+                (created_at / 3600) * 3600 as h_ts,
+                COUNT(*),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0)
+             FROM proxy_request_logs
+             {where_clause}
+             GROUP BY created_at / 3600"
+        );
+        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let mut hour_map: std::collections::HashMap<u32, TrendAccum> =
+            std::collections::HashMap::new();
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("准备小时趋势查询失败: {e}"))?;
+        let rows = stmt
+            .query_map(refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? as u64,
+                ))
+            })
+            .map_err(|e| format!("执行小时趋势查询失败: {e}"))?;
+        for r in rows.flatten() {
+            let (h_ts, req, cost, inp, out, cc, cr) = r;
+            let dt = Local
+                .timestamp_opt(h_ts, 0)
+                .earliest()
+                .unwrap_or_else(Local::now);
+            if dt.date_naive() == day {
+                let h = chrono::Timelike::hour(&dt);
+                hour_map.entry(h).or_default().add(TrendAccum {
+                    req,
+                    cost,
+                    inp,
+                    out,
+                    cc,
+                    cr,
+                });
+            }
+        }
+        let d_str = day.format("%Y-%m-%d").to_string();
+        Ok((0..24u32)
+            .map(|h| {
+                let acc = hour_map.get(&h).copied().unwrap_or_default();
+                acc.into_daily_stats(format!("{d_str}T{h:02}:00:00"))
+            })
+            .collect())
+    }
+
+    /// Back up `usage.db`, clear Codex session-log rows/rollups/dedup/cursors, and re-ingest
+    /// local Codex session logs cleanly.
+    pub fn rebuild_codex_usage(&self, paths: &Paths) -> Result<SessionSyncResult, String> {
+        let backup_path = paths.app_data.join("usage.db.codex-rebuild-backup");
+        if self.db_path.is_file() {
+            fs::copy(&self.db_path, &backup_path)
+                .map_err(|e| format!("备份 usage.db 失败: {e}"))?;
+        }
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("开启重建 Codex 用量事务失败: {e}"))?;
+        tx.execute(
+            "DELETE FROM proxy_request_logs WHERE app_type = 'codex' AND COALESCE(data_source, 'proxy') != 'proxy'",
+            [],
+        )
+        .map_err(|e| format!("清理 Codex 会话明细失败: {e}"))?;
+        tx.execute(
+            "DELETE FROM usage_daily_rollups WHERE app_type = 'codex'",
+            [],
+        )
+        .map_err(|e| format!("清理 Codex 每日汇总失败: {e}"))?;
+        tx.execute(
+            "DELETE FROM session_usage_dedup WHERE LOWER(data_source) LIKE '%codex%'",
+            [],
+        )
+        .map_err(|e| format!("清理 Codex 去重索引失败: {e}"))?;
+        tx.execute(
+            "DELETE FROM session_log_sync WHERE LOWER(file_path) LIKE '%codex%'",
+            [],
+        )
+        .map_err(|e| format!("清理 Codex 扫描游标失败: {e}"))?;
+        mark_daily_cache_dirty(&tx);
+        tx.commit()
+            .map_err(|e| format!("提交重建 Codex 用量事务失败: {e}"))?;
+        drop(conn);
+        self.sync_session_usage(paths)
+    }
+
+    /// Ensure the lossless materialized daily cache (`usage_daily_cache`) is fresh.
+    /// Returns `Ok(false)` when `usage_bridge_turns` is non-empty so callers fall back
+    /// to exact raw-table bridge deduplication.
+    pub fn ensure_daily_cache_fresh(&self) -> Result<bool, String> {
+        let local_offset = Local::now().offset().local_minus_utc() as i64;
+        {
+            let ro = self.connect_readonly()?;
+            if has_bridge_turns(&ro) {
+                return Ok(false);
+            }
+            let meta: Option<(i64, i64, i64, i64)> = ro
+                .query_row(
+                    "SELECT dirty, max_rowid, row_count, tz_offset_secs FROM usage_cache_meta WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .ok();
+            if let Some((dirty, meta_max, meta_cnt, meta_tz)) = meta
+                && dirty == 0
+                && meta_tz == local_offset
+            {
+                let (cur_cnt, cur_max): (i64, i64) = ro
+                    .query_row(
+                        "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap_or((-1, -1));
+                if cur_cnt == meta_cnt && cur_max == meta_max {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let mut conn = self.connect()?;
+        if has_bridge_turns(&conn) {
+            return Ok(false);
+        }
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("开启刷新日级缓存事务失败: {e}"))?;
+        tx.execute("DELETE FROM usage_daily_cache", [])
+            .map_err(|e| format!("清空日级缓存失败: {e}"))?;
+        tx.execute(
+            "INSERT INTO usage_daily_cache (
+                day, app_type, provider_id, effective_model, raw_model,
+                request_count, success_count, total_cost,
+                input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+                latency_sum, spd_out, spd_ms, est_out, est_ms
+            )
+            SELECT
+                date(created_at, 'unixepoch', 'localtime'),
+                app_type,
+                provider_id,
+                COALESCE(NULLIF(pricing_model, ''), model),
+                model,
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0),
+                COALESCE(SUM(latency_ms), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') = 'proxy'
+                     AND output_tokens >= 100
+                     AND first_token_ms IS NOT NULL
+                     AND COALESCE(duration_ms, latency_ms) > first_token_ms
+                     AND (output_tokens * 1000.0 / (COALESCE(duration_ms, latency_ms) - first_token_ms)) <= 10000.0
+                    THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') = 'proxy'
+                     AND output_tokens >= 100
+                     AND first_token_ms IS NOT NULL
+                     AND COALESCE(duration_ms, latency_ms) > first_token_ms
+                     AND (output_tokens * 1000.0 / (COALESCE(duration_ms, latency_ms) - first_token_ms)) <= 10000.0
+                    THEN (COALESCE(duration_ms, latency_ms) - first_token_ms) ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') != 'proxy'
+                     AND output_tokens >= 200
+                     AND COALESCE(duration_ms, latency_ms) > 0
+                     AND (output_tokens * 1000.0 / COALESCE(duration_ms, latency_ms)) <= 10000.0
+                    THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN status_code >= 200 AND status_code < 300
+                     AND COALESCE(data_source, 'proxy') != 'proxy'
+                     AND output_tokens >= 200
+                     AND COALESCE(duration_ms, latency_ms) > 0
+                     AND (output_tokens * 1000.0 / COALESCE(duration_ms, latency_ms)) <= 10000.0
+                    THEN COALESCE(duration_ms, latency_ms) ELSE 0 END), 0)
+            FROM proxy_request_logs
+            GROUP BY 1, 2, 3, 4, 5",
+            [],
+        )
+        .map_err(|e| format!("重建日级缓存失败: {e}"))?;
+        let (cnt, max_rowid): (i64, i64) = tx
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| format!("读取日志水位失败: {e}"))?;
+        tx.execute(
+            "INSERT INTO usage_cache_meta (id, dirty, max_rowid, row_count, tz_offset_secs)
+             VALUES (1, 0, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                dirty = 0,
+                max_rowid = excluded.max_rowid,
+                row_count = excluded.row_count,
+                tz_offset_secs = excluded.tz_offset_secs",
+            params![max_rowid, cnt, local_offset],
+        )
+        .map_err(|e| format!("更新缓存元数据失败: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("提交日级缓存事务失败: {e}"))?;
+        Ok(true)
+    }
+
+    /// Fast single-pass dashboard query for the `All` (`全部`) range backed by `usage_daily_cache`.
+    /// Falls back transparently to the exact raw-table path when bridge turns exist.
+    pub fn get_all_dashboard_stats_scoped(
+        &self,
+        app_type: Option<&str>,
+        allowed_apps: Option<&[String]>,
+        provider_name: Option<&str>,
+        model: Option<&str>,
+        status_code: Option<u16>,
+        page: u32,
+        page_size: u32,
+        show_earlier: bool,
+    ) -> Result<(DashboardUsageStats, Option<String>, Vec<DailyStats>), String> {
+        let today = Local::now().date_naive();
+        let this_mon = today
+            - chrono::Duration::days(chrono::Datelike::weekday(&today).num_days_from_monday() as i64);
+        let default_start = this_mon - chrono::Duration::days(52 * 7);
+
+        if !self.ensure_daily_cache_fresh().unwrap_or(false) {
+            let stats = self.get_dashboard_stats_scoped(
+                None,
+                None,
+                app_type,
+                allowed_apps,
+                provider_name,
+                model,
+                status_code,
+                page,
+                page_size,
+            )?;
+            let first = self
+                .get_first_usage_date_scoped(app_type, allowed_apps, provider_name, model)
+                .unwrap_or(None);
+            let start_day = if show_earlier {
+                first
+                    .as_deref()
+                    .and_then(|fd| chrono::NaiveDate::parse_from_str(fd, "%Y-%m-%d").ok())
+                    .map(|p| {
+                        let mon = p
+                            - chrono::Duration::days(
+                                chrono::Datelike::weekday(&p).num_days_from_monday() as i64,
+                            );
+                        mon.min(default_start)
+                    })
+                    .unwrap_or(default_start)
+            } else {
+                default_start
+            };
+            let hm = self
+                .get_heatmap_daily_trends_scoped(
+                    start_day,
+                    today,
+                    app_type,
+                    allowed_apps,
+                    provider_name,
+                    model,
+                )
+                .unwrap_or_default();
+            return Ok((stats, first, hm));
+        }
+
+        let conn = self.connect_readonly()?;
+        let mut conditions = Vec::new();
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        append_app_filter(&mut conditions, &mut params_vec, app_type, allowed_apps);
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT
+                day, provider_id, effective_model, raw_model,
+                request_count, success_count, total_cost,
+                input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+                latency_sum, spd_out, spd_ms, est_out, est_ms
+             FROM usage_daily_cache
+             {where_clause}"
+        );
+        let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("准备日级缓存查询失败: {e}"))?;
+
+        let mut summary_req: u64 = 0;
+        let mut summary_succ: u64 = 0;
+        let mut summary_cost: f64 = 0.0;
+        let mut summary_in: u64 = 0;
+        let mut summary_out: u64 = 0;
+        let mut summary_cc: u64 = 0;
+        let mut summary_cr: u64 = 0;
+        let mut earliest_day: Option<String> = None;
+
+        let mut prov_opts: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut prov_filtered: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut model_opts: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut model_filtered: std::collections::HashMap<String, GroupAccum> =
+            std::collections::HashMap::new();
+        let mut day_map: std::collections::HashMap<chrono::NaiveDate, TrendAccum> =
+            std::collections::HashMap::new();
+
+        let rows = stmt
+            .query_map(refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, i64>(7)? as u64,
+                    row.get::<_, i64>(8)? as u64,
+                    row.get::<_, i64>(9)? as u64,
+                    row.get::<_, i64>(10)? as u64,
+                    row.get::<_, i64>(11)? as u64,
+                    row.get::<_, i64>(12)? as u64,
+                    row.get::<_, i64>(13)? as u64,
+                    row.get::<_, i64>(14)? as u64,
+                    row.get::<_, i64>(15)? as u64,
+                ))
+            })
+            .map_err(|e| format!("执行日级缓存查询失败: {e}"))?;
+
+        for row in rows.flatten() {
+            let (
+                day_str, prov_id, eff_model, raw_model, req, succ, cost, inp, out, cc, cr, lat,
+                spd_out, spd_ms, est_out, est_ms,
+            ) = row;
+            let add_group = |map: &mut std::collections::HashMap<String, GroupAccum>, key: &str| {
+                let entry = map.entry(key.to_string()).or_default();
+                entry.req += req;
+                entry.succ += succ;
+                entry.cost += cost;
+                entry.tokens += inp + out + cc + cr;
+                entry.latency_sum += lat;
+                entry.cache_read += cr;
+                entry.cacheable_input += inp + cc + cr;
+                entry.spd_out += spd_out;
+                entry.spd_ms += spd_ms;
+                entry.est_out += est_out;
+                entry.est_ms += est_ms;
+            };
+
+            add_group(&mut prov_opts, &prov_id);
+            if provider_name.is_none_or(|p| p == prov_id) {
+                add_group(&mut model_opts, &eff_model);
+                if model.is_none_or(|m| m == raw_model) {
+                    summary_req += req;
+                    summary_succ += succ;
+                    summary_cost += cost;
+                    summary_in += inp;
+                    summary_out += out;
+                    summary_cc += cc;
+                    summary_cr += cr;
+                    add_group(&mut prov_filtered, &prov_id);
+                    add_group(&mut model_filtered, &eff_model);
+
+                    if !day_str.is_empty() {
+                        match earliest_day {
+                            Some(ref cur) if day_str >= *cur => {}
+                            _ => earliest_day = Some(day_str.clone()),
+                        }
+                        if let Ok(nd) = chrono::NaiveDate::parse_from_str(&day_str, "%Y-%m-%d") {
+                            day_map.entry(nd).or_default().add(TrendAccum {
+                                req,
+                                cost,
+                                inp,
+                                out,
+                                cc,
+                                cr,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Merge archived daily rollups for dates absent from raw logs (matching get_heatmap_daily_trends_scoped).
+        let (r_where, r_params) =
+            build_rollup_where(None, None, app_type, allowed_apps, provider_name, model);
+        let r_sql = format!(
+            "SELECT
+                date,
+                COALESCE(SUM(request_count), 0),
+                COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(cache_creation_tokens), 0),
+                COALESCE(SUM(cache_read_tokens), 0)
+             FROM usage_daily_rollups
+             {r_where}
+             GROUP BY date"
+        );
+        let r_refs: Vec<&dyn rusqlite::ToSql> = r_params.iter().map(|p| p.as_ref()).collect();
+        if let Ok(mut rstmt) = conn.prepare(&r_sql)
+            && let Ok(rrows) = rstmt.query_map(r_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? as u64,
+                ))
+            })
+        {
+            for r in rrows.flatten() {
+                let (d_str, req, cost, inp, out, cc, cr) = r;
+                if !d_str.trim().is_empty() {
+                    match earliest_day {
+                        Some(ref cur) if d_str >= *cur => {}
+                        _ => earliest_day = Some(d_str.clone()),
+                    }
+                }
+                if let Ok(nd) = chrono::NaiveDate::parse_from_str(&d_str, "%Y-%m-%d")
+                    && !day_map.contains_key(&nd)
+                {
+                    day_map.insert(
+                        nd,
+                        TrendAccum {
+                            req,
+                            cost,
+                            inp,
+                            out,
+                            cc,
+                            cr,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Fast TTFT median via partial index `idx_request_logs_ttft` (no bridge subquery).
+        let (ttft_where, ttft_params) = build_usage_where_with_bridge(
+            None,
+            None,
+            app_type,
+            allowed_apps,
+            provider_name,
+            model,
+            None,
+            false,
+        );
+        let ttft_sql = if ttft_where.is_empty() {
+            "SELECT provider_id, COALESCE(NULLIF(pricing_model, ''), model), first_token_ms
+             FROM proxy_request_logs
+             WHERE first_token_ms IS NOT NULL AND first_token_ms > 0"
+                .to_string()
+        } else {
+            format!(
+                "SELECT provider_id, COALESCE(NULLIF(pricing_model, ''), model), first_token_ms
+                 FROM proxy_request_logs
+                 {ttft_where} AND first_token_ms IS NOT NULL AND first_token_ms > 0"
+            )
+        };
+        let ttft_refs: Vec<&dyn rusqlite::ToSql> =
+            ttft_params.iter().map(|p| p.as_ref()).collect();
+        if let Ok(mut tstmt) = conn.prepare(&ttft_sql)
+            && let Ok(trows) = tstmt.query_map(ttft_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                ))
+            })
+        {
+            for (pid, em, ms) in trows.flatten() {
+                if let Some(e) = prov_filtered.get_mut(&pid) {
+                    e.first_token_samples.push(ms);
+                }
+                if let Some(e) = model_filtered.get_mut(&em) {
+                    e.first_token_samples.push(ms);
+                }
+            }
+        }
+
+        let success_rate = if summary_req > 0 {
+            (summary_succ as f32 / summary_req as f32) * 100.0
+        } else {
+            0.0
+        };
+        let real_total = summary_in + summary_out + summary_cc + summary_cr;
+        let cacheable = (summary_in + summary_cc + summary_cr) as f64;
+        let cache_hit_rate = if cacheable > 0.0 {
+            (summary_cr as f64) / cacheable
+        } else {
+            0.0
+        };
+        let summary = UsageSummary {
+            total_requests: summary_req,
+            total_cost: format!("{summary_cost:.6}"),
+            total_input_tokens: summary_in,
+            total_output_tokens: summary_out,
+            total_cache_creation_tokens: summary_cc,
+            total_cache_read_tokens: summary_cr,
+            success_rate,
+            real_total_tokens: real_total,
+            cache_hit_rate,
+        };
+
+        let providers = finalize_provider_stats(prov_filtered);
+        let provider_options = if provider_name.is_none() && model.is_none() {
+            providers.clone()
+        } else {
+            finalize_provider_stats(prov_opts)
+        };
+        let models = finalize_model_stats(model_filtered);
+        let model_options = if model.is_none() {
+            models.clone()
+        } else {
+            finalize_model_stats(model_opts)
+        };
+
+        let start_day = if show_earlier {
+            earliest_day
+                .as_deref()
+                .and_then(|fd| chrono::NaiveDate::parse_from_str(fd, "%Y-%m-%d").ok())
+                .map(|p| {
+                    let mon = p
+                        - chrono::Duration::days(
+                            chrono::Datelike::weekday(&p).num_days_from_monday() as i64,
+                        );
+                    mon.min(default_start)
+                })
+                .unwrap_or(default_start)
+        } else {
+            default_start
+        };
+        let day_count = (today.signed_duration_since(start_day).num_days() + 1).max(1) as usize;
+        let mut heatmap_days = Vec::with_capacity(day_count);
+        let mut cur = start_day;
+        while cur <= today {
+            let acc = day_map.get(&cur).copied().unwrap_or_default();
+            heatmap_days.push(acc.into_daily_stats(cur.format("%Y-%m-%d").to_string()));
+            if cur == today {
+                break;
+            }
+            cur = cur.succ_opt().unwrap_or(cur);
+        }
+
+        let known_total = if status_code.is_none() {
+            Some(summary.total_requests.min(u32::MAX as u64) as u32)
+        } else {
+            None
+        };
+        let logs = query_request_logs_on_conn(
+            &conn,
+            &LogFilters {
+                app_type: app_type.map(str::to_string),
+                allowed_apps: allowed_apps.map(|s| s.to_vec()),
+                provider_name: provider_name.map(str::to_string),
+                model: model.map(str::to_string),
+                status_code,
+                start_date: None,
+                end_date: None,
+            },
+            page,
+            page_size,
+            known_total,
+        )?;
+
+        Ok((
+            DashboardUsageStats {
+                summary,
+                trends: Vec::new(),
+                providers,
+                provider_options,
+                models,
+                model_options,
+                logs,
+            },
+            earliest_day,
+            heatmap_days,
+        ))
     }
 }
 
@@ -1981,6 +3156,196 @@ pub fn fetch_models_dev_catalog() -> Result<Vec<ModelsDevEntry>, String> {
 
     let body = String::from_utf8(buf).map_err(|e| format!("models.dev 响应非 UTF-8: {e}"))?;
     parse_models_dev_catalog(&body)
+}
+
+pub const MODELINFO_KEY_PREFIX: &str = "modelinfo:";
+const MODELINFO_MODELS_URL: &str = "https://modelinfo.dev/v1/models";
+const MODELINFO_VENDORS_URL: &str = "https://modelinfo.dev/v1/vendors";
+
+/// Parse the public `modelinfo.dev/v1/models` (and optional `/v1/vendors`) JSON payloads into
+/// unified `ModelsDevEntry` items using the `"modelinfo:"` key prefix.
+pub fn parse_modelinfo_dev_catalog(
+    models_json: &str,
+    vendors_json: Option<&str>,
+) -> Result<Vec<ModelsDevEntry>, String> {
+    let mut vendor_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Some(vj) = vendors_json
+        && let Ok(root) = serde_json::from_str::<serde_json::Value>(vj)
+        && let Some(arr) = root.get("data").and_then(|v| v.as_array())
+    {
+        for v in arr {
+            if let (Some(id), Some(name)) = (
+                v.get("id").and_then(|x| x.as_str()),
+                v.get("name").and_then(|x| x.as_str()),
+            ) {
+                let id = id.trim();
+                let name = name.trim();
+                if !id.is_empty() && !name.is_empty() {
+                    vendor_names.insert(id.to_ascii_lowercase(), name.to_string());
+                }
+            }
+        }
+    }
+
+    let root: serde_json::Value = serde_json::from_str(models_json)
+        .map_err(|e| format!("解析 modelinfo.dev JSON 失败: {e}"))?;
+    let Some(data) = root.get("data").and_then(|v| v.as_array()) else {
+        return Err("modelinfo.dev 响应缺少 data 数组".to_string());
+    };
+
+    let mut entries = Vec::new();
+    for obj in data {
+        let Some(raw_id) = obj.get("id").and_then(|v| v.as_str()).map(str::trim) else {
+            continue;
+        };
+        if raw_id.is_empty() {
+            continue;
+        }
+        let owned_by = obj
+            .get("owned_by")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let prices = match obj.get("prices").and_then(|v| v.as_array()) {
+            Some(arr) if !arr.is_empty() => arr,
+            _ => continue,
+        };
+        let price_obj = prices
+            .iter()
+            .find(|p| {
+                p.get("currency")
+                    .and_then(|c| c.as_str())
+                    .is_some_and(|c| c.eq_ignore_ascii_case("USD"))
+            })
+            .unwrap_or(&prices[0]);
+        let unit = price_obj
+            .get("unit")
+            .and_then(|u| u.as_str())
+            .unwrap_or("1M")
+            .to_ascii_lowercase();
+        let scale = if unit.contains("1k") || unit.contains("1000") {
+            1000.0
+        } else {
+            1.0
+        };
+        let num = |k: &str| {
+            price_obj
+                .get(k)
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                })
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0)
+                * scale
+        };
+        let input = num("input");
+        let output = num("output");
+        let cache_read = num("cache_read");
+        let cache_write = num("cache_write");
+        if input <= 0.0 && output <= 0.0 && cache_read <= 0.0 && cache_write <= 0.0 {
+            continue;
+        }
+        let display_name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(raw_id)
+            .to_string();
+        let release_date = obj
+            .get("info")
+            .and_then(|i| i.get("release_date"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let provider_name = vendor_names
+            .get(&owned_by.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| owned_by.to_string());
+        let normalized_id = normalize_models_dev_model_id(raw_id);
+        if normalized_id.is_empty() {
+            continue;
+        }
+        entries.push(ModelsDevEntry {
+            key: format!("{MODELINFO_KEY_PREFIX}{owned_by}/{raw_id}"),
+            provider_id: owned_by.to_string(),
+            provider_name,
+            raw_model_id: raw_id.to_string(),
+            normalized_id: normalized_id.clone(),
+            display_name: display_name.clone(),
+            release_date,
+            pricing: ModelPricingInfo {
+                model_id: normalized_id,
+                display_name,
+                input_cost_per_million: format_models_dev_price(input),
+                output_cost_per_million: format_models_dev_price(output),
+                cache_read_cost_per_million: format_models_dev_price(cache_read),
+                cache_creation_cost_per_million: format_models_dev_price(cache_write),
+            },
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.release_date
+            .cmp(&a.release_date)
+            .then_with(|| a.display_name.cmp(&b.display_name))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    Ok(entries)
+}
+
+/// Fetch and parse the public `modelinfo.dev` catalog (models + optional vendors).
+pub fn fetch_modelinfo_dev_catalog() -> Result<Vec<ModelsDevEntry>, String> {
+    use std::io::Read;
+
+    let agent = crate::skills::skills_http_agent(30);
+    let response = agent
+        .get(MODELINFO_MODELS_URL)
+        .set("Accept", "application/json")
+        .set("User-Agent", "AIToolPlus-ModelInfoSync")
+        .call()
+        .map_err(|e| crate::skills::map_skills_request_error(&e, "拉取 modelinfo.dev 模型定价"))?;
+    let mut buf = Vec::new();
+    response
+        .into_reader()
+        .take((MODELS_DEV_MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取 modelinfo.dev 响应失败: {e}"))?;
+    if buf.len() > MODELS_DEV_MAX_RESPONSE_BYTES {
+        return Err(format!(
+            "modelinfo.dev 响应体积超过上限 ({} bytes)",
+            MODELS_DEV_MAX_RESPONSE_BYTES
+        ));
+    }
+    let models_json =
+        String::from_utf8(buf).map_err(|e| format!("modelinfo.dev 响应非 UTF-8: {e}"))?;
+
+    let vendors_json = agent
+        .get(MODELINFO_VENDORS_URL)
+        .set("Accept", "application/json")
+        .set("User-Agent", "AIToolPlus-ModelInfoSync")
+        .call()
+        .ok()
+        .and_then(|resp| {
+            let mut vbuf = Vec::new();
+            resp.into_reader().take(2 * 1024 * 1024).read_to_end(&mut vbuf).ok()?;
+            String::from_utf8(vbuf).ok()
+        });
+
+    parse_modelinfo_dev_catalog(&models_json, vendors_json.as_deref())
+}
+
+/// Dispatch pricing catalog fetch by source (`"models.dev"` | `"modelinfo.dev"`).
+pub fn fetch_pricing_catalog(source: &str) -> Result<Vec<ModelsDevEntry>, String> {
+    if source == "modelinfo.dev" {
+        fetch_modelinfo_dev_catalog()
+    } else {
+        fetch_models_dev_catalog()
+    }
 }
 
 fn is_official_family_match(provider_id: &str, model_id_lower: &str) -> Option<&'static str> {
@@ -2221,6 +3586,22 @@ fn append_app_filter(
     }
 }
 
+fn has_bridge_turns(conn: &Connection) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_bridge_turns)", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap_or(0)
+        != 0
+}
+
+fn mark_daily_cache_dirty(conn: &Connection) {
+    let _ = conn.execute(
+        "INSERT INTO usage_cache_meta (id, dirty) VALUES (1, 1)
+         ON CONFLICT(id) DO UPDATE SET dirty = 1",
+        [],
+    );
+}
+
 fn build_usage_where(
     start_date: Option<i64>,
     end_date: Option<i64>,
@@ -2229,6 +3610,29 @@ fn build_usage_where(
     provider_name: Option<&str>,
     model: Option<&str>,
     status_code: Option<u16>,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    build_usage_where_with_bridge(
+        start_date,
+        end_date,
+        app_type,
+        allowed_apps,
+        provider_name,
+        model,
+        status_code,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_usage_where_with_bridge(
+    start_date: Option<i64>,
+    end_date: Option<i64>,
+    app_type: Option<&str>,
+    allowed_apps: Option<&[String]>,
+    provider_name: Option<&str>,
+    model: Option<&str>,
+    status_code: Option<u16>,
+    include_bridge_dedup: bool,
 ) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
     let mut conditions = Vec::new();
     let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -2242,8 +3646,8 @@ fn build_usage_where(
         params_vec.push(Box::new(end));
     }
     append_app_filter(&mut conditions, &mut params_vec, app_type, allowed_apps);
-    // 总览视图下自动按桥接子工具的原生步骤去重；按单工具筛选时保留各自原始记录
-    if app_type.is_none_or(|app| app == "all") {
+    // 总览视图下自动按桥接子工具的原生步骤去重；无桥接记录时跳过 3 表关联子查询
+    if include_bridge_dedup && app_type.is_none_or(|app| app == "all") {
         let child_scope_sql = match allowed_apps {
             None => String::new(),
             Some([]) => "AND 1 = 0".to_string(),
@@ -2328,6 +3732,88 @@ impl TrendAccum {
     }
 }
 
+/// Fetch live USD exchange rates from `https://open.er-api.com/v6/latest/USD`.
+pub fn fetch_exchange_rates() -> Result<(std::collections::BTreeMap<String, f64>, String), String> {
+    use std::io::Read;
+
+    const URL: &str = "https://open.er-api.com/v6/latest/USD";
+    const MAX_BYTES: usize = 128 * 1024;
+    const CODES: &[&str] = &["USD", "CNY", "EUR", "GBP", "JPY", "HKD", "TWD", "KRW", "SGD"];
+
+    let agent = crate::skills::skills_http_agent(12);
+    let response = agent
+        .get(URL)
+        .set("Accept", "application/json")
+        .set("User-Agent", "AIToolPlus-ExchangeRates")
+        .call()
+        .map_err(|e| crate::skills::map_skills_request_error(&e, "拉取最新汇率"))?;
+
+    let mut buf = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取汇率响应失败: {e}"))?;
+    if buf.len() > MAX_BYTES {
+        return Err("汇率响应体积超过上限".into());
+    }
+    let val: serde_json::Value =
+        serde_json::from_slice(&buf).map_err(|e| format!("解析汇率 JSON 失败: {e}"))?;
+    let rates_obj = val
+        .get("rates")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "汇率响应缺少 rates 字段".to_string())?;
+    let mut rates = std::collections::BTreeMap::new();
+    for &code in CODES {
+        if let Some(r) = rates_obj.get(code).and_then(|v| v.as_f64())
+            && r.is_finite()
+            && r > 0.0
+        {
+            rates.insert(code.to_string(), r);
+        }
+    }
+    if rates.is_empty() {
+        return Err("汇率响应中未包含有效币种".into());
+    }
+    rates.entry("USD".into()).or_insert(1.0);
+    Ok((rates, "open.er-api.com".into()))
+}
+
+fn build_rollup_where(
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    app_type: Option<&str>,
+    allowed_apps: Option<&[String]>,
+    provider_name: Option<&str>,
+    model: Option<&str>,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut conditions = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(s) = start_date {
+        conditions.push("date >= ?".to_string());
+        params_vec.push(Box::new(s.to_string()));
+    }
+    if let Some(e) = end_date {
+        conditions.push("date <= ?".to_string());
+        params_vec.push(Box::new(e.to_string()));
+    }
+    append_app_filter(&mut conditions, &mut params_vec, app_type, allowed_apps);
+    if let Some(p) = provider_name {
+        conditions.push("provider_id = ?".to_string());
+        params_vec.push(Box::new(p.to_string()));
+    }
+    if let Some(m) = model {
+        conditions.push("model = ?".to_string());
+        params_vec.push(Box::new(m.to_string()));
+    }
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+    (where_clause, params_vec)
+}
+
 #[derive(Default)]
 struct GroupAccum {
     req: u64,
@@ -2335,6 +3821,26 @@ struct GroupAccum {
     cost: f64,
     tokens: u64,
     latency_sum: u64,
+    cache_read: u64,
+    cacheable_input: u64,
+    spd_out: u64,
+    spd_ms: u64,
+    est_out: u64,
+    est_ms: u64,
+    first_token_samples: Vec<u64>,
+}
+
+fn median_u64(samples: &mut [u64]) -> Option<u64> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let mid = samples.len() / 2;
+    if samples.len() % 2 == 1 {
+        Some(samples[mid])
+    } else {
+        Some((samples[mid - 1] + samples[mid]) / 2)
+    }
 }
 
 fn build_day_or_week_trends(
@@ -2395,7 +3901,7 @@ fn build_day_or_week_trends(
 fn finalize_provider_stats(map: std::collections::HashMap<String, GroupAccum>) -> Vec<ProviderStats> {
     let mut items: Vec<(f64, ProviderStats)> = map
         .into_iter()
-        .map(|(provider_id, acc)| {
+        .map(|(provider_id, mut acc)| {
             let success_rate = if acc.req > 0 {
                 (acc.succ as f32 / acc.req as f32) * 100.0
             } else {
@@ -2407,6 +3913,7 @@ fn finalize_provider_stats(map: std::collections::HashMap<String, GroupAccum>) -
                 0
             };
             let readable_name = format_provider_display_name(&provider_id);
+            let first_token_median_ms = median_u64(&mut acc.first_token_samples);
             (
                 acc.cost,
                 ProviderStats {
@@ -2417,6 +3924,13 @@ fn finalize_provider_stats(map: std::collections::HashMap<String, GroupAccum>) -
                     total_cost: format!("{:.6}", acc.cost),
                     success_rate,
                     avg_latency_ms,
+                    cache_read_tokens: acc.cache_read,
+                    cacheable_input_tokens: acc.cacheable_input,
+                    speed_output_tokens: acc.spd_out,
+                    speed_generation_ms: acc.spd_ms,
+                    est_speed_output_tokens: acc.est_out,
+                    est_speed_duration_ms: acc.est_ms,
+                    first_token_median_ms,
                 },
             )
         })
@@ -2431,12 +3945,23 @@ fn finalize_provider_stats(map: std::collections::HashMap<String, GroupAccum>) -
 fn finalize_model_stats(map: std::collections::HashMap<String, GroupAccum>) -> Vec<ModelStats> {
     let mut items: Vec<(f64, ModelStats)> = map
         .into_iter()
-        .map(|(model, acc)| {
+        .map(|(model, mut acc)| {
             let avg_cost = if acc.req > 0 {
                 acc.cost / acc.req as f64
             } else {
                 0.0
             };
+            let success_rate = if acc.req > 0 {
+                (acc.succ as f32 / acc.req as f32) * 100.0
+            } else {
+                0.0
+            };
+            let avg_latency_ms = if acc.req > 0 {
+                acc.latency_sum / acc.req
+            } else {
+                0
+            };
+            let first_token_median_ms = median_u64(&mut acc.first_token_samples);
             (
                 acc.cost,
                 ModelStats {
@@ -2445,6 +3970,15 @@ fn finalize_model_stats(map: std::collections::HashMap<String, GroupAccum>) -> V
                     total_tokens: acc.tokens,
                     total_cost: format!("{:.6}", acc.cost),
                     avg_cost_per_request: format!("{avg_cost:.6}"),
+                    success_rate,
+                    avg_latency_ms,
+                    cache_read_tokens: acc.cache_read,
+                    cacheable_input_tokens: acc.cacheable_input,
+                    speed_output_tokens: acc.spd_out,
+                    speed_generation_ms: acc.spd_ms,
+                    est_speed_output_tokens: acc.est_out,
+                    est_speed_duration_ms: acc.est_ms,
+                    first_token_median_ms,
                 },
             )
         })
@@ -2460,7 +3994,8 @@ fn query_request_logs_on_conn(
     page_size: u32,
     known_total: Option<u32>,
 ) -> Result<PaginatedLogs, String> {
-    let (where_clause, params_vec) = build_usage_where(
+    let use_bridge = has_bridge_turns(conn);
+    let (where_clause, params_vec) = build_usage_where_with_bridge(
         filters.start_date,
         filters.end_date,
         filters.app_type.as_deref(),
@@ -2468,6 +4003,7 @@ fn query_request_logs_on_conn(
         filters.provider_name.as_deref(),
         filters.model.as_deref(),
         filters.status_code,
+        use_bridge,
     );
 
     let total: u32 = match known_total {
@@ -2487,7 +4023,10 @@ fn query_request_logs_on_conn(
             request_id, provider_id, app_type, model, request_model,
             cost_multiplier, input_tokens, output_tokens, cache_read_tokens,
             cache_creation_tokens, total_cost_usd, is_streaming, latency_ms,
-            status_code, error_message, created_at, data_source, pricing_model
+            status_code, error_message, created_at, data_source, pricing_model,
+            first_token_ms, duration_ms, input_cost_usd, output_cost_usd,
+            cache_read_cost_usd, cache_creation_cost_usd,
+            reasoning_effort, service_tier
          FROM proxy_request_logs
          {where_clause}
          ORDER BY created_at DESC
@@ -2527,6 +4066,14 @@ fn query_request_logs_on_conn(
                 created_at: row.get(15)?,
                 data_source: row.get(16)?,
                 pricing_model: row.get(17)?,
+                first_token_ms: row.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u64),
+                duration_ms: row.get::<_, Option<i64>>(19)?.map(|v| v.max(0) as u64),
+                input_cost_usd: row.get::<_, Option<String>>(20)?.unwrap_or_else(|| "0".into()),
+                output_cost_usd: row.get::<_, Option<String>>(21)?.unwrap_or_else(|| "0".into()),
+                cache_read_cost_usd: row.get::<_, Option<String>>(22)?.unwrap_or_else(|| "0".into()),
+                cache_creation_cost_usd: row.get::<_, Option<String>>(23)?.unwrap_or_else(|| "0".into()),
+                reasoning_effort: row.get::<_, Option<String>>(24)?,
+                service_tier: row.get::<_, Option<String>>(25)?,
             })
         })
         .map_err(|e| format!("查询日志失败: {e}"))?;
@@ -3094,6 +4641,297 @@ mod tests {
         assert_eq!(filtered.provider_options.len(), 2);
         assert_eq!(filtered.models.len(), 1);
         assert_eq!(filtered.model_options.len(), 1);
+    }
+
+    #[test]
+    fn test_cc_switch_v4_heatmap_hourly_speed_ttft_and_codex_rebuild() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("appdata"));
+        let db = UsageDb::open(&paths).unwrap();
+        let conn = db.connect().unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        let noon_ts = today
+            .and_hms_opt(12, 15, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .unwrap()
+            .timestamp();
+        let yesterday = today - chrono::Duration::days(1);
+        let yest_ts = yesterday
+            .and_hms_opt(15, 0, 0)
+            .and_then(|n| Local.from_local_datetime(&n).earliest())
+            .unwrap()
+            .timestamp();
+
+        // Proxy request with exact speed + TTFT + cost breakdown
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
+                total_cost_usd, latency_ms, first_token_ms, duration_ms,
+                status_code, is_streaming, cost_multiplier, created_at, data_source
+            ) VALUES (
+                'r-proxy', 'anthropic', 'claude', 'claude-sonnet-4-5', 'claude-opus-4-6',
+                1000, 400, 2000, 500,
+                '0.003', '0.006', '0.0006', '0.0018',
+                '0.0114', 4500, 500, 4500,
+                200, 1, '1.0', ?1, 'proxy'
+            )",
+            params![noon_ts],
+        )
+        .unwrap();
+
+        // Codex session log row (should be cleared by rebuild_codex_usage)
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, is_streaming, cost_multiplier,
+                created_at, data_source
+            ) VALUES (
+                'r-codex-sess', 'codex_session', 'codex', 'gpt-5',
+                500, 300, 100, 0, '0.005', 3000, 200, 1, '1.0', ?1, 'session_log'
+            )",
+            params![yest_ts],
+        )
+        .unwrap();
+
+        // Archived rollup 10 days ago
+        let old_day = today - chrono::Duration::days(10);
+        let old_str = old_day.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (
+                date, provider_id, app_type, model, request_count, success_count,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, avg_latency_ms
+            ) VALUES (?1, 'anthropic', 'claude', 'claude-sonnet-4-5', 4, 4, 8000, 2000, 1000, 0, '0.25', 900)",
+            params![old_str],
+        )
+        .unwrap();
+        drop(conn);
+
+        let dash = db
+            .get_dashboard_stats_scoped(None, None, None, None, None, None, None, 0, 20)
+            .unwrap();
+        let proxy_log = dash.logs.data.iter().find(|l| l.request_id == "r-proxy").unwrap();
+        assert_eq!(proxy_log.first_token_ms, Some(500));
+        assert_eq!(proxy_log.duration_ms, Some(4500));
+        assert_eq!(proxy_log.input_cost_usd, "0.003");
+        assert_eq!(proxy_log.output_cost_usd, "0.006");
+        assert_eq!(proxy_log.cache_read_cost_usd, "0.0006");
+        assert_eq!(proxy_log.cache_creation_cost_usd, "0.0018");
+
+        let p_anth = dash.providers.iter().find(|p| p.provider_id == "anthropic").unwrap();
+        assert_eq!(p_anth.total_tokens, 1000 + 400 + 2000 + 500);
+        assert_eq!(p_anth.cache_read_tokens, 2000);
+        assert_eq!(p_anth.cacheable_input_tokens, 3500);
+        assert_eq!(p_anth.speed_output_tokens, 400);
+        assert_eq!(p_anth.speed_generation_ms, 4000);
+        assert_eq!(p_anth.first_token_median_ms, Some(500));
+
+        let m_sonnet = dash.models.iter().find(|m| m.model == "claude-sonnet-4-5").unwrap();
+        assert_eq!(m_sonnet.success_rate, 100.0);
+        assert_eq!(m_sonnet.speed_output_tokens, 400);
+        assert_eq!(m_sonnet.first_token_median_ms, Some(500));
+
+        // First usage date picks up archived rollup
+        let first = db.get_first_usage_date_scoped(None, None, None, None).unwrap();
+        assert_eq!(first.as_deref(), Some(old_str.as_str()));
+
+        // Heatmap always returns 1 bucket per day, including archived rollup day
+        let hm = db
+            .get_heatmap_daily_trends_scoped(old_day, today, None, None, None, None)
+            .unwrap();
+        assert_eq!(hm.len(), 11);
+        assert_eq!(hm[0].date, old_str);
+        assert_eq!(hm[0].request_count, 4);
+        assert_eq!(hm[10].request_count, 1);
+
+        // Hourly drilldown returns 24 buckets with hour 12 populated
+        let hourly = db
+            .get_hourly_trends_for_day_scoped(today, None, None, None, None)
+            .unwrap();
+        assert_eq!(hourly.len(), 24);
+        assert_eq!(hourly[12].request_count, 1);
+        assert_eq!(hourly[0].request_count, 0);
+
+        // Rebuild codex usage creates backup and removes stale session row
+        let _rep = db.rebuild_codex_usage(&paths).unwrap();
+        assert!(paths.app_data.join("usage.db.codex-rebuild-backup").is_file());
+        let conn = db.connect().unwrap();
+        let remaining_codex: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = 'r-codex-sess'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_codex, 0);
+        let remaining_proxy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = 'r-proxy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_proxy, 1);
+    }
+
+    #[test]
+    fn test_all_dashboard_daily_cache_matches_raw_and_invalidates_on_mutations() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("appdata"));
+        let db = UsageDb::open(&paths).unwrap();
+        let conn = db.connect().unwrap();
+        let now = Local::now().timestamp();
+
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, first_token_ms, duration_ms,
+                status_code, is_streaming, cost_multiplier, created_at, data_source
+            ) VALUES (
+                'c-1', 'anthropic', 'claude', 'claude-sonnet-4-5', 'claude-opus-4-6',
+                1000, 300, 2000, 500, '0.025', 3500, 500, 3500,
+                200, 1, '1.0', ?1, 'proxy'
+            )",
+            params![now - 3600],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Compare cached all-dashboard path vs exact raw path
+        let (cached_dash, cached_first, cached_hm) = db
+            .get_all_dashboard_stats_scoped(None, None, None, None, None, 0, 20, false)
+            .unwrap();
+        let raw_dash = db
+            .get_dashboard_stats_scoped(None, None, None, None, None, None, None, 0, 20)
+            .unwrap();
+        let raw_first = db.get_first_usage_date_scoped(None, None, None, None).unwrap();
+        assert_eq!(cached_dash.summary.total_requests, raw_dash.summary.total_requests);
+        assert_eq!(cached_dash.summary.total_cost, raw_dash.summary.total_cost);
+        assert_eq!(cached_dash.summary.real_total_tokens, raw_dash.summary.real_total_tokens);
+        assert_eq!(cached_dash.providers.len(), raw_dash.providers.len());
+        assert_eq!(
+            cached_dash.providers[0].first_token_median_ms,
+            raw_dash.providers[0].first_token_median_ms
+        );
+        assert_eq!(cached_dash.models.len(), raw_dash.models.len());
+        assert_eq!(cached_dash.logs.total, raw_dash.logs.total);
+        assert_eq!(cached_first, raw_first);
+        assert_eq!(cached_hm.len(), 52 * 7 + (chrono::Datelike::weekday(&Local::now().date_naive()).num_days_from_monday() as usize) + 1);
+
+        // Raw SQL insert bypassing UsageDb must invalidate cache via (row_count, max_rowid)
+        let conn = db.connect().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, is_streaming, cost_multiplier,
+                created_at, data_source
+            ) VALUES (
+                'c-2', 'openai', 'codex', 'custom-cache-test-model',
+                2000, 500, 0, 0, '0', 1200, 200, 1, '1.0', ?1, 'proxy'
+            )",
+            params![now - 1200],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (after_insert, _, _) = db
+            .get_all_dashboard_stats_scoped(None, None, None, None, None, 0, 20, false)
+            .unwrap();
+        assert_eq!(after_insert.summary.total_requests, 2);
+
+        // Pricing update + backfill changes cost without changing row_count/max_rowid -> dirty flag must refresh cache
+        db.update_model_pricing(&ModelPricingInfo {
+            model_id: "custom-cache-test-model".into(),
+            display_name: "Custom Cache Model".into(),
+            input_cost_per_million: "10".into(),
+            output_cost_per_million: "20".into(),
+            cache_read_cost_per_million: "0".into(),
+            cache_creation_cost_per_million: "0".into(),
+        })
+        .unwrap();
+        let (after_price, _, _) = db
+            .get_all_dashboard_stats_scoped(None, None, None, None, None, 0, 20, false)
+            .unwrap();
+        let after_cost: f64 = after_price.summary.total_cost.parse().unwrap();
+        assert!(
+            after_cost > 0.04,
+            "expected cached total_cost to reflect pricing backfill (>0.04), got {after_cost}"
+        );
+    }
+
+    #[test]
+    fn test_modelinfo_catalog_sync_effort_migration_and_today_summary() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("appdata"));
+        let db = UsageDb::open(&paths).unwrap();
+
+        let models_json = r#"{
+            "data": [
+                {
+                    "id": "gpt-6-demo",
+                    "owned_by": "openai",
+                    "name": "GPT 6 Demo",
+                    "prices": [{ "currency": "USD", "unit": "1M", "input": 4, "output": 16, "cache_read": 0.4, "cache_write": 0 }],
+                    "info": { "release_date": "2026-04-01" }
+                },
+                {
+                    "id": "tiny-k",
+                    "owned_by": "acme",
+                    "name": "Tiny K",
+                    "prices": [{ "currency": "USD", "unit": "1K", "input": 0.001, "output": 0.002 }]
+                }
+            ]
+        }"#;
+        let vendors_json = r#"{"data":[{"id":"openai","name":"OpenAI"},{"id":"acme","name":"Acme AI"}]}"#;
+        let entries = parse_modelinfo_dev_catalog(models_json, Some(vendors_json)).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key, "modelinfo:openai/gpt-6-demo");
+        assert_eq!(entries[0].provider_name, "OpenAI");
+        assert_eq!(entries[1].provider_name, "Acme AI");
+        assert_eq!(entries[1].pricing.input_cost_per_million, "1");
+        assert_eq!(entries[1].pricing.output_cost_per_million, "2");
+
+        // Sync with include_common=false and only one explicitly selected key
+        let report = db
+            .sync_from_catalog_entries(&entries, &["modelinfo:acme/tiny-k".into()], false)
+            .unwrap();
+        assert_eq!(report.added_models, 1);
+        let pricing = db.get_model_pricing().unwrap();
+        assert!(pricing.iter().any(|p| p.model_id == "tiny-k"));
+        assert!(!pricing.iter().any(|p| p.model_id == "gpt-6-demo"));
+
+        // Verify reasoning_effort + service_tier round-trip and today summary query
+        let conn = db.connect().unwrap();
+        let now = Local::now().timestamp();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, is_streaming, cost_multiplier,
+                created_at, data_source, reasoning_effort, service_tier
+            ) VALUES (
+                'ef-1', 'openai', 'codex', 'gpt-6-demo',
+                1000, 200, 500, 0, '0.01', 1000, 200, 1, '2.0',
+                ?1, 'session_log', 'high', 'fast'
+            )",
+            params![now],
+        )
+        .unwrap();
+        drop(conn);
+
+        let logs = db.get_request_logs(&LogFilters::default(), 0, 10).unwrap();
+        assert_eq!(logs.data.len(), 1);
+        assert_eq!(logs.data[0].reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(logs.data[0].service_tier.as_deref(), Some("fast"));
+
+        let today = db.get_today_usage_summary_scoped(None).unwrap();
+        assert_eq!(today.total_requests, 1);
     }
 }
 

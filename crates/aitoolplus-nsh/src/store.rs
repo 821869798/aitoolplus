@@ -1506,6 +1506,7 @@ pub enum ConfirmAction {
     DeleteSession(SessionMeta),
     CleanupAntigravitySessions(Vec<SessionMeta>),
     DeletePricing(String),
+    RebuildCodexUsage,
     DeleteBackupFile(PathBuf),
     RestoreBackup(PathBuf),
     RestoreSkillsToPlain,
@@ -1569,15 +1570,25 @@ pub struct AntigravityAddDraft {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UsageRangePreset {
-    Today,
+pub enum UsageRangeSelection {
     #[default]
+    Today,
+    Hours24,
     Days7,
+    Days14,
     Days30,
-    Months6,
+    All,
+    Custom {
+        start_ts: i64,
+        end_ts: i64,
+    },
 }
 
-impl UsageRangePreset {
+impl UsageRangeSelection {
+    pub fn is_all(self) -> bool {
+        matches!(self, Self::All)
+    }
+
     pub fn timestamps(self) -> (Option<i64>, Option<i64>) {
         let now = chrono::Local::now();
         let end_ts = now.timestamp();
@@ -1586,22 +1597,17 @@ impl UsageRangePreset {
                 let start = now
                     .date_naive()
                     .and_hms_opt(0, 0, 0)
-                    .and_then(|n| chrono::TimeZone::from_local_datetime(&chrono::Local, &n).single())
+                    .and_then(|n| chrono::TimeZone::from_local_datetime(&chrono::Local, &n).earliest())
                     .map(|dt| dt.timestamp())
-                    .unwrap_or(end_ts - 86400);
+                    .unwrap_or(end_ts - 86_400);
                 (Some(start), Some(end_ts))
             }
-            Self::Days7 => (Some(end_ts - 7 * 86400), Some(end_ts)),
-            Self::Days30 => (Some(end_ts - 30 * 86400), Some(end_ts)),
-            Self::Months6 => {
-                let start_date = now.date_naive() - chrono::Duration::days(26 * 7 - 1);
-                let start = start_date
-                    .and_hms_opt(0, 0, 0)
-                    .and_then(|n| chrono::TimeZone::from_local_datetime(&chrono::Local, &n).single())
-                    .map(|dt| dt.timestamp())
-                    .unwrap_or(end_ts - 182 * 86400);
-                (Some(start), Some(end_ts))
-            }
+            Self::Hours24 => (Some(end_ts - 86_400), Some(end_ts)),
+            Self::Days7 => (Some(end_ts - 7 * 86_400), Some(end_ts)),
+            Self::Days14 => (Some(end_ts - 14 * 86_400), Some(end_ts)),
+            Self::Days30 => (Some(end_ts - 30 * 86_400), Some(end_ts)),
+            Self::All => (None, None),
+            Self::Custom { start_ts, end_ts } => (Some(start_ts), Some(end_ts)),
         }
     }
 }
@@ -1617,17 +1623,39 @@ pub enum UsageSubTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageChartMetric {
+    Cost,
+    Requests,
     #[default]
     Tokens,
-    Requests,
-    Cost,
+    HitRate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageChartType {
-    #[default]
     Area,
+    #[default]
     Bar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UsageStatsSortKey {
+    Name,
+    #[default]
+    Requests,
+    Cost,
+    Tokens,
+    HitRate,
+    SuccessRate,
+    Speed,
+    FirstToken,
+    AvgCost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortDir {
+    Asc,
+    #[default]
+    Desc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1721,6 +1749,13 @@ pub struct AppStore {
     language: Signal<Language>,
     pub visible_tools: Signal<Vec<String>>,
     pub proxy_active: Signal<bool>,
+    pub usage_currency_rate: Signal<(String, u64)>,
+    pub usage_log_columns: Signal<std::collections::BTreeMap<String, bool>>,
+    pub usage_sidebar_today_items: Signal<Vec<String>>,
+    pub usage_today_summary: Signal<Option<UsageSummary>>,
+    pub usage_pricing_source: Signal<String>,
+    pub usage_pricing_include_common: Signal<bool>,
+    pub usage_pricing_selected_models: Signal<Vec<String>>,
     store_write_lock: Stored<Arc<std::sync::Mutex<()>>>,
     store_write_seq: Stored<Arc<AtomicU64>>,
     settings_write_lock: Stored<Arc<std::sync::Mutex<()>>>,
@@ -1781,8 +1816,8 @@ pub struct AppStore {
     pub ag_session_filter: Signal<AntigravitySessionFilter>,
     pub ag_session_search: Signal<String>,
 
-    // Phase 2B: Usage Analytics
-    pub usage_range: Signal<UsageRangePreset>,
+    // Phase 2B: Usage Analytics (cc-switch v4 parity)
+    pub usage_range: Signal<UsageRangeSelection>,
     pub usage_app_filter: Signal<Option<String>>,
     pub usage_provider_filter: Signal<Option<String>>,
     pub usage_model_filter: Signal<Option<String>>,
@@ -1808,6 +1843,23 @@ pub struct AppStore {
     pub usage_models_dev_syncing: Signal<bool>,
     pub usage_load_failed: Signal<bool>,
     pub usage_load_error: Signal<Option<String>>,
+    pub usage_hero_more_open: Signal<bool>,
+    pub usage_settings_open: Signal<bool>,
+    pub usage_detail_log: Signal<Option<aitoolplus_core::usage::RequestLogDetail>>,
+    pub usage_last_sync_epoch: Signal<Option<i64>>,
+    pub usage_heatmap_days: Signal<Vec<DailyStats>>,
+    pub usage_first_date: Signal<Option<String>>,
+    pub usage_heatmap_show_earlier: Signal<bool>,
+    pub usage_heatmap_range_mode: Signal<bool>,
+    pub usage_heatmap_selection: Signal<Option<(chrono::NaiveDate, chrono::NaiveDate)>>,
+    pub usage_heatmap_drawer_trends: Signal<Vec<DailyStats>>,
+    pub usage_heatmap_drawer_loading: Signal<bool>,
+    pub usage_provider_sort: Signal<(UsageStatsSortKey, SortDir)>,
+    pub usage_model_sort: Signal<(UsageStatsSortKey, SortDir)>,
+    pub usage_provider_page: Signal<u32>,
+    pub usage_model_page: Signal<u32>,
+    pub usage_rebuilding_codex: Signal<bool>,
+    pub usage_rates_fetching: Signal<bool>,
     pub(crate) usage_db: Stored<Option<aitoolplus_core::usage::UsageDb>>,
     pub(crate) usage_auto_refresh_task: Stored<Option<Spawned<()>>>,
     pub(crate) usage_startup_sync_started: Stored<bool>,
@@ -1815,8 +1867,15 @@ pub struct AppStore {
     pub(crate) usage_last_refresh_at: Stored<Option<std::time::Instant>>,
     pub(crate) usage_refresh_gen: Stored<u64>,
     pub(crate) usage_refresh_pending: Stored<bool>,
+    pub(crate) usage_hm_drawer_gen: Stored<u64>,
     pub usage_pricing_search: Signal<String>,
     pub usage_pricing_dialog: Signal<Option<ModelPricingInfo>>,
+    pub usage_pricing_catalog: Signal<Vec<aitoolplus_core::usage::ModelsDevEntry>>,
+    pub usage_pricing_catalog_loading: Signal<bool>,
+    pub usage_pricing_catalog_source_loaded: Signal<Option<String>>,
+    pub usage_pricing_picker_open: Signal<bool>,
+    pub usage_pricing_sync_picker_open: Signal<bool>,
+    pub usage_billing_defaults_open: Signal<bool>,
     pub usage_hovered_idx: Signal<Option<usize>>,
 
     // Phase 2C: Sessions & Detail
@@ -1929,6 +1988,20 @@ impl AppStore {
         let initial_proxy_active =
             settings.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
                 && !settings.proxy_url.trim().is_empty();
+        let (init_cur_meta, init_cur_rate) =
+            crate::pages::usage_page::format::resolve_currency_rate(&settings);
+        let initial_usage_currency_rate = (init_cur_meta.code.to_string(), init_cur_rate.to_bits());
+        let initial_usage_log_columns = settings.usage_log_columns.clone();
+        let initial_usage_sidebar_today_items = settings.usage_sidebar_today_items.clone();
+        let initial_usage_pricing_source = settings.usage_pricing_source.clone();
+        let initial_usage_pricing_include_common = settings.usage_pricing_include_common;
+        let initial_usage_pricing_selected_models = settings.usage_pricing_selected_models.clone();
+        let initial_usage_refresh_secs = settings.usage_refresh_interval_secs;
+        let initial_usage_chart_type = if settings.usage_chart_type == "area" {
+            UsageChartType::Area
+        } else {
+            UsageChartType::Bar
+        };
 
         Self {
             root_owner: Owner::current(),
@@ -1938,6 +2011,13 @@ impl AppStore {
             language: signal(initial_lang),
             visible_tools: signal(initial_visible_tools),
             proxy_active: signal(initial_proxy_active),
+            usage_currency_rate: signal(initial_usage_currency_rate),
+            usage_log_columns: signal(initial_usage_log_columns),
+            usage_sidebar_today_items: signal(initial_usage_sidebar_today_items),
+            usage_today_summary: signal_with(None, SignalEquals::Never),
+            usage_pricing_source: signal(initial_usage_pricing_source),
+            usage_pricing_include_common: signal(initial_usage_pricing_include_common),
+            usage_pricing_selected_models: signal(initial_usage_pricing_selected_models),
             store_write_lock: stored(Arc::new(std::sync::Mutex::new(()))),
             store_write_seq: stored(Arc::new(AtomicU64::new(0))),
             settings_write_lock: stored(Arc::new(std::sync::Mutex::new(()))),
@@ -1997,13 +2077,13 @@ impl AppStore {
             ag_session_filter: signal(AntigravitySessionFilter::All),
             ag_session_search: signal(String::new()),
 
-            usage_range: signal(UsageRangePreset::Today),
+            usage_range: signal(UsageRangeSelection::Today),
             usage_app_filter: signal(None),
             usage_provider_filter: signal(None),
             usage_model_filter: signal(None),
             usage_subtab: signal(UsageSubTab::Logs),
             usage_chart_metric: signal(UsageChartMetric::Tokens),
-            usage_chart_type: signal(UsageChartType::Bar),
+            usage_chart_type: signal(initial_usage_chart_type),
             usage_page_num: signal(0),
             usage_status_filter: signal(None),
             usage_loaded: signal(false),
@@ -2019,10 +2099,27 @@ impl AppStore {
             usage_pricing: signal_with(Vec::new(), SignalEquals::Never),
             usage_app_pricing: signal_with(Vec::new(), SignalEquals::Never),
             usage_unpriced_models: signal_with(Vec::new(), SignalEquals::Never),
-            usage_refresh_interval_secs: signal(30),
+            usage_refresh_interval_secs: signal(initial_usage_refresh_secs),
             usage_models_dev_syncing: signal(false),
             usage_load_failed: signal(false),
             usage_load_error: signal(None),
+            usage_hero_more_open: signal(false),
+            usage_settings_open: signal(false),
+            usage_detail_log: signal_with(None, SignalEquals::Never),
+            usage_last_sync_epoch: signal(None),
+            usage_heatmap_days: signal_with(Vec::new(), SignalEquals::Never),
+            usage_first_date: signal(None),
+            usage_heatmap_show_earlier: signal(false),
+            usage_heatmap_range_mode: signal(false),
+            usage_heatmap_selection: signal(None),
+            usage_heatmap_drawer_trends: signal_with(Vec::new(), SignalEquals::Never),
+            usage_heatmap_drawer_loading: signal(false),
+            usage_provider_sort: signal((UsageStatsSortKey::Requests, SortDir::Desc)),
+            usage_model_sort: signal((UsageStatsSortKey::Requests, SortDir::Desc)),
+            usage_provider_page: signal(0),
+            usage_model_page: signal(0),
+            usage_rebuilding_codex: signal(false),
+            usage_rates_fetching: signal(false),
             usage_db: stored(None),
             usage_auto_refresh_task: stored(None),
             usage_startup_sync_started: stored(false),
@@ -2030,8 +2127,15 @@ impl AppStore {
             usage_last_refresh_at: stored(None),
             usage_refresh_gen: stored(0),
             usage_refresh_pending: stored(false),
+            usage_hm_drawer_gen: stored(0),
             usage_pricing_search: signal(String::new()),
             usage_pricing_dialog: signal(None),
+            usage_pricing_catalog: signal_with(Vec::new(), SignalEquals::Never),
+            usage_pricing_catalog_loading: signal(false),
+            usage_pricing_catalog_source_loaded: signal(None),
+            usage_pricing_picker_open: signal(false),
+            usage_pricing_sync_picker_open: signal(false),
+            usage_billing_defaults_open: signal(false),
             usage_hovered_idx: signal(None),
 
             tool_sessions: signal_with(None, SignalEquals::Never),
@@ -2242,6 +2346,38 @@ impl AppStore {
             && !s.proxy_url.trim().is_empty();
         if self.proxy_active.get_untracked() != next_proxy {
             self.proxy_active.set(next_proxy);
+        }
+        let (cur_meta, cur_rate) = crate::pages::usage_page::format::resolve_currency_rate(s);
+        let next_cur = (cur_meta.code.to_string(), cur_rate.to_bits());
+        if self.usage_currency_rate.with_untracked(|cur| cur != &next_cur) {
+            self.usage_currency_rate.set(next_cur);
+        }
+        if self.usage_log_columns.with_untracked(|cur| cur != &s.usage_log_columns) {
+            self.usage_log_columns.set(s.usage_log_columns.clone());
+        }
+        if self
+            .usage_sidebar_today_items
+            .with_untracked(|cur| cur != &s.usage_sidebar_today_items)
+        {
+            self.usage_sidebar_today_items
+                .set(s.usage_sidebar_today_items.clone());
+        }
+        if self
+            .usage_pricing_source
+            .with_untracked(|cur| cur != &s.usage_pricing_source)
+        {
+            self.usage_pricing_source.set(s.usage_pricing_source.clone());
+        }
+        if self.usage_pricing_include_common.get_untracked() != s.usage_pricing_include_common {
+            self.usage_pricing_include_common
+                .set(s.usage_pricing_include_common);
+        }
+        if self
+            .usage_pricing_selected_models
+            .with_untracked(|cur| cur != &s.usage_pricing_selected_models)
+        {
+            self.usage_pricing_selected_models
+                .set(s.usage_pricing_selected_models.clone());
         }
     }
 
@@ -3544,6 +3680,7 @@ impl AppStore {
                 self.cleanup_antigravity_sessions(stale);
             }
             ConfirmAction::DeletePricing(model_id) => self.delete_model_pricing(&model_id),
+            ConfirmAction::RebuildCodexUsage => self.rebuild_codex_usage(),
             ConfirmAction::DeleteBackupFile(path) => self.delete_backup_file(path),
             ConfirmAction::RestoreBackup(path) => self.restore_local_backup(path),
             ConfirmAction::RestoreSkillsToPlain => self.restore_skills_to_plain(),

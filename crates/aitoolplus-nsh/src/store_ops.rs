@@ -1048,7 +1048,10 @@ impl AppStore {
             app_filter = None;
             self.usage_app_filter.set(None);
         }
-        let (start_ts, end_ts) = self.usage_range.get_untracked().timestamps();
+        let range_sel = self.usage_range.get_untracked();
+        let is_all_range = range_sel.is_all();
+        let (start_ts, end_ts) = range_sel.timestamps();
+        let show_earlier = self.usage_heatmap_show_earlier.get_untracked();
         let prov_filter = self.usage_provider_filter.get_untracked();
         let model_filter = self.usage_model_filter.get_untracked();
         let status_filter = self.usage_status_filter.get_untracked();
@@ -1073,6 +1076,8 @@ impl AppStore {
         let pricing_sig = self.usage_pricing;
         let app_pricing_sig = self.usage_app_pricing;
         let unpriced_sig = self.usage_unpriced_models;
+        let heatmap_sig = self.usage_heatmap_days;
+        let first_date_sig = self.usage_first_date;
         let gen_store = self.usage_refresh_gen;
         let pending_store = self.usage_refresh_pending;
         let app = *self;
@@ -1083,17 +1088,32 @@ impl AppStore {
                     Some(existing) => existing,
                     None => UsageDb::open(&paths)?,
                 };
-                let stats = db.get_dashboard_stats_scoped(
-                    start_ts,
-                    end_ts,
-                    app_filter.as_deref(),
-                    Some(&allowed_apps),
-                    prov_filter.as_deref(),
-                    model_filter.as_deref(),
-                    status_filter,
-                    page_num,
-                    20,
-                )?;
+                let (stats, first_date, heatmap_days) = if is_all_range {
+                    let (st, fd, hm) = db.get_all_dashboard_stats_scoped(
+                        app_filter.as_deref(),
+                        Some(&allowed_apps),
+                        prov_filter.as_deref(),
+                        model_filter.as_deref(),
+                        status_filter,
+                        page_num,
+                        20,
+                        show_earlier,
+                    )?;
+                    (st, Some(fd), Some(hm))
+                } else {
+                    let st = db.get_dashboard_stats_scoped(
+                        start_ts,
+                        end_ts,
+                        app_filter.as_deref(),
+                        Some(&allowed_apps),
+                        prov_filter.as_deref(),
+                        model_filter.as_deref(),
+                        status_filter,
+                        page_num,
+                        20,
+                    )?;
+                    (st, None, None)
+                };
                 let pricing = if load_pricing_tables {
                     Some(db.get_model_pricing().unwrap_or_default())
                 } else {
@@ -1109,7 +1129,7 @@ impl AppStore {
                 } else {
                     None
                 };
-                Ok((db, stats, pricing, app_pricing, unpriced))
+                Ok((db, stats, first_date, heatmap_days, pricing, app_pricing, unpriced))
             })
             .await;
             refreshing_sig.set(false);
@@ -1117,7 +1137,7 @@ impl AppStore {
             let mut succeeded = false;
             if req_gen == latest_gen {
                 match res {
-                    Ok(Ok((db, stats, pricing, app_pricing, unpriced))) => {
+                    Ok(Ok((db, stats, first_date, heatmap_days, pricing, app_pricing, unpriced))) => {
                         db_store.replace(Some(db));
                         batch(|| {
                             sum_sig.set(Some(stats.summary));
@@ -1127,6 +1147,12 @@ impl AppStore {
                             model_sig.set(stats.models);
                             model_opt_sig.set(stats.model_options);
                             logs_sig.set(stats.logs);
+                            if let Some(fd) = first_date {
+                                first_date_sig.set(fd);
+                            }
+                            if let Some(hm) = heatmap_days {
+                                heatmap_sig.set(hm);
+                            }
                             if let Some(p) = pricing {
                                 pricing_sig.set(p);
                             }
@@ -1141,6 +1167,9 @@ impl AppStore {
                             loaded_sig.set(true);
                         });
                         succeeded = true;
+                        if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty) {
+                            app.refresh_today_usage_summary();
+                        }
                     }
                     Ok(Err(e)) => {
                         failed_sig.set(true);
@@ -1183,6 +1212,150 @@ impl AppStore {
         self.sync_usage_sessions_inner(true);
     }
 
+    pub fn load_heatmap_selection_trends(
+        &self,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+    ) {
+        let req_gen = self.usage_hm_drawer_gen.with(|v| *v).wrapping_add(1);
+        self.usage_hm_drawer_gen.replace(req_gen);
+        self.usage_heatmap_drawer_loading.set(true);
+        let paths = self.paths();
+        let cached_db = self.cached_usage_db();
+        let allowed_apps = self.with_settings(|s| {
+            aitoolplus_core::usage::usage_app_types_for_visible_tools(&s.visible_tools)
+        });
+        let app_filter = self.usage_app_filter.get_untracked();
+        let prov_filter = self.usage_provider_filter.get_untracked();
+        let model_filter = self.usage_model_filter.get_untracked();
+        let trends_sig = self.usage_heatmap_drawer_trends;
+        let loading_sig = self.usage_heatmap_drawer_loading;
+        let gen_store = self.usage_hm_drawer_gen;
+        self.spawn_app(async move {
+            let res = blocking(move || -> Result<Vec<aitoolplus_core::usage::DailyStats>, String> {
+                let db = match cached_db {
+                    Some(existing) => existing,
+                    None => UsageDb::open(&paths)?,
+                };
+                if start == end {
+                    db.get_hourly_trends_for_day_scoped(
+                        start,
+                        app_filter.as_deref(),
+                        Some(&allowed_apps),
+                        prov_filter.as_deref(),
+                        model_filter.as_deref(),
+                    )
+                } else {
+                    db.get_heatmap_daily_trends_scoped(
+                        start,
+                        end,
+                        app_filter.as_deref(),
+                        Some(&allowed_apps),
+                        prov_filter.as_deref(),
+                        model_filter.as_deref(),
+                    )
+                }
+            })
+            .await;
+            if req_gen == gen_store.with(|v| *v) {
+                loading_sig.set(false);
+                if let Ok(Ok(list)) = res {
+                    trends_sig.set(list);
+                } else {
+                    trends_sig.set(Vec::new());
+                }
+            }
+        });
+    }
+
+    pub fn rebuild_codex_usage(&self) {
+        if self.usage_rebuilding_codex.get_untracked() {
+            return;
+        }
+        self.usage_rebuilding_codex.set(true);
+        let paths = self.paths();
+        let cached_db = self.cached_usage_db();
+        let db_store = self.usage_db;
+        let busy_sig = self.usage_rebuilding_codex;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let db = match cached_db {
+                    Some(existing) => existing,
+                    None => UsageDb::open(&paths)?,
+                };
+                let r = db.rebuild_codex_usage(&paths)?;
+                Ok::<_, String>((db, r))
+            })
+            .await;
+            busy_sig.set(false);
+            match res {
+                Ok(Ok((db, r))) => {
+                    db_store.replace(Some(db));
+                    app.usage_last_sync_epoch.set(Some(chrono::Local::now().timestamp()));
+                    app.show_toast(
+                        app.raw(
+                            &format!("Codex 用量重建完成：扫描 {} 个文件，导入 {} 条记录", r.files_scanned, r.imported),
+                            &format!("Codex usage rebuilt: {} files scanned, {} rows imported", r.files_scanned, r.imported),
+                        ),
+                        false,
+                    );
+                    app.refresh_usage();
+                }
+                Ok(Err(e)) => app.show_toast(e, true),
+                Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
+    pub fn refresh_exchange_rates(&self, force: bool) {
+        if self.usage_rates_fetching.get_untracked() {
+            return;
+        }
+        let (currency, source, fetched_at) = self.with_settings(|s| {
+            (
+                s.usage_currency.clone(),
+                s.usage_rate_source.clone(),
+                s.usage_rates_fetched_at,
+            )
+        });
+        let now = chrono::Utc::now().timestamp();
+        if !force && (source != "auto" || currency == "USD" || now.saturating_sub(fetched_at) < 86_400) {
+            return;
+        }
+        self.usage_rates_fetching.set(true);
+        let busy_sig = self.usage_rates_fetching;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(aitoolplus_core::usage::fetch_exchange_rates).await;
+            busy_sig.set(false);
+            match res {
+                Ok(Ok((rates, _provider))) => {
+                    app.update_settings(|s| {
+                        s.usage_auto_rates = rates;
+                        s.usage_rates_fetched_at = chrono::Utc::now().timestamp();
+                    });
+                    if force {
+                        app.show_toast(
+                            app.raw("已更新每日汇率", "Exchange rates updated"),
+                            false,
+                        );
+                    }
+                }
+                Ok(Err(e)) => {
+                    if force {
+                        app.show_toast(e, true);
+                    }
+                }
+                Err(e) => {
+                    if force {
+                        app.show_toast(format!("{e}"), true);
+                    }
+                }
+            }
+        });
+    }
+
     pub(crate) fn sync_usage_sessions_inner(&self, notify_toast: bool) {
         if self.usage_syncing.get_untracked() {
             return;
@@ -1201,6 +1374,8 @@ impl AppStore {
                     None => UsageDb::open(&paths)?,
                 };
                 let r = db.sync_session_usage(&paths)?;
+                // Pre-warm the lossless daily cache in the background so switching to `全部` is instant.
+                let _ = db.ensure_daily_cache_fresh();
                 Ok::<_, String>((db, r))
             })
             .await;
@@ -1208,10 +1383,15 @@ impl AppStore {
             match res {
                 Ok(Ok((db, r))) => {
                     db_store.replace(Some(db));
+                    app.usage_last_sync_epoch.set(Some(chrono::Local::now().timestamp()));
                     let on_usage = untracked(|| app.page()) == Page::Usage;
                     let missing_summary = app.usage_summary.with_untracked(Option::is_none);
                     if notify_toast || (on_usage && (r.imported > 0 || missing_summary)) {
                         app.refresh_usage();
+                    } else if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty)
+                        && r.imported > 0
+                    {
+                        app.refresh_today_usage_summary();
                     }
                     if notify_toast || r.imported > 0 {
                         app.show_toast(
@@ -1237,6 +1417,64 @@ impl AppStore {
         });
     }
 
+    pub fn refresh_today_usage_summary(&self) {
+        let paths = self.paths();
+        let cached_db = self.cached_usage_db();
+        let db_store = self.usage_db;
+        let allowed_apps = self.with_settings(|s| {
+            aitoolplus_core::usage::usage_app_types_for_visible_tools(&s.visible_tools)
+        });
+        let today_sig = self.usage_today_summary;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let db = match cached_db {
+                    Some(existing) => existing,
+                    None => UsageDb::open(&paths)?,
+                };
+                let summary = db.get_today_usage_summary_scoped(Some(&allowed_apps))?;
+                Ok::<_, String>((db, summary))
+            })
+            .await;
+            if let Ok(Ok((db, summary))) = res {
+                db_store.replace(Some(db));
+                today_sig.set(Some(summary));
+            }
+        });
+    }
+
+    pub fn load_pricing_catalog(&self, force: bool) {
+        if self.usage_pricing_catalog_loading.get_untracked() {
+            return;
+        }
+        let source = self.usage_pricing_source.get_untracked();
+        if !force
+            && self
+                .usage_pricing_catalog_source_loaded
+                .with_untracked(|s| s.as_deref() == Some(source.as_str()))
+            && !self.usage_pricing_catalog.with_untracked(Vec::is_empty)
+        {
+            return;
+        }
+        self.usage_pricing_catalog_loading.set(true);
+        let loading_sig = self.usage_pricing_catalog_loading;
+        let catalog_sig = self.usage_pricing_catalog;
+        let loaded_sig = self.usage_pricing_catalog_source_loaded;
+        let app = *self;
+        let src_clone = source.clone();
+        self.spawn_app(async move {
+            let res = blocking(move || aitoolplus_core::usage::fetch_pricing_catalog(&src_clone)).await;
+            loading_sig.set(false);
+            match res {
+                Ok(Ok(entries)) => {
+                    catalog_sig.set(entries);
+                    loaded_sig.set(Some(source));
+                }
+                Ok(Err(e)) => app.show_toast(e, true),
+                Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
     pub fn sync_models_dev_pricing(&self) {
         if self.usage_models_dev_syncing.get_untracked() {
             return;
@@ -1246,6 +1484,26 @@ impl AppStore {
         let cached_db = self.cached_usage_db();
         let db_store = self.usage_db;
         let syncing_sig = self.usage_models_dev_syncing;
+        let catalog_sig = self.usage_pricing_catalog;
+        let loaded_sig = self.usage_pricing_catalog_source_loaded;
+        let (source, include_common, selected_keys) = self.with_settings(|s| {
+            let is_mi = s.usage_pricing_source == "modelinfo.dev";
+            let filtered: Vec<String> = s
+                .usage_pricing_selected_models
+                .iter()
+                .filter(|k| {
+                    let has_mi = k.starts_with(aitoolplus_core::usage::MODELINFO_KEY_PREFIX);
+                    if is_mi { has_mi } else { !has_mi }
+                })
+                .cloned()
+                .collect();
+            (
+                s.usage_pricing_source.clone(),
+                s.usage_pricing_include_common,
+                filtered,
+            )
+        });
+        let source_for_task = source.clone();
         let app = *self;
         self.spawn_app(async move {
             let res = blocking(move || {
@@ -1253,22 +1511,28 @@ impl AppStore {
                     Some(existing) => existing,
                     None => UsageDb::open(&paths)?,
                 };
-                let r = db.sync_from_models_dev()?;
+                let r = db.sync_from_pricing_source(
+                    &source_for_task,
+                    &selected_keys,
+                    include_common,
+                )?;
                 Ok::<_, String>((db, r))
             })
             .await;
             syncing_sig.set(false);
             match res {
-                Ok(Ok((db, (report, _)))) => {
+                Ok(Ok((db, (report, entries)))) => {
                     db_store.replace(Some(db));
+                    catalog_sig.set(entries);
+                    loaded_sig.set(Some(source.clone()));
                     let count = report.added_models + report.updated_models;
                     app.update_settings(|s| {
                         s.usage_models_dev_last_sync_at = chrono::Utc::now().timestamp();
                     });
                     app.show_toast(
                         app.raw(
-                            &format!("已同步 {count} 条模型定价"),
-                            &format!("Synced {count} model prices"),
+                            &format!("已从 {source} 同步 {count} 条模型定价"),
+                            &format!("Synced {count} model prices from {source}"),
                         ),
                         false,
                     );

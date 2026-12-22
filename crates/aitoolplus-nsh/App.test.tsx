@@ -235,10 +235,11 @@ test("Core shell pages and light/dark theme screenshots", async () => {
   await app.press("id:nav-usage");
   await app.waitFor("id:usage-chart-card");
   await new Promise((r) => setTimeout(r, 300));
-  // Switch to 6 Months so X-axis tick thinning across weekly buckets is audited visually
+  // Switch to Last 30 Days via Date Range Picker popover so daily trend chart is audited visually
   await app.press("id:usage-range-select");
-  await app.press("text:近 6 个月").catch(async () => {
-    await app.press("text:6 Months").catch(() => {});
+  await app.waitFor("id:usage-date-picker-popover").catch(() => {});
+  await app.press("text:近 30 天").catch(async () => {
+    await app.press("text:Last 30 Days").catch(() => {});
   });
   await new Promise((r) => setTimeout(r, 300));
   await checkTreeIfSupported(app, 1180);
@@ -247,6 +248,10 @@ test("Core shell pages and light/dark theme screenshots", async () => {
   // Capture Usage Pricing tab (models.dev sync, unpriced banner, global defaults, virtualized rules)
   await app.press("id:usage-subtab-tab-3");
   await new Promise((r) => setTimeout(r, 300));
+  if (app.shows("id:toast-banner")) {
+    await app.press("label:Dismiss").catch(() => {});
+    await new Promise((r) => setTimeout(r, 100));
+  }
   await checkTreeIfSupported(app, 1180);
   await saveScreenshotIfSupported(app, "screenshots/usage_pricing_dark.png");
   await app.press("id:usage-subtab-tab-0");
@@ -261,6 +266,33 @@ test("Core shell pages and light/dark theme screenshots", async () => {
     await new Promise((r) => setTimeout(r, 200));
     await saveScreenshotIfSupported(app, "screenshots/usage_bar_hover_dark.png");
   }
+
+  // Capture 53-week Usage Heatmap + inline Day Drilldown Drawer
+  await app.press("id:usage-range-select");
+  await app.waitFor("id:usage-date-picker-popover").catch(() => {});
+  await app.press("text:全部").catch(async () => {
+    await app.press("text:All Time").catch(() => {});
+  });
+  await app.waitFor("id:usage-heatmap").catch(() => {});
+  await new Promise((r) => setTimeout(r, 350));
+  if (app.shows("id:usage-heatmap-today")) {
+    await app.press("id:usage-heatmap-today");
+    await app.waitFor("id:usage-heatmap-drawer").catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await checkTreeIfSupported(app, 1180);
+  await saveScreenshotIfSupported(app, "screenshots/usage_heatmap_dark.png");
+
+  // Capture Usage Settings Drawer
+  await app.press("id:usage-settings-btn");
+  await app.waitFor("id:usage-settings-drawer").catch(() => {});
+  await new Promise((r) => setTimeout(r, 250));
+  await checkTreeIfSupported(app, 1180);
+  await saveScreenshotIfSupported(app, "screenshots/usage_settings_drawer_dark.png");
+  await app.press("text:完成").catch(async () => {
+    await app.press("text:Done").catch(() => {});
+  });
+  await new Promise((r) => setTimeout(r, 150));
 
   await app.press("id:nav-gateway");
   await app.waitFor("id:gw-toggle");

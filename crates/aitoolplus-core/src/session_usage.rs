@@ -349,6 +349,22 @@ pub(crate) fn model_pricing_candidates(raw: &str) -> Vec<String> {
 // Unified Usage Record & Database Persistence
 // ---------------------------------------------------------------------------
 
+fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "low" | "medium" | "high" | "xhigh" | "max" | "minimal" | "none" | "off" => Some(s),
+        _ => None,
+    }
+}
+
+fn normalize_service_tier(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "fast" | "priority" => Some("fast".to_string()),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct UsageRecord {
     pub request_id: String,
@@ -374,6 +390,8 @@ pub(crate) struct UsageRecord {
     pub is_streaming: bool,
     pub created_at: i64,
     pub update_if_higher_output: bool,
+    pub reasoning_effort: Option<String>,
+    pub service_tier: Option<String>,
 }
 
 fn insert_or_update_record(
@@ -470,7 +488,8 @@ fn insert_or_update_record(
             rec.explicit_cost,
         );
         let should_fill_cost = !is_authoritative_zero && stored_cost <= 0.0 && costs.total > 0.0;
-        if should_update_tokens || should_repair_model || should_fill_cost {
+        let should_fill_meta = rec.reasoning_effort.is_some() || rec.service_tier.is_some();
+        if should_update_tokens || should_repair_model || should_fill_cost || should_fill_meta {
             conn.prepare_cached(
                 "UPDATE proxy_request_logs SET
                     provider_id = CASE WHEN ?13 = 1 THEN ?18 ELSE provider_id END,
@@ -484,7 +503,9 @@ fn insert_or_update_record(
                     cache_read_cost_usd = ?7, cache_creation_cost_usd = ?8, total_cost_usd = ?9,
                     input_token_semantics = CASE WHEN ?16 = 1 THEN ?10 ELSE input_token_semantics END,
                     cost_multiplier = CASE WHEN ?17 = 1 THEN '0.0000' ELSE cost_multiplier END,
-                    session_id = COALESCE(session_id, ?11)
+                    session_id = COALESCE(session_id, ?11),
+                    reasoning_effort = COALESCE(reasoning_effort, ?19),
+                    service_tier = COALESCE(service_tier, ?20)
                  WHERE request_id = ?12 AND COALESCE(data_source, 'proxy') != 'proxy'",
             )
             .and_then(|mut s| {
@@ -507,6 +528,8 @@ fn insert_or_update_record(
                     if should_update_tokens { 1i64 } else { 0i64 },
                     if is_authoritative_zero { 1i64 } else { 0i64 },
                     rec.provider_id,
+                    rec.reasoning_effort,
+                    rec.service_tier,
                 ])
             })
             .map_err(|e| format!("更新增量会话记录失败: {e}"))?;
@@ -587,8 +610,9 @@ fn insert_or_update_record(
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at, data_source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                provider_type, is_streaming, cost_multiplier, created_at, data_source,
+                reasoning_effort, service_tier
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         )
         .and_then(|mut s| {
             s.execute(params![
@@ -615,6 +639,8 @@ fn insert_or_update_record(
                 mult_str,
                 rec.created_at,
                 rec.data_source,
+                rec.reasoning_effort,
+                rec.service_tier,
             ])
         })
         .map_err(|e| format!("写入使用统计日志失败: {e}"))?;
@@ -1664,6 +1690,7 @@ fn ingest_pi_compatible(
     let mut parent_cutoffs: HashSet<String> = HashSet::new();
     let mut tracked_model: Option<String> = None;
     let mut tracked_provider: Option<String> = None;
+    let mut tracked_thinking: Option<String> = None;
     let file_ts = if stamp.mtime_secs > 0 {
         stamp.mtime_secs
     } else {
@@ -1732,6 +1759,12 @@ fn ingest_pi_compatible(
         }
 
         let etype = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if etype == "thinking_level_change" {
+            tracked_thinking = normalize_reasoning_effort(
+                nonempty_str(val.get("thinkingLevel")).or_else(|| nonempty_str(val.get("effort"))),
+            );
+            continue;
+        }
         if etype == "model_change" {
             if let Some(m) = nonempty_str(val.get("modelId")).or_else(|| nonempty_str(val.get("model"))) {
                 tracked_model = Some(m.to_string());
@@ -1877,6 +1910,15 @@ fn ingest_pi_compatible(
             continue;
         }
 
+        let pi_effort = normalize_reasoning_effort(
+            msg_opt
+                .and_then(|m| {
+                    nonempty_str(m.get("thinkingLevel")).or_else(|| nonempty_str(m.get("effort")))
+                })
+                .or_else(|| nonempty_str(val.get("thinkingLevel"))),
+        )
+        .or_else(|| tracked_thinking.clone());
+
         let rec = UsageRecord {
             request_id,
             alternate_request_ids: Vec::new(),
@@ -1901,6 +1943,8 @@ fn ingest_pi_compatible(
             is_streaming: true,
             created_at,
             update_if_higher_output: false,
+            reasoning_effort: pi_effort,
+            service_tier: None,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
         // 不以 provider 名称判断：只识别已在桥接适配器里登记的明确 api 标记
@@ -2054,6 +2098,7 @@ fn ingest_claude_jsonl(
         cc_1h: u32,
         created_at: i64,
         has_stop_reason: bool,
+        reasoning_effort: Option<String>,
     }
 
     let mut order: Vec<String> = Vec::new();
@@ -2115,6 +2160,12 @@ fn ingest_claude_jsonl(
             .unwrap_or_else(|| Local::now().timestamp());
         let has_stop = msg.get("stop_reason").is_some_and(|v| !v.is_null());
 
+        let claude_effort = normalize_reasoning_effort(
+            nonempty_str(val.get("effort"))
+                .or_else(|| nonempty_str(val.get("perTurnEffort")))
+                .or_else(|| nonempty_str(msg.get("effort"))),
+        );
+
         if let Some(existing) = by_key.get_mut(&key) {
             // Prefer final chunk (`stop_reason` set) or strictly higher `output_tokens`
             let replace = (!existing.has_stop_reason && has_stop)
@@ -2130,6 +2181,9 @@ fn ingest_claude_jsonl(
                 existing.created_at = created_at;
                 if existing.session_id.is_none() {
                     existing.session_id = session_id;
+                }
+                if existing.reasoning_effort.is_none() {
+                    existing.reasoning_effort = claude_effort;
                 }
             }
         } else {
@@ -2148,6 +2202,7 @@ fn ingest_claude_jsonl(
                     cc_1h,
                     created_at,
                     has_stop_reason: has_stop,
+                    reasoning_effort: claude_effort,
                 },
             );
         }
@@ -2181,6 +2236,8 @@ fn ingest_claude_jsonl(
             is_streaming: true,
             created_at: m.created_at,
             update_if_higher_output: true,
+            reasoning_effort: m.reasoning_effort,
+            service_tier: None,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
     }
@@ -2368,6 +2425,8 @@ fn ingest_claude_desktop_audit_jsonl(
                         is_streaming: false,
                         created_at,
                         update_if_higher_output: false,
+                        reasoning_effort: None,
+                        service_tier: None,
                     };
                     let _ = insert_or_update_record(conn, pricing, &rec, report);
                 }
@@ -2416,6 +2475,8 @@ fn ingest_claude_desktop_audit_jsonl(
             is_streaming: false,
             created_at,
             update_if_higher_output: false,
+            reasoning_effort: None,
+            service_tier: None,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
     }
@@ -2491,6 +2552,8 @@ struct CodexTokenEvent {
     delta: CodexSnap,
     sig: CodexTokenSig,
     model: String,
+    reasoning_effort: Option<String>,
+    service_tier: Option<String>,
     created_at: i64,
 }
 
@@ -2537,6 +2600,8 @@ fn ingest_codex_jsonl(
     let reader = BufReader::new(file);
 
     let mut current_model = "unknown".to_string();
+    let mut current_effort: Option<String> = None;
+    let mut current_tier: Option<String> = None;
     let mut session_id: Option<String> = None;
     let mut forked_from_id: Option<String> = None;
     let mut root_ts: Option<i64> = None;
@@ -2583,10 +2648,23 @@ fn ingest_codex_jsonl(
         }
 
         if entry_type == "turn_context" {
-            if let Some(m) = val.get("payload").and_then(|p| {
-                nonempty_str(p.get("model")).or_else(|| nonempty_str(p.pointer("/info/model")))
-            }) {
-                current_model = m.to_string();
+            if let Some(p) = val.get("payload") {
+                if let Some(m) = nonempty_str(p.get("model")).or_else(|| nonempty_str(p.pointer("/info/model"))) {
+                    current_model = m.to_string();
+                }
+                if let Some(eff) = normalize_reasoning_effort(
+                    nonempty_str(p.get("effort"))
+                        .or_else(|| nonempty_str(p.get("reasoning_effort")))
+                        .or_else(|| nonempty_str(p.pointer("/reasoning/effort"))),
+                ) {
+                    current_effort = Some(eff);
+                }
+                if let Some(tier) = normalize_service_tier(
+                    nonempty_str(p.get("service_tier"))
+                        .or_else(|| nonempty_str(p.pointer("/info/service_tier"))),
+                ) {
+                    current_tier = Some(tier);
+                }
             }
             continue;
         }
@@ -2668,6 +2746,8 @@ fn ingest_codex_jsonl(
                             delta,
                             sig,
                             model: current_model.clone(),
+                            reasoning_effort: current_effort.clone(),
+                            service_tier: current_tier.clone(),
                             created_at,
                         });
                     }
@@ -2717,6 +2797,8 @@ fn ingest_codex_jsonl(
                 is_streaming: true,
                 created_at,
                 update_if_higher_output: false,
+                reasoning_effort: None,
+                service_tier: None,
             });
         }
     }
@@ -2810,6 +2892,8 @@ fn ingest_codex_jsonl(
             is_streaming: true,
             created_at: ev.created_at,
             update_if_higher_output: false,
+            reasoning_effort: ev.reasoning_effort,
+            service_tier: ev.service_tier,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
     }
@@ -3269,6 +3353,8 @@ fn ingest_antigravity_jsonl(
                 is_streaming: true,
                 created_at,
                 update_if_higher_output: false,
+                reasoning_effort: None,
+                service_tier: None,
             };
             let _ = insert_or_update_record(conn, pricing, &rec, report);
         }
@@ -3598,6 +3684,8 @@ fn ingest_antigravity_dbs(
                             is_streaming: true,
                             created_at,
                             update_if_higher_output: false,
+                            reasoning_effort: None,
+                            service_tier: None,
                         };
                         let _ = insert_or_update_record(conn, pricing, &rec, report);
                         rec_idx += 1;
@@ -3891,6 +3979,12 @@ fn ingest_opencode_payload(
         None
     };
 
+    let opencode_effort = normalize_reasoning_effort(
+        nonempty_str(data.get("variant"))
+            .or_else(|| data.get("model").and_then(|m| nonempty_str(m.get("variant"))))
+            .or_else(|| nonempty_str(data.get("reasoning_effort"))),
+    );
+
     let rec = UsageRecord {
         request_id: format!("opencode_session:{session_id}:{msg_id}"),
         alternate_request_ids: vec![format!("opencode:{msg_id}")],
@@ -3915,6 +4009,8 @@ fn ingest_opencode_payload(
         is_streaming: true,
         created_at,
         update_if_higher_output: false,
+        reasoning_effort: opencode_effort,
+        service_tier: None,
     };
     let _ = insert_or_update_record(conn, pricing, &rec, report);
     false
@@ -4021,6 +4117,8 @@ fn ingest_grok_unified_log(
             is_streaming: true,
             created_at,
             update_if_higher_output: false,
+            reasoning_effort: None,
+            service_tier: None,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
     }
@@ -4160,6 +4258,8 @@ fn ingest_grok_updates(
                 is_streaming: true,
                 created_at,
                 update_if_higher_output: false,
+                reasoning_effort: None,
+                service_tier: None,
             };
             let _ = insert_or_update_record(conn, pricing, &rec, report);
         };
@@ -4306,6 +4406,8 @@ fn collect_kimi_records(
                     is_streaming: true,
                     created_at,
                     update_if_higher_output: false,
+                    reasoning_effort: None,
+                    service_tier: None,
                 });
             }
         }
@@ -4364,6 +4466,12 @@ fn collect_kimi_records(
         .or(node_id)
         .map(str::to_string)
         .unwrap_or_else(|| sha256_str(trimmed_raw.as_bytes()));
+    let kimi_effort = normalize_reasoning_effort(
+        nonempty_str(msg.get("thinkingEffort"))
+            .or_else(|| nonempty_str(val.get("thinkingEffort")))
+            .or_else(|| nonempty_str(payload.get("thinkingEffort")))
+            .or_else(|| nonempty_str(msg.get("reasoning_effort"))),
+    );
     out.push(UsageRecord {
         request_id: format!("kimi_session:{session_id}:{eid}"),
         alternate_request_ids: Vec::new(),
@@ -4388,6 +4496,8 @@ fn collect_kimi_records(
         is_streaming: true,
         created_at,
         update_if_higher_output: false,
+        reasoning_effort: kimi_effort,
+        service_tier: None,
     });
 }
 
@@ -4607,6 +4717,8 @@ fn parse_openclaw_event_record(
         is_streaming: true,
         created_at,
         update_if_higher_output: false,
+        reasoning_effort: None,
+        service_tier: None,
     })
 }
 
@@ -4766,6 +4878,8 @@ fn ingest_openclaw_sqlite(
                                 .map(|v| v.to_ts())
                                 .unwrap_or_else(|| Local::now().timestamp()),
                             update_if_higher_output: false,
+                            reasoning_effort: None,
+                            service_tier: None,
                         };
                         let _ = insert_or_update_record(conn, pricing, &rec, report);
                     }
@@ -5048,6 +5162,8 @@ fn ingest_hermes_db(
             is_streaming: false,
             created_at: row.created_at,
             update_if_higher_output: true,
+            reasoning_effort: None,
+            service_tier: None,
         };
         let _ = insert_or_update_record(conn, pricing, &rec, report);
     }
@@ -5312,6 +5428,8 @@ fn ingest_dsh_jsonl(
             is_streaming: true,
             created_at,
             update_if_higher_output: false,
+            reasoning_effort: None,
+            service_tier: None,
         };
         if let Some(pos) = records.iter().position(|(id, _)| *id == req_id) {
             records[pos] = (req_id, rec);
@@ -6905,6 +7023,8 @@ fn ingest_mcode_sqlite(
                 is_streaming: false,
                 created_at: normalize_unix_ts(ts),
                 update_if_higher_output: false,
+                reasoning_effort: None,
+                service_tier: None,
             };
             let _ = insert_or_update_record(conn, pricing, &rec, report);
         }

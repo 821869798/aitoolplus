@@ -502,6 +502,30 @@ pub struct AppSettings {
     pub usage_models_dev_auto_sync: bool,
     #[serde(default)]
     pub usage_models_dev_last_sync_at: i64,
+    #[serde(default = "default_usage_currency")]
+    pub usage_currency: String,
+    #[serde(default = "default_usage_rate_source")]
+    pub usage_rate_source: String,
+    #[serde(default)]
+    pub usage_manual_rates: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub usage_auto_rates: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub usage_rates_fetched_at: i64,
+    #[serde(default = "default_usage_chart_type")]
+    pub usage_chart_type: String,
+    #[serde(default = "default_usage_refresh_interval_secs")]
+    pub usage_refresh_interval_secs: u64,
+    #[serde(default)]
+    pub usage_log_columns: std::collections::BTreeMap<String, bool>,
+    #[serde(default = "default_usage_pricing_source")]
+    pub usage_pricing_source: String,
+    #[serde(default)]
+    pub usage_pricing_selected_models: Vec<String>,
+    #[serde(default = "default_true")]
+    pub usage_pricing_include_common: bool,
+    #[serde(default = "default_usage_sidebar_today_items")]
+    pub usage_sidebar_today_items: Vec<String>,
     #[serde(default)]
     pub disabled_builtin_extensions: Vec<String>,
     #[serde(default)]
@@ -578,6 +602,18 @@ impl Default for AppSettings {
             usage_auto_scan_sessions: true,
             usage_models_dev_auto_sync: true,
             usage_models_dev_last_sync_at: 0,
+            usage_currency: default_usage_currency(),
+            usage_rate_source: default_usage_rate_source(),
+            usage_manual_rates: std::collections::BTreeMap::new(),
+            usage_auto_rates: std::collections::BTreeMap::new(),
+            usage_rates_fetched_at: 0,
+            usage_chart_type: default_usage_chart_type(),
+            usage_refresh_interval_secs: default_usage_refresh_interval_secs(),
+            usage_log_columns: std::collections::BTreeMap::new(),
+            usage_pricing_source: default_usage_pricing_source(),
+            usage_pricing_selected_models: Vec::new(),
+            usage_pricing_include_common: true,
+            usage_sidebar_today_items: default_usage_sidebar_today_items(),
             disabled_builtin_extensions: Vec::new(),
             enabled_builtin_extensions: Vec::new(),
             last_page: String::new(),
@@ -794,6 +830,30 @@ fn default_visible_tools() -> Vec<String> {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_usage_currency() -> String {
+    "USD".into()
+}
+
+fn default_usage_rate_source() -> String {
+    "auto".into()
+}
+
+fn default_usage_chart_type() -> String {
+    "bar".into()
+}
+
+fn default_usage_refresh_interval_secs() -> u64 {
+    60
+}
+
+fn default_usage_pricing_source() -> String {
+    "models.dev".into()
+}
+
+fn default_usage_sidebar_today_items() -> Vec<String> {
+    vec!["cost".into(), "tokens".into()]
 }
 
 fn default_update_mirror() -> crate::updater::UpdateMirror {
