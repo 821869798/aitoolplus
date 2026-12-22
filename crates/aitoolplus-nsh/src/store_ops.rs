@@ -1119,25 +1119,27 @@ impl AppStore {
                 match res {
                     Ok(Ok((db, stats, pricing, app_pricing, unpriced))) => {
                         db_store.replace(Some(db));
-                        sum_sig.set(Some(stats.summary));
-                        trends_sig.set(stats.trends);
-                        prov_sig.set(stats.providers);
-                        prov_opt_sig.set(stats.provider_options);
-                        model_sig.set(stats.models);
-                        model_opt_sig.set(stats.model_options);
-                        logs_sig.set(stats.logs);
-                        if let Some(p) = pricing {
-                            pricing_sig.set(p);
-                        }
-                        if let Some(ap) = app_pricing {
-                            app_pricing_sig.set(ap);
-                        }
-                        if let Some(u) = unpriced {
-                            unpriced_sig.set(u);
-                        }
-                        failed_sig.set(false);
-                        err_sig.set(None);
-                        loaded_sig.set(true);
+                        batch(|| {
+                            sum_sig.set(Some(stats.summary));
+                            trends_sig.set(stats.trends);
+                            prov_sig.set(stats.providers);
+                            prov_opt_sig.set(stats.provider_options);
+                            model_sig.set(stats.models);
+                            model_opt_sig.set(stats.model_options);
+                            logs_sig.set(stats.logs);
+                            if let Some(p) = pricing {
+                                pricing_sig.set(p);
+                            }
+                            if let Some(ap) = app_pricing {
+                                app_pricing_sig.set(ap);
+                            }
+                            if let Some(u) = unpriced {
+                                unpriced_sig.set(u);
+                            }
+                            failed_sig.set(false);
+                            err_sig.set(None);
+                            loaded_sig.set(true);
+                        });
                         succeeded = true;
                     }
                     Ok(Err(e)) => {
@@ -1712,13 +1714,47 @@ impl AppStore {
         let paths = self.paths();
         let status = self.gateway_handle.with(|h| h.as_ref().map(|x| x.status()));
         self.gw_status.set(status);
-        let takeovers = vec![
-            gateway::get_cli_takeover_status(&paths, GatewayCliKey::Claude),
-            gateway::get_cli_takeover_status(&paths, GatewayCliKey::Codex),
-        ];
-        self.gw_takeovers.set(takeovers);
-        let reqs = RequestLogStore::list(&paths, 100, 0).unwrap_or_default();
-        self.gw_requests.set(reqs);
+        let need_logs = untracked(|| self.page()) == Page::Gateway
+            || self.gw_requests.with_untracked(Vec::is_empty);
+        if !os().is_desktop() {
+            let takeovers = vec![
+                gateway::get_cli_takeover_status(&paths, GatewayCliKey::Claude),
+                gateway::get_cli_takeover_status(&paths, GatewayCliKey::Codex),
+            ];
+            batch(|| {
+                self.gw_takeovers.set(takeovers);
+                if need_logs {
+                    let reqs = RequestLogStore::list(&paths, 100, 0).unwrap_or_default();
+                    self.gw_requests.set(reqs);
+                }
+            });
+            return;
+        }
+        let takeovers_sig = self.gw_takeovers;
+        let reqs_sig = self.gw_requests;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let takeovers = vec![
+                    gateway::get_cli_takeover_status(&paths, GatewayCliKey::Claude),
+                    gateway::get_cli_takeover_status(&paths, GatewayCliKey::Codex),
+                ];
+                let reqs = if need_logs {
+                    Some(RequestLogStore::list(&paths, 100, 0).unwrap_or_default())
+                } else {
+                    None
+                };
+                (takeovers, reqs)
+            })
+            .await;
+            if let Ok((takeovers, reqs)) = res {
+                batch(|| {
+                    takeovers_sig.set(takeovers);
+                    if let Some(reqs) = reqs {
+                        reqs_sig.set(reqs);
+                    }
+                });
+            }
+        });
     }
 
     pub fn init_gateway_on_startup(&self) {
@@ -3474,29 +3510,41 @@ impl AppStore {
 
     pub fn refresh_backup_files(&self) {
         let dir = self.paths().local_snapshots_dir();
-        let mut list = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) == Some("zip") {
-                    let meta = e.metadata().ok();
-                    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let modified_ts = meta
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    list.push(BackupFileEntry {
-                        name: e.file_name().to_string_lossy().into_owned(),
-                        path: p,
-                        size_bytes,
-                        modified_ts,
-                    });
+        let scan = move || {
+            let mut list = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) == Some("zip") {
+                        let meta = e.metadata().ok();
+                        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                        let modified_ts = meta
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        list.push(BackupFileEntry {
+                            name: e.file_name().to_string_lossy().into_owned(),
+                            path: p,
+                            size_bytes,
+                            modified_ts,
+                        });
+                    }
                 }
             }
+            list.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
+            list
+        };
+        if !os().is_desktop() {
+            self.backup_files.set(scan());
+            return;
         }
-        list.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
-        self.backup_files.set(list);
+        let backup_sig = self.backup_files;
+        self.spawn_app(async move {
+            if let Ok(list) = blocking(scan).await {
+                backup_sig.set(list);
+            }
+        });
     }
 
     pub fn create_local_backup(&self) {

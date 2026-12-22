@@ -165,7 +165,6 @@ pub fn shell(app: AppStore) -> impl IntoElement {
 }
 
 fn sidebar(app: AppStore) -> impl IntoElement {
-    let visible_tools = computed(move || app.with_settings(|s| s.visible_tools.clone()));
     let sb = view()
         .test_id("sidebar")
         .w(px(200.0))
@@ -215,7 +214,7 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                     .gap(px(1.0))
                     .child(sidebar_group(move || app.tr("layout.coding_tools")))
                     .child(dynamic(move || {
-                        let _ = visible_tools.get();
+                        app.visible_tools.with(|_| ());
                         untracked(|| build_tool_nav_items(app))
                     }))
                     .child(sidebar_group(move || app.tr("layout.shared_resources")))
@@ -587,12 +586,7 @@ fn topbar(app: AppStore) -> View {
                         .number_of_lines(1),
                 )
                 .child(when(
-                    move || {
-                        app.with_settings(|s| {
-                            s.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
-                                && !s.proxy_url.trim().is_empty()
-                        })
-                    },
+                    move || app.proxy_active.get(),
                     move || {
                         ui::status_dot_badge(
                             move || app.tr("layout.proxy_active"),

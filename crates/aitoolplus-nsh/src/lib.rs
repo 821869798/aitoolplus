@@ -33,8 +33,9 @@ pub fn App() -> impl IntoElement {
     set_color_scheme(mode_to_appearance(initial_mode));
     provide_context(app);
 
+    let last_tray_key = stored(None);
     effect(move || {
-        desktop::sync_tray(app);
+        desktop::sync_tray(app, last_tray_key);
     });
     effect(move || {
         desktop::sync_app_menu(app);

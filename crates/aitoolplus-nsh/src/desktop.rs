@@ -144,8 +144,14 @@ pub fn start_background_loops(app: AppStore) {
     });
 }
 
-/// Rebuild and install the native system tray menu from current store state.
-pub fn sync_tray(app: AppStore) {
+pub type TrayKey = (
+    aitoolplus_core::settings::Language,
+    Vec<(ToolId, Vec<(String, String, bool)>)>,
+);
+
+/// Rebuild and install the native system tray menu only when its effective
+/// `(language, enabled providers)` state actually changed.
+pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
     if !os().is_desktop() {
         return;
     }
@@ -164,6 +170,11 @@ pub fn sync_tray(app: AppStore) {
         }
         groups
     });
+    let key: TrayKey = (app.language(), snapshot.clone());
+    if prev_key.with(|k| k.as_ref() == Some(&key)) {
+        return;
+    }
+    prev_key.replace(Some(key));
 
     let mut items = vec![
         MenuItem::new(app.raw("打开 AI ToolPlus", "Open AI ToolPlus").to_string()).on_select(

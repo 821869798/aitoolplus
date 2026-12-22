@@ -1602,3 +1602,84 @@ fn sidebar_toggle_collapses_and_restores_without_overflow() {
     app.wait_for("id:sidebar").unwrap();
     assert_shell_geometry(&app, 960.0, "sidebar-restored-960");
 }
+
+#[test]
+fn derived_settings_signals_sync_without_spurious_notifications() {
+    use nsh_core::prelude::*;
+
+    let _env = TempEnv::new("derived-settings");
+
+    #[component]
+    fn DerivedProbe() -> impl IntoElement {
+        let store = aitoolplus_nsh::store::AppStore::load();
+        let lang_ticks = signal(0usize);
+        let vis_ticks = signal(0usize);
+        let proxy_ticks = signal(0usize);
+
+        effect(move || {
+            let _ = store.language();
+            lang_ticks.update(|n| *n += 1);
+        });
+        effect(move || {
+            store.visible_tools.with(|_| ());
+            vis_ticks.update(|n| *n += 1);
+        });
+        effect(move || {
+            let _ = store.proxy_active.get();
+            proxy_ticks.update(|n| *n += 1);
+        });
+
+        view()
+            .child(
+                text(move || {
+                    format!(
+                        "TICKS:{}:{}:{}",
+                        lang_ticks.get(),
+                        vis_ticks.get(),
+                        proxy_ticks.get()
+                    )
+                })
+                .test_id("ticks"),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-last-page")
+                    .on_press(move || store.update_settings(|s| s.last_page = "skills".into()))
+                    .child(text("LAST_PAGE")),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-lang")
+                    .on_press(move || store.set_language(aitoolplus_core::settings::Language::En))
+                    .child(text("LANG")),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-proxy")
+                    .on_press(move || {
+                        store.update_settings(|s| {
+                            s.proxy_mode = aitoolplus_core::settings::ProxyMode::Custom;
+                            s.proxy_url = "http://127.0.0.1:7890".into();
+                        });
+                    })
+                    .child(text("PROXY")),
+            )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DerivedProbe>());
+    cfg.viewport = Size::new(Points(400.0), Points(300.0));
+    let mut app = Headless::start(cfg).expect("headless start failed");
+    app.wait_for("TICKS:1:1:1").unwrap();
+
+    // Unrelated setting change must NOT notify any derived signal
+    app.press("id:btn-last-page").unwrap();
+    app.wait_for("TICKS:1:1:1").unwrap();
+
+    // Language change notifies ONLY language
+    app.press("id:btn-lang").unwrap();
+    app.wait_for("TICKS:2:1:1").unwrap();
+
+    // Proxy change notifies ONLY proxy_active
+    app.press("id:btn-proxy").unwrap();
+    app.wait_for("TICKS:2:1:2").unwrap();
+}

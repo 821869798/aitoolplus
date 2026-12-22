@@ -1718,6 +1718,13 @@ pub struct AppStore {
     paths: Stored<Arc<Paths>>,
     store: Signal<Store>,
     settings: Signal<AppSettings>,
+    language: Signal<Language>,
+    pub visible_tools: Signal<Vec<String>>,
+    pub proxy_active: Signal<bool>,
+    store_write_lock: Stored<Arc<std::sync::Mutex<()>>>,
+    store_write_seq: Stored<Arc<AtomicU64>>,
+    settings_write_lock: Stored<Arc<std::sync::Mutex<()>>>,
+    settings_write_seq: Stored<Arc<AtomicU64>>,
     page: Signal<Page>,
     tool_tab: Signal<ToolTab>,
     settings_tab: Signal<SettingsTab>,
@@ -1917,12 +1924,24 @@ impl AppStore {
             .unwrap_or_default();
         let webdav_cfg = settings.webdav.clone();
         let s3_cfg = settings.s3.clone();
+        let initial_lang = settings.language;
+        let initial_visible_tools = settings.visible_tools.clone();
+        let initial_proxy_active =
+            settings.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
+                && !settings.proxy_url.trim().is_empty();
 
         Self {
             root_owner: Owner::current(),
             paths: stored(Arc::new(paths)),
             store: signal_with(store_data, SignalEquals::Never),
             settings: signal_with(settings, SignalEquals::Never),
+            language: signal(initial_lang),
+            visible_tools: signal(initial_visible_tools),
+            proxy_active: signal(initial_proxy_active),
+            store_write_lock: stored(Arc::new(std::sync::Mutex::new(()))),
+            store_write_seq: stored(Arc::new(AtomicU64::new(0))),
+            settings_write_lock: stored(Arc::new(std::sync::Mutex::new(()))),
+            settings_write_seq: stored(Arc::new(AtomicU64::new(0))),
             page: signal(initial_page),
             tool_tab: signal(ToolTab::Providers),
             settings_tab: signal(SettingsTab::General),
@@ -2121,7 +2140,7 @@ impl AppStore {
     }
 
     pub fn language(&self) -> Language {
-        self.settings.with(|s| s.language)
+        self.language.get()
     }
 
     pub fn tr(&self, key: &str) -> SharedString {
@@ -2184,7 +2203,17 @@ impl AppStore {
             Page::Tool(ToolId::ClaudeCode | ToolId::Codex) => self.refresh_gateway_state(),
             Page::Tool(ToolId::Pi) => {
                 let paths = self.paths();
-                if let Ok(ms) = aitoolplus_core::pi_pages::read_model_settings(&paths) {
+                if os().is_desktop() {
+                    let pi_sig = self.pi_model_settings;
+                    self.spawn_app(async move {
+                        if let Ok(Ok(ms)) =
+                            blocking(move || aitoolplus_core::pi_pages::read_model_settings(&paths))
+                                .await
+                        {
+                            pi_sig.set(ms);
+                        }
+                    });
+                } else if let Ok(ms) = aitoolplus_core::pi_pages::read_model_settings(&paths) {
                     self.pi_model_settings.set(ms);
                 }
             }
@@ -2201,13 +2230,48 @@ impl AppStore {
         self.persist_store();
     }
 
+    fn sync_derived_settings(&self, s: &AppSettings) {
+        if self.language.get_untracked() != s.language {
+            self.language.set(s.language);
+        }
+        let visible_changed = self.visible_tools.with_untracked(|cur| cur != &s.visible_tools);
+        if visible_changed {
+            self.visible_tools.set(s.visible_tools.clone());
+        }
+        let next_proxy = s.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
+            && !s.proxy_url.trim().is_empty();
+        if self.proxy_active.get_untracked() != next_proxy {
+            self.proxy_active.set(next_proxy);
+        }
+    }
+
     pub fn update_settings(&self, f: impl FnOnce(&mut AppSettings)) {
         self.settings.update(f);
         let paths = self.paths();
         let snap = self.settings.with_untracked(Clone::clone);
-        if let Err(e) = snap.save(&paths.settings_file()) {
-            log::warn!("failed to save settings: {e}");
+        self.sync_derived_settings(&snap);
+        if !os().is_desktop() {
+            if let Err(e) = snap.save(&paths.settings_file()) {
+                log::warn!("failed to save settings: {e}");
+            }
+            return;
         }
+        let lock = self.settings_write_lock.with(|x| Arc::clone(x));
+        let seq = self.settings_write_seq.with(|x| Arc::clone(x));
+        let my_seq = seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let settings_file = paths.settings_file();
+        self.spawn_app(async move {
+            let _ = blocking(move || {
+                let Ok(_guard) = lock.lock() else { return };
+                if seq.load(Ordering::Acquire) != my_seq {
+                    return;
+                }
+                if let Err(e) = snap.save(&settings_file) {
+                    log::warn!("failed to save settings: {e}");
+                }
+            })
+            .await;
+        });
     }
 
     pub fn set_theme_mode(&self, mode: ThemeMode) {
@@ -2218,6 +2282,7 @@ impl AppStore {
     pub(crate) fn replace_loaded_state(&self, store: Store, settings: AppSettings) {
         set_color_scheme(mode_to_appearance(settings.theme_mode));
         aitoolplus_core::settings::apply_proxy_env(&settings);
+        self.sync_derived_settings(&settings);
         self.webdav_cfg.set(settings.webdav.clone());
         self.s3_cfg.set(settings.s3.clone());
         self.store.set(store);
@@ -2254,10 +2319,44 @@ impl AppStore {
         self.mark_runtime_write();
         let paths = self.paths();
         let snap = self.store.with_untracked(Clone::clone);
-        if let Ok(mut handle) = StoreHandle::open(&paths) {
-            *handle.store_mut() = snap;
-            if let Err(e) = handle.save() {
+        let store_file = paths.store_file();
+        if !os().is_desktop() {
+            if let Err(e) = aitoolplus_core::store::save_json_atomic(&store_file, &snap) {
                 log::warn!("failed to save store: {e}");
+            }
+            return;
+        }
+        let lock = self.store_write_lock.with(|x| Arc::clone(x));
+        let seq = self.store_write_seq.with(|x| Arc::clone(x));
+        let my_seq = seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.spawn_app(async move {
+            let _ = blocking(move || {
+                let Ok(_guard) = lock.lock() else { return };
+                if seq.load(Ordering::Acquire) != my_seq {
+                    return;
+                }
+                if let Err(e) = aitoolplus_core::store::save_json_atomic(&store_file, &snap) {
+                    log::warn!("failed to save store: {e}");
+                }
+            })
+            .await;
+        });
+    }
+
+    pub(crate) fn flush_pending_saves(&self) {
+        let paths = self.paths();
+        let store_lock = self.store_write_lock.with(|x| Arc::clone(x));
+        if let Ok(_guard) = store_lock.lock() {
+            let snap = self.store.with_untracked(Clone::clone);
+            if let Err(e) = aitoolplus_core::store::save_json_atomic(&paths.store_file(), &snap) {
+                log::warn!("failed to flush store on exit: {e}");
+            }
+        }
+        let settings_lock = self.settings_write_lock.with(|x| Arc::clone(x));
+        if let Ok(_guard) = settings_lock.lock() {
+            let snap = self.settings.with_untracked(Clone::clone);
+            if let Err(e) = snap.save(&paths.settings_file()) {
+                log::warn!("failed to flush settings on exit: {e}");
             }
         }
     }
@@ -3479,8 +3578,8 @@ impl AppStore {
     }
 
     pub fn is_tool_visible(&self, key: &str) -> bool {
-        self.settings.with(|s| {
-            s.visible_tools.is_empty() || s.visible_tools.iter().any(|k| k == key)
+        self.visible_tools.with(|list| {
+            list.is_empty() || list.iter().any(|k| k == key)
         })
     }
 
@@ -3828,6 +3927,7 @@ impl AppStore {
     }
 
     pub fn cleanup_and_quit(&self) {
+        self.flush_pending_saves();
         let paths = self.paths();
         for cli in [GatewayCliKey::Claude, GatewayCliKey::Codex] {
             let manifest_exists = gateway::CliProxyManifest::read(&paths, cli).is_some();
