@@ -352,7 +352,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                                 }
                             })
                             .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .line_height(ui::safe_line_height(11.5))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if auto_on() {
@@ -429,7 +429,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                                 }
                             })
                             .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .line_height(ui::safe_line_height(11.5))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if lock_on() {
@@ -552,7 +552,7 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                         SharedString::from(label)
                     })
                     .text_size(px(11.0))
-                    .line_height(px(12.5))
+                    .line_height(ui::safe_line_height(11.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(move || {
                         if is_on() {
@@ -564,7 +564,7 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                 )
                 .child(
                     view()
-                        .h(px(16.0))
+                        .h(px(17.0))
                         .min_w(px(18.0))
                         .px(px(4.0))
                         .flex_row()
@@ -575,7 +575,7 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                         .child(
                             text(move || format!("{}", count_fn()))
                                 .text_size(px(10.0))
-                                .line_height(px(11.5))
+                                .line_height(ui::safe_line_height(10.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || {
                                     if is_on() {
@@ -619,7 +619,7 @@ fn solid_tier_badge(tier: &str) -> View {
         .child(
             text(label)
                 .text_size(px(10.0))
-                .line_height(px(11.5))
+                .line_height(ui::safe_line_height(10.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(fg)
                 .number_of_lines(1),
@@ -645,7 +645,7 @@ fn capability_badges(acc: &AntigravityAccount) -> Vec<View> {
                     .child(
                         text(lbl.clone())
                             .text_size(px(10.0))
-                            .line_height(px(11.5))
+                            .line_height(ui::safe_line_height(10.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(ut::ag_ultra)
                             .number_of_lines(1),
@@ -672,7 +672,7 @@ fn capability_badges(acc: &AntigravityAccount) -> Vec<View> {
                 .child(
                     text(lbl)
                         .text_size(px(10.0))
-                        .line_height(px(11.5))
+                        .line_height(ui::safe_line_height(10.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(ut::warning)
                         .number_of_lines(1),
@@ -701,7 +701,7 @@ fn active_client_badge(
         .child(
             text(label)
                 .text_size(px(10.0))
-                .line_height(px(11.5))
+                .line_height(ui::safe_line_height(10.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(fg)
                 .number_of_lines(1),
@@ -1418,7 +1418,7 @@ fn tinted_quota_bar(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(11.0))
-                                .line_height(px(12.5))
+                                .line_height(ui::safe_line_height(11.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || theme().foreground)
                                 .number_of_lines(1),
@@ -1435,7 +1435,7 @@ fn tinted_quota_bar(
                             .child(
                                 text(reset.to_owned())
                                     .text_size(px(10.5))
-                                    .line_height(px(12.0))
+                                    .line_height(ui::safe_line_height(10.5))
                                     .text_color(text_color)
                                     .number_of_lines(1),
                             )
@@ -1445,7 +1445,7 @@ fn tinted_quota_bar(
                     text(format!("{clamped}%"))
                         .flex_shrink_0()
                         .text_size(px(11.0))
-                        .line_height(px(12.5))
+                        .line_height(ui::safe_line_height(11.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(text_color),
                 ),
@@ -1499,7 +1499,7 @@ fn client_switch_pill(
         .child(
             text(label)
                 .text_size(px(10.5))
-                .line_height(px(12.0))
+                .line_height(ui::safe_line_height(10.5))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if active {

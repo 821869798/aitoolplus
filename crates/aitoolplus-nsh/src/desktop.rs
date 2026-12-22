@@ -6,18 +6,96 @@ use aitoolplus_core::ToolId;
 use aitoolplus_core::antigravity;
 use aitoolplus_core::providers;
 use nsh_core::desktop::MenuRole;
-use nsh_core::element::desktop::{MenuItem, set_application_menu, set_tray, tray};
+use nsh_core::element::desktop::{
+    MenuItem, launch, launch_at_login, on_reopen, set_application_menu, set_tray, tray,
+};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::store::{AppStore, Page};
 
-/// Start decoupled background timers (10s CLI-lock check, 60s auto-refresh/auto-backup).
+/// Start decoupled background timers, OS reopen/deep-link listeners, login-item sync,
+/// external config watcher, and startup auto-update check.
 /// No-op on headless/non-desktop targets so automated tests exit immediately.
 pub fn start_background_loops(app: AppStore) {
     if !os().is_desktop() {
         return;
     }
+
+    // Reopen listener (macOS Dock/Finder reopen or second launch on Windows/Linux).
+    on_reopen(move || {
+        app.set_window_open(true);
+    });
+
+    // Cold-start deep link arguments (e.g. `aitoolplus://`, `aitoolbox://`, `ccswitch://`).
+    let launch_args = launch().args;
+    let initial_args: Vec<String> = if launch_args.is_empty() {
+        std::env::args().skip(1).collect()
+    } else {
+        launch_args
+    };
+    for arg in initial_args {
+        if AppStore::is_supported_deep_link(&arg) {
+            app.handle_deep_link(&arg);
+            break;
+        }
+    }
+
+    // Live URL-scheme deep link listener.
+    app.spawn_app(async move {
+        loop {
+            let url = nsh_core::element::next_url_scheme_open().await;
+            app.handle_deep_link(&url);
+        }
+    });
+
+    // Single-instance second-launch listener (Windows/Linux).
+    #[cfg(not(target_os = "macos"))]
+    app.spawn_app(async move {
+        loop {
+            let inst = nsh_core::element::next_second_instance().await;
+            for arg in &inst.args {
+                if AppStore::is_supported_deep_link(arg) {
+                    app.handle_deep_link(arg);
+                }
+            }
+            app.set_window_open(true);
+        }
+    });
+
+    // One-shot login-item state sync (reflects system Settings when enabled in OS).
+    app.spawn_app(async move {
+        let os_enabled = launch_at_login().await;
+        if os_enabled {
+            let cur = app.with_settings(|s| s.start_with_system);
+            if !cur {
+                app.update_settings(|s| s.start_with_system = true);
+            }
+        }
+    });
+
+    // External CLI runtime config file watcher.
+    crate::config_watch::start(app);
+
+    // Silent startup auto-update check (delayed 5s so initial paint stays instant).
+    app.spawn_app(async move {
+        timer(Duration::from_secs(5)).await;
+        let (enabled, last_check) = app.with_settings(|s| {
+            (
+                s.auto_update_check_enabled,
+                s.last_update_check_time.clone(),
+            )
+        });
+        if enabled
+            && aitoolplus_core::updater::is_auto_update_check_due_duration(
+                last_check.as_deref(),
+                chrono::Utc::now(),
+                aitoolplus_core::updater::AutoUpdateSchedule::production().check_interval,
+            )
+        {
+            app.check_updates();
+        }
+    });
 
     // 10s Antigravity CLI-lock enforcement loop (silent zero-network keyring guard)
     spawn(async move {

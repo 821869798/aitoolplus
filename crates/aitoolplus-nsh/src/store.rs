@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 static NEXT_ROW_UID: AtomicU64 = AtomicU64::new(1);
@@ -1682,6 +1682,19 @@ pub struct BackupFileEntry {
     pub modified_ts: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available,
+    Downloading,
+    Ready,
+    Installing,
+    Failed,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfirmModal {
     pub title: SharedString,
@@ -1733,6 +1746,12 @@ pub struct AppStore {
     pub update_checking: Signal<bool>,
     pub update_status: Signal<Option<String>>,
     pub update_info: Signal<Option<aitoolplus_core::updater::UpdateInfo>>,
+    pub update_phase: Signal<UpdatePhase>,
+    pub update_progress: Signal<Option<(u64, Option<u64>)>>,
+    pub update_downloaded_path: Signal<Option<PathBuf>>,
+    pub update_error: Signal<Option<String>>,
+    update_cancel: Stored<Option<Arc<AtomicBool>>>,
+    last_runtime_write_ms: Stored<Arc<AtomicU64>>,
     pub(crate) gateway_handle: Stored<Option<Arc<GatewayServerHandle>>>,
 
     // Phase 2A: Antigravity
@@ -1932,6 +1951,12 @@ impl AppStore {
             update_checking: signal(false),
             update_status: signal(None),
             update_info: signal_with(None, SignalEquals::Never),
+            update_phase: signal(UpdatePhase::Idle),
+            update_progress: signal(None),
+            update_downloaded_path: signal(None),
+            update_error: signal(None),
+            update_cancel: stored(None),
+            last_runtime_write_ms: stored(Arc::new(AtomicU64::new(0))),
             gateway_handle: stored(None),
 
             ag_store: signal_with(None, SignalEquals::Never),
@@ -2203,7 +2228,30 @@ impl AppStore {
         self.update_settings(|s| s.language = lang);
     }
 
+    pub fn mark_runtime_write(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.last_runtime_write_ms.with(|cell| {
+            cell.store(now, Ordering::Relaxed);
+        });
+    }
+
+    pub fn is_recent_runtime_write(&self, window_ms: u64) -> bool {
+        let last = self.last_runtime_write_ms.with(|cell| cell.load(Ordering::Relaxed));
+        if last == 0 {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        now.saturating_sub(last) <= window_ms
+    }
+
     pub fn persist_store(&self) {
+        self.mark_runtime_write();
         let paths = self.paths();
         let snap = self.store.with_untracked(Clone::clone);
         if let Ok(mut handle) = StoreHandle::open(&paths) {
@@ -2212,6 +2260,65 @@ impl AppStore {
                 log::warn!("failed to save store: {e}");
             }
         }
+    }
+
+    pub fn set_start_with_system(&self, enabled: bool) {
+        self.update_settings(|s| s.start_with_system = enabled);
+        if !os().is_desktop() {
+            return;
+        }
+        let app = *self;
+        self.spawn_app(async move {
+            if let Err(e) = nsh_core::element::desktop::set_launch_at_login(enabled).await
+                && !matches!(e, nsh_core::desktop::LaunchAtLoginError::Unavailable)
+            {
+                app.update_settings(|s| s.start_with_system = !enabled);
+                app.show_toast(
+                    app.raw(
+                        &format!("设置开机自启动失败: {e}"),
+                        &format!("Failed to update launch at login: {e}"),
+                    ),
+                    true,
+                );
+            }
+        });
+    }
+
+    pub fn is_supported_deep_link(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        lower.starts_with("aitoolplus://")
+            || lower.starts_with("aitoolbox://")
+            || lower.starts_with("ccswitch://")
+    }
+
+    pub fn handle_deep_link(&self, url: &str) -> bool {
+        let trimmed = url.trim();
+        if !Self::is_supported_deep_link(trimmed) {
+            return false;
+        }
+        let mut import_res: Option<Result<(ToolId, String), String>> = None;
+        self.store.update(|store| {
+            import_res = Some(aitoolplus_core::deeplink::import_into_store(trimmed, store));
+        });
+        match import_res.unwrap_or_else(|| Err("deep-link import skipped".to_owned())) {
+            Ok((tool, name)) => {
+                self.persist_store();
+                self.navigate(Page::Tool(tool));
+                self.set_window_open(true);
+                self.show_toast(
+                    self.raw(
+                        &format!("已导入供应商 {name}"),
+                        &format!("Imported provider {name}"),
+                    ),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.set_window_open(true);
+                self.show_toast(err, true);
+            }
+        }
+        true
     }
 
     /// Spawn an async task tied to the app root owner so child `dynamic`/`when`/modal
@@ -3415,11 +3522,22 @@ impl AppStore {
     // --- Updates ---
 
     pub fn check_updates(&self) {
-        if self.update_checking.get_untracked() {
+        if self.update_checking.get_untracked()
+            || matches!(
+                self.update_phase.get_untracked(),
+                UpdatePhase::Downloading | UpdatePhase::Installing
+            )
+        {
             return;
         }
         self.update_checking.set(true);
+        self.update_phase.set(UpdatePhase::Checking);
+        self.update_error.set(None);
+        self.update_progress.set(None);
+        self.update_downloaded_path.set(None);
         let checking_sig = self.update_checking;
+        let phase_sig = self.update_phase;
+        let error_sig = self.update_error;
         let status_sig = self.update_status;
         let info_sig = self.update_info;
         let (mirror, custom_mirror) = self.with_settings(|s| {
@@ -3449,6 +3567,7 @@ impl AppStore {
                 Ok(Ok(info)) if info.update_available => {
                     let v = info.latest_version.clone();
                     info_sig.set(Some(info));
+                    phase_sig.set(UpdatePhase::Available);
                     status_sig.set(Some(format!(
                         "{}: v{v}",
                         i18n::raw(lang, "发现新版本", "Update available")
@@ -3456,25 +3575,217 @@ impl AppStore {
                 }
                 Ok(Ok(info)) => {
                     info_sig.set(Some(info));
+                    phase_sig.set(UpdatePhase::Current);
                     status_sig.set(Some(
                         i18n::raw(lang, "当前已是最新版本", "Already up to date").to_string(),
                     ));
                 }
                 Ok(Err(e)) => {
                     info_sig.set(None);
+                    error_sig.set(Some(e.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
                     status_sig.set(Some(format!(
                         "{}: {e}",
                         i18n::raw(lang, "检查失败", "Check failed")
                     )));
                 }
                 Err(_) => {
+                    let msg = i18n::raw(lang, "检查任务失败", "Update check failed").to_string();
                     info_sig.set(None);
-                    status_sig.set(Some(
-                        i18n::raw(lang, "检查任务失败", "Update check failed").to_string(),
-                    ));
+                    error_sig.set(Some(msg.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
+                    status_sig.set(Some(msg));
                 }
             }
             checking_sig.set(false);
+        });
+    }
+
+    pub fn download_update(&self) {
+        if matches!(
+            self.update_phase.get_untracked(),
+            UpdatePhase::Downloading | UpdatePhase::Installing
+        ) {
+            return;
+        }
+        let Some(info) = self.update_info.get_untracked().filter(|i| i.update_available) else {
+            return;
+        };
+        if !aitoolplus_core::updater::supports_in_app_update() {
+            return;
+        }
+        let Some(asset) = aitoolplus_core::updater::best_asset(&info).cloned() else {
+            let msg = self
+                .raw("未找到当前平台的更新包", "No update package found for this platform")
+                .to_string();
+            self.update_error.set(Some(msg.clone()));
+            self.update_phase.set(UpdatePhase::Failed);
+            self.show_toast(msg, true);
+            return;
+        };
+
+        let (mirror, custom_mirror) = self.with_settings(|s| {
+            (s.update_mirror, s.custom_update_mirror_url.clone())
+        });
+        let download_url = mirror.apply_url(&asset.download_url, &custom_mirror);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.update_cancel.replace(Some(Arc::clone(&cancel_flag)));
+        self.update_error.set(None);
+        self.update_downloaded_path.set(None);
+        self.update_progress.set(Some((0, (asset.size > 0).then_some(asset.size))));
+        self.update_phase.set(UpdatePhase::Downloading);
+
+        let progress_recv = Arc::new(AtomicU64::new(0));
+        let progress_total = Arc::new(AtomicU64::new(asset.size));
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let prog_sig = self.update_progress;
+        let recv_poll = Arc::clone(&progress_recv);
+        let total_poll = Arc::clone(&progress_total);
+        let done_poll = Arc::clone(&done_flag);
+        self.spawn_app(async move {
+            while !done_poll.load(Ordering::Acquire) {
+                let r = recv_poll.load(Ordering::Relaxed);
+                let t = total_poll.load(Ordering::Relaxed);
+                prog_sig.set(Some((r, (t > 0).then_some(t))));
+                timer(Duration::from_millis(100)).await;
+            }
+        });
+
+        let app = *self;
+        let phase_sig = self.update_phase;
+        let error_sig = self.update_error;
+        let path_sig = self.update_downloaded_path;
+        let cancel_slot = self.update_cancel;
+        let cancel_worker = Arc::clone(&cancel_flag);
+        let recv_worker = Arc::clone(&progress_recv);
+        let total_worker = Arc::clone(&progress_total);
+        let done_worker = Arc::clone(&done_flag);
+        self.spawn_app(async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            let res: Result<Result<PathBuf, String>, _> = blocking(move || {
+                let target_dir = std::env::temp_dir().join("aitoolplus-updates");
+                let output = target_dir.join(&asset.name);
+                let downloaded = aitoolplus_core::updater::download_with_progress(
+                    &download_url,
+                    asset.size,
+                    &output,
+                    |p| {
+                        recv_worker.store(p.downloaded, Ordering::Relaxed);
+                        if p.total > 0 {
+                            total_worker.store(p.total, Ordering::Relaxed);
+                        }
+                        !cancel_worker.load(Ordering::Acquire)
+                    },
+                )?;
+                if cancel_worker.load(Ordering::Acquire) {
+                    let _ = std::fs::remove_file(&downloaded);
+                    return Err("__cancelled__".to_owned());
+                }
+                if let Some(expected_sha) = aitoolplus_core::updater::fetch_expected_sha256(
+                    &info,
+                    &asset,
+                    &mirror,
+                    &custom_mirror,
+                ) {
+                    let ok = aitoolplus_core::updater::verify_asset_sha256(
+                        &downloaded,
+                        &expected_sha,
+                    )?;
+                    if !ok {
+                        let _ = std::fs::remove_file(&downloaded);
+                        return Err("SHA-256 checksum mismatch".to_owned());
+                    }
+                }
+                Ok(downloaded)
+            })
+            .await;
+            #[cfg(target_arch = "wasm32")]
+            let res: Result<Result<PathBuf, String>, _> = Err("unsupported".to_owned());
+
+            done_worker.store(true, Ordering::Release);
+            cancel_slot.replace(None);
+            match res {
+                Ok(Ok(path)) => {
+                    prog_sig.set(None);
+                    path_sig.set(Some(path));
+                    phase_sig.set(UpdatePhase::Ready);
+                    app.show_toast(
+                        app.raw(
+                            "更新已下载并验证，重启后生效",
+                            "Update downloaded and verified; ready to install",
+                        ),
+                        false,
+                    );
+                }
+                Ok(Err(e)) if e == "__cancelled__" || e.to_lowercase().contains("abort") => {
+                    prog_sig.set(None);
+                    phase_sig.set(UpdatePhase::Available);
+                }
+                Ok(Err(e)) => {
+                    prog_sig.set(None);
+                    error_sig.set(Some(e.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
+                    app.show_toast(
+                        app.raw(&format!("下载更新失败: {e}"), &format!("Download failed: {e}")),
+                        true,
+                    );
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    prog_sig.set(None);
+                    error_sig.set(Some(msg.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
+                    app.show_toast(msg, true);
+                }
+            }
+        });
+    }
+
+    pub fn cancel_update_download(&self) {
+        self.update_cancel.with(|slot| {
+            if let Some(flag) = slot {
+                flag.store(true, Ordering::Release);
+            }
+        });
+    }
+
+    pub fn install_downloaded_update(&self) {
+        if self.update_phase.get_untracked() == UpdatePhase::Installing {
+            return;
+        }
+        let Some(path) = self.update_downloaded_path.get_untracked() else {
+            return;
+        };
+        self.update_phase.set(UpdatePhase::Installing);
+        self.update_error.set(None);
+        let app = *self;
+        let phase_sig = self.update_phase;
+        let error_sig = self.update_error;
+        self.spawn_app(async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            let res = blocking(move || {
+                aitoolplus_core::updater::install_update_and_restart(&path)
+            })
+            .await;
+            #[cfg(target_arch = "wasm32")]
+            let res: Result<Result<(), String>, _> = Ok(Err("unsupported".to_owned()));
+            match res {
+                Ok(Ok(())) => app.cleanup_and_quit(),
+                Ok(Err(e)) => {
+                    error_sig.set(Some(e.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
+                    app.show_toast(
+                        app.raw(&format!("安装更新失败: {e}"), &format!("Install failed: {e}")),
+                        true,
+                    );
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    error_sig.set(Some(msg.clone()));
+                    phase_sig.set(UpdatePhase::Failed);
+                    app.show_toast(msg, true);
+                }
+            }
         });
     }
 
@@ -3652,5 +3963,19 @@ mod tests {
             updated_at: String::new(),
         };
         assert_eq!(provider_key_for(&rec), "custom-oc");
+    }
+
+    #[test]
+    fn is_supported_deep_link_accepts_all_schemes() {
+        assert!(AppStore::is_supported_deep_link("aitoolplus://v1/import?x=1"));
+        assert!(AppStore::is_supported_deep_link("AITOOLBOX://v1/import?x=1"));
+        assert!(AppStore::is_supported_deep_link("  ccswitch://v1/import?x=1 "));
+        assert!(!AppStore::is_supported_deep_link("https://example.com"));
+        assert!(!AppStore::is_supported_deep_link(""));
+    }
+
+    #[test]
+    fn update_phase_defaults_to_idle() {
+        assert_eq!(UpdatePhase::default(), UpdatePhase::Idle);
     }
 }

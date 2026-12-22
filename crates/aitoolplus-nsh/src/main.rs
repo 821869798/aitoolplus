@@ -3,6 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+const APP_ID: &str = "com.aitoolplus.desktop";
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+const URL_SCHEMES: &[&str] = &["aitoolplus", "aitoolbox", "ccswitch"];
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn init_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -16,15 +22,20 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_windows::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    let root = Root::of::<aitoolplus_nsh::App>()
+        .app_id(APP_ID)
+        .url_schemes(URL_SCHEMES.iter().copied());
     run_app(
-        AppSource::Rust(Root::of::<aitoolplus_nsh::App>()),
+        AppSource::Rust(root),
         AppOptions {
             title: "AI ToolPlus".to_owned(),
-            app_id: "com.aitoolplus.app".to_owned(),
+            app_id: APP_ID.to_owned(),
             size: (1180, 760),
             appearance: Appearance::System,
             limits: Limits::standalone(),
             single_instance: true,
+            login_item: true,
+            schemes: URL_SCHEMES.iter().map(|s| (*s).to_owned()).collect(),
             ..Default::default()
         },
     )
@@ -57,16 +68,20 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_macos::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    let root = Root::of::<aitoolplus_nsh::App>()
+        .app_id(APP_ID)
+        .url_schemes(URL_SCHEMES.iter().copied());
     run_app(
-        AppSource::Rust(Root::of::<aitoolplus_nsh::App>()),
+        AppSource::Rust(root),
         AppOptions {
             title: "AI ToolPlus".to_owned(),
-            app_id: "com.aitoolplus.app".to_owned(),
+            app_id: APP_ID.to_owned(),
             icon: macos_dev_icon_path(),
             size: (1180, 760),
             appearance: Appearance::System,
             limits: Limits::standalone(),
             keep_alive_on_close: true,
+            login_item: true,
             ..Default::default()
         },
     )
@@ -78,15 +93,20 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_linux::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    let root = Root::of::<aitoolplus_nsh::App>()
+        .app_id(APP_ID)
+        .url_schemes(URL_SCHEMES.iter().copied());
     run_app(
-        AppSource::Rust(Root::of::<aitoolplus_nsh::App>()),
+        AppSource::Rust(root),
         AppOptions {
             title: "AI ToolPlus".to_owned(),
-            app_id: "com.aitoolplus.app".to_owned(),
+            app_id: APP_ID.to_owned(),
             size: (1180, 760),
             appearance: Appearance::System,
             limits: Limits::standalone(),
             single_instance: true,
+            login_item: true,
+            schemes: URL_SCHEMES.iter().map(|s| (*s).to_owned()).collect(),
             ..Default::default()
         },
     )

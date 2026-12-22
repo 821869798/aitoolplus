@@ -15,6 +15,14 @@ use nsh_core::prelude::*;
 
 use crate::ui::{icons, theme as ut};
 
+/// Safe single-line text `line_height` for Windows DirectWrite (natural
+/// ascent + descent is ~1.35× font size). Rounding `size × 1.44` up to the
+/// nearest 0.5px prevents clipping Latin descenders (`g / p / q / y / j`)
+/// while staying compact enough for flex-centered controls.
+pub fn safe_line_height(size_px: f32) -> Points {
+    px((size_px * 1.44 * 2.0).ceil() / 2.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
@@ -131,7 +139,7 @@ pub fn app_button(
     apply_button_chrome(button().on_press(on_press), variant, size).child(
         text(label)
             .text_size(size.text_px())
-            .line_height(px(size.text_px().0 + 1.5))
+            .line_height(safe_line_height(size.text_px().0))
             .font_weight(FontWeight::NORMAL)
             .text_color(move || button_fg(variant))
             .number_of_lines(1),
@@ -154,7 +162,7 @@ pub fn app_button_loading(
         .child(
             text(label)
                 .text_size(size.text_px())
-                .line_height(px(size.text_px().0 + 1.5))
+                .line_height(safe_line_height(size.text_px().0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || button_fg(variant))
                 .number_of_lines(1),
@@ -176,7 +184,7 @@ pub fn app_button_icon(
         .child(
             text(label)
                 .text_size(size.text_px())
-                .line_height(px(size.text_px().0 + 1.5))
+                .line_height(safe_line_height(size.text_px().0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || button_fg(variant))
                 .number_of_lines(1),
@@ -207,7 +215,7 @@ pub fn app_button_icon_loading(
         .child(
             text(label)
                 .text_size(size.text_px())
-                .line_height(px(size.text_px().0 + 1.5))
+                .line_height(safe_line_height(size.text_px().0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || button_fg(variant))
                 .number_of_lines(1),
@@ -566,7 +574,7 @@ fn build_search_input(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(12.0))
-                                .line_height(px(13.5))
+                                .line_height(safe_line_height(12.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(ut::placeholder)
                                 .number_of_lines(1),
@@ -656,7 +664,7 @@ pub fn app_pill_button(
         .child(
             text(label)
                 .text_size(px(11.5))
-                .line_height(px(13.0))
+                .line_height(safe_line_height(11.5))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if selected() {
@@ -695,7 +703,7 @@ pub fn app_chip_button(
         .child(
             text(label)
                 .text_size(px(11.0))
-                .line_height(px(12.5))
+                .line_height(safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || theme().foreground)
                 .number_of_lines(1),
@@ -750,7 +758,7 @@ pub fn app_compact_action_pill(
         .child(
             text(label)
                 .text_size(px(11.5))
-                .line_height(px(13.0))
+                .line_height(safe_line_height(11.5))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if danger {
@@ -783,7 +791,7 @@ pub fn app_link_button(
         .child(
             text(label)
                 .text_size(px(11.0))
-                .line_height(px(12.5))
+                .line_height(safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(ut::accent_text)
                 .number_of_lines(1),
@@ -941,7 +949,7 @@ pub fn app_select(
                 .child(
                     text(entry.title.clone())
                         .text_size(px(12.5))
-                        .line_height(px(14.0))
+                        .line_height(safe_line_height(12.5))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -969,7 +977,7 @@ pub fn app_select(
                         .flex_1()
                         .min_w(px(0.0))
                         .text_size(px(12.5))
-                        .line_height(px(14.0))
+                        .line_height(safe_line_height(12.5))
                         .text_color(move || theme().foreground)
                         .number_of_lines(1),
                 )
@@ -1051,7 +1059,7 @@ pub fn app_combobox(
                         .flex_1()
                         .min_w(px(0.0))
                         .text_size(px(12.5))
-                        .line_height(px(14.0))
+                        .line_height(safe_line_height(12.5))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -1079,7 +1087,7 @@ pub fn app_combobox(
                 .child(
                     text(empty_text)
                         .text_size(px(12.0))
-                        .line_height(px(13.5))
+                        .line_height(safe_line_height(12.0))
                         .text_color(move || theme().muted_foreground),
                 ),
         )
@@ -1165,7 +1173,7 @@ fn segmented_tabs_inner<T: Copy + PartialEq + 'static>(
                 .child(
                     text(label)
                         .text_size(px(12.5))
-                        .line_height(px(14.0))
+                        .line_height(safe_line_height(12.5))
                         .font_weight(FontWeight::NORMAL)
                         .style_when(is_selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                         .text_color(move || {
@@ -1214,7 +1222,7 @@ pub fn badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View {
         .child(
             text(label)
                 .text_size(px(11.0))
-                .line_height(px(12.5))
+                .line_height(safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(fg)
                 .number_of_lines(1),
@@ -1287,7 +1295,7 @@ pub fn status_dot_badge(
         .child(
             text(label)
                 .text_size(px(11.0))
-                .line_height(px(12.5))
+                .line_height(safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || theme().secondary)
                 .number_of_lines(1),
@@ -1361,7 +1369,7 @@ pub fn segmented_tabs_icons<T: Copy + PartialEq + 'static>(
         t_el = t_el.child(
             text(label)
                 .text_size(px(12.5))
-                .line_height(px(14.0))
+                .line_height(safe_line_height(12.5))
                 .font_weight(FontWeight::NORMAL)
                 .style_when(is_selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                 .text_color(move || {
@@ -2427,4 +2435,21 @@ pub fn toast_bar(
                 .number_of_lines(2),
         )
         .child(app_icon_button(icons::X_SVG, "Dismiss", false, on_dismiss))
+}
+
+#[cfg(test)]
+mod line_height_tests {
+    use super::*;
+
+    #[test]
+    fn safe_line_height_prevents_descender_clipping() {
+        for size in [10.0, 10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 13.5, 15.5, 16.0] {
+            let lh = safe_line_height(size).0;
+            assert!(
+                lh >= size * 1.44,
+                "safe_line_height({size}) = {lh} must be >= {}",
+                size * 1.44
+            );
+        }
+    }
 }

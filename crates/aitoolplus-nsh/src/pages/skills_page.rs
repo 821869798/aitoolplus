@@ -288,7 +288,7 @@ fn installed_tab(app: AppStore) -> View {
                                     .child(
                                         text(move || app.tr("skills.more_actions"))
                                             .text_size(px(11.5))
-                                            .line_height(px(13.0))
+                                            .line_height(ui::safe_line_height(11.5))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(move || theme().foreground)
                                             .number_of_lines(1),
@@ -326,7 +326,7 @@ fn installed_tab(app: AppStore) -> View {
                                             .child(
                                                 text(label)
                                                     .text_size(px(12.5))
-                                                    .line_height(px(14.5))
+                                                    .line_height(ui::safe_line_height(12.5))
                                                     .font_weight(FontWeight::NORMAL)
                                                     .text_color(move || theme().popover_foreground)
                                                     .number_of_lines(1),
@@ -1031,7 +1031,7 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                 .child(
                     text(desc_text)
                         .text_size(px(12.0))
-                        .line_height(px(16.0))
+                        .line_height(ui::safe_line_height(12.0))
                         .text_color(move || theme().secondary)
                         .number_of_lines(2),
                 ),

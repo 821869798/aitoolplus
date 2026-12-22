@@ -456,7 +456,7 @@ fn header_toolbar(app: AppStore) -> View {
                         .child(
                             text(move || app.raw("自动扫描", "Auto Scan"))
                                 .text_size(px(11.5))
-                                .line_height(px(13.0))
+                                .line_height(ui::safe_line_height(11.5))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || theme().secondary),
                         )
@@ -548,7 +548,7 @@ fn header_toolbar(app: AppStore) -> View {
                                 }
                             })
                             .text_size(px(11.5))
-                            .line_height(px(13.0))
+                            .line_height(ui::safe_line_height(11.5))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if interval_secs() > 0 {

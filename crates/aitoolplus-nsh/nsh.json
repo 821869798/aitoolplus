@@ -1,10 +1,11 @@
 {
   "name": "AI ToolPlus",
-  "id": "com.aitoolplus.app",
+  "id": "com.aitoolplus.desktop",
   "version": "0.2.14",
   "appearance": "system",
   "icon": "assets/icon.png",
   "singleInstance": true,
+  "schemes": ["aitoolplus", "aitoolbox", "ccswitch"],
   "theme": "theme.json",
   "rust": ".",
   "root": "App",

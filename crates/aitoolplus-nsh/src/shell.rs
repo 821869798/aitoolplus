@@ -201,7 +201,7 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                     text("AI ToolPlus")
                         .test_id("sidebar-brand-text")
                         .text_size(px(16.0))
-                        .line_height(px(18.0))
+                        .line_height(ui::safe_line_height(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().sidebar_foreground)
                         .number_of_lines(1),
@@ -295,7 +295,7 @@ fn sidebar_group(label: impl Fn() -> SharedString + 'static) -> impl IntoElement
         .child(
             text(label)
                 .text_size(px(11.0))
-                .line_height(px(13.0))
+                .line_height(ui::safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || theme().muted_foreground)
                 .number_of_lines(1),
@@ -377,7 +377,7 @@ fn sidebar_item(app: AppStore, page: Page) -> impl IntoElement {
                 .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(13.0))
-                .line_height(px(15.0))
+                .line_height(ui::safe_line_height(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .style_when(is_active, |s| s.font_weight(FontWeight::SEMIBOLD))
                 .text_color(move || {
@@ -458,7 +458,7 @@ fn sidebar_footer_item(
             text(label)
                 .test_id(&format!("nav-label-{}", page.key()))
                 .text_size(px(12.5))
-                .line_height(px(14.0))
+                .line_height(ui::safe_line_height(12.5))
                 .font_weight(FontWeight::NORMAL)
                 .style_when(is_active, |s| s.font_weight(FontWeight::SEMIBOLD))
                 .text_color(move || {
@@ -581,7 +581,7 @@ fn topbar(app: AppStore) -> View {
                     text(title_fn)
                         .test_id("topbar-title")
                         .text_size(px(15.5))
-                        .line_height(px(18.0))
+                        .line_height(ui::safe_line_height(15.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground)
                         .number_of_lines(1),

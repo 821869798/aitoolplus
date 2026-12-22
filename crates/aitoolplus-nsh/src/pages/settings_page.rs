@@ -6,10 +6,10 @@
 
 use aitoolplus_core::settings::{BackupType, Language, ProxyMode, ThemeMode};
 use aitoolplus_core::updater::UpdateMirror;
-use nsh_base::{link, theme};
+use nsh_base::{link, progress, theme};
 use nsh_core::prelude::*;
 
-use crate::store::{AppStore, ConfirmAction, ConfirmModal, SettingsTab};
+use crate::store::{AppStore, ConfirmAction, ConfirmModal, SettingsTab, UpdatePhase};
 use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -119,7 +119,7 @@ fn general_tab(app: AppStore) -> View {
                     ui::app_switch(
                         move || app.with_settings(|s| s.start_with_system),
                         "Launch at login",
-                        move |v| app.update_settings(|s| s.start_with_system = v),
+                        move |v| app.set_start_with_system(v),
                     ),
                 ),
                 ui::settings_row(
@@ -1090,95 +1090,311 @@ fn about_tab(app: AppStore) -> View {
                     ),
             ),
         )
-        .child(ui::settings_card(
-            app.raw("软件更新", "Software Updates"),
-            None,
-            vec![
-                ui::settings_row(
-                    app.raw("启动时自动检查更新", "Check for updates on startup"),
-                    app.raw("启动应用时在后台静默检查新版本", "Silently check for new releases when app starts"),
-                    ui::app_switch(
-                        move || app.with_settings(|s| s.auto_update_check_enabled),
-                        "Check for updates on startup",
-                        move |v| app.update_settings(|s| s.auto_update_check_enabled = v),
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .gap(px(8.0))
+                .child(
+                    view().w_full().px(px(4.0)).child(
+                        text(move || app.raw("软件更新", "Software Updates"))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
                     ),
-                ),
-                ui::settings_row(
-                    app.raw("下载镜像源", "Download Mirror Source"),
-                    app.raw("国内网络推荐使用 GhProxy 镜像加速下载", "Select mirror acceleration or GitHub Official"),
-                    ui::segmented_tabs(
-                        "update-mirror",
-                        vec![
-                            (UpdateMirror::GhProxy, SharedString::from("GhProxy")),
-                            (UpdateMirror::Official, app.raw("GitHub 官方", "GitHub Official")),
-                        ],
-                        move || app.with_settings(|s| s.update_mirror),
-                        move |m| app.update_settings(|s| s.update_mirror = m),
-                    ),
-                ),
-                ui::settings_row(
-                    app.raw("检查新版本", "Check for Updates"),
-                    move || app.update_status.get().map(SharedString::from).unwrap_or_else(|| app.raw("点击右侧按钮从 GitHub Releases 检查更新", "Click to check latest release on GitHub")),
-                    ui::app_button_icon_loading(
-                        icons::REFRESH_SVG,
-                        move || if app.update_checking.get() { app.raw("检查中…", "Checking…") } else { app.raw("检查更新", "Check Updates") },
-                        ButtonVariant::Primary,
-                        ButtonSize::Md,
-                        move || app.update_checking.get(),
-                        move || app.check_updates(),
-                    ),
-                ),
-            ],
-        ))
-        .child(dynamic(move || {
-            let Some(info) = app.update_info.get().filter(|i| i.update_available) else {
-                return untracked(view);
-            };
-            let ver = info.latest_version.clone();
-            let notes: String = info.release_notes.trim().chars().take(600).collect();
-            let url = info.release_url.clone();
-            untracked(|| {
-                ui::card()
-                    .p(px(14.0))
-                    .gap(px(8.0))
-                    .child(
+                )
+                .child(
+                    ui::card()
+                        .test_id("settings-update-card")
+                        .p(px(0.0))
+                        .gap(px(0.0))
+                        .overflow_hidden()
+                        .child(ui::settings_row(
+                            app.raw("启动时自动检查更新", "Check for updates on startup"),
+                            app.raw("启动应用时在后台静默检查新版本", "Silently check for new releases when app starts"),
+                            ui::app_switch(
+                                move || app.with_settings(|s| s.auto_update_check_enabled),
+                                "Check for updates on startup",
+                                move |v| app.update_settings(|s| s.auto_update_check_enabled = v),
+                            ),
+                        ))
+                        .child(view().w_full().h(px(1.0)).bg(move || theme().border))
+                        .child(ui::settings_row(
+                            app.raw("下载镜像源", "Download Mirror Source"),
+                            app.raw("国内网络推荐使用 GhProxy 镜像加速下载", "Select mirror acceleration or GitHub Official"),
+                            ui::segmented_tabs(
+                                "update-mirror",
+                                vec![
+                                    (UpdateMirror::GhProxy, SharedString::from("GhProxy")),
+                                    (UpdateMirror::Official, app.raw("GitHub 官方", "GitHub Official")),
+                                ],
+                                move || app.with_settings(|s| s.update_mirror),
+                                move |m| app.update_settings(|s| s.update_mirror = m),
+                            ),
+                        ))
+                        .child(view().w_full().h(px(1.0)).bg(move || theme().border))
+                        .child(view().w_full().px(px(16.0)).py(px(14.0)).child(dynamic(move || {
+                    let phase = app.update_phase.get();
+                    let info = app.update_info.get();
+                    let err = app.update_error.get();
+                    let is_scoop = aitoolplus_core::updater::is_scoop_install();
+                    let can_in_app = aitoolplus_core::updater::supports_in_app_update() && !is_scoop;
+                    let has_update = info.as_ref().is_some_and(|i| i.update_available);
+                    let latest_ver = info
+                        .as_ref()
+                        .filter(|i| i.update_available)
+                        .map(|i| i.latest_version.clone());
+                    let release_url = info
+                        .as_ref()
+                        .map(|i| i.release_url.clone())
+                        .unwrap_or_default();
+                    let notes: String = info
+                        .as_ref()
+                        .filter(|i| i.update_available)
+                        .map(|i| i.release_notes.trim().chars().take(600).collect())
+                        .unwrap_or_default();
+
+                    untracked(|| {
+                        let status_title = match phase {
+                            UpdatePhase::Idle => app.raw("等待检查", "Ready to check"),
+                            UpdatePhase::Checking => app.raw("正在检查更新…", "Checking for updates…"),
+                            UpdatePhase::Current => app.raw("已是最新版本", "Up to date"),
+                            UpdatePhase::Available => app.raw("发现新版本", "Update available"),
+                            UpdatePhase::Downloading => app.raw("正在下载更新…", "Downloading update…"),
+                            UpdatePhase::Ready => app.raw("更新已验证，重启后生效", "Verified and ready to install"),
+                            UpdatePhase::Installing => app.raw("正在安装并重启…", "Installing and restarting…"),
+                            UpdatePhase::Failed => app.raw("更新失败", "Update failed"),
+                        };
+
+                        let last_check_sub = app.with_settings(|s| {
+                            s.last_update_check_time.as_deref().map(|ts| {
+                                format!(
+                                    "{} {}",
+                                    app.raw("上次检查", "Last checked"),
+                                    ts.split('T').next().unwrap_or(ts)
+                                )
+                            })
+                        });
+                        let subtitle = match phase {
+                            UpdatePhase::Idle => last_check_sub.unwrap_or_else(|| {
+                                app.raw("点击右侧按钮从 GitHub Releases 检查更新", "Click to check latest release on GitHub")
+                                    .to_string()
+                            }),
+                            UpdatePhase::Current => last_check_sub.unwrap_or_else(|| {
+                                format!("v{}", env!("CARGO_PKG_VERSION"))
+                            }),
+                            _ => app.update_status.get_untracked().unwrap_or_default(),
+                        };
+
+                        let show_check = matches!(
+                            phase,
+                            UpdatePhase::Idle
+                                | UpdatePhase::Current
+                                | UpdatePhase::Available
+                                | UpdatePhase::Failed
+                        );
+
                         view()
                             .w_full()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
                             .gap(px(10.0))
                             .child(
                                 view()
+                                    .w_full()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child(ui::badge(format!("v{ver}"), BadgeTone::Accent))
+                                    .justify_between()
+                                    .gap(px(10.0))
                                     .child(
-                                        text(move || app.raw("发现新版本可用", "New version available"))
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().foreground),
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .gap(px(3.0))
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(has_update.then(|| {
+                                                        view()
+                                                            .size(px(7.0))
+                                                            .rounded_full()
+                                                            .bg(move || theme().destructive)
+                                                    }))
+                                                    .child(
+                                                        text(status_title)
+                                                            .text_size(px(13.5))
+                                                            .line_height(ui::safe_line_height(13.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(move || theme().foreground),
+                                                    )
+                                                    .child(latest_ver.map(|v| {
+                                                        ui::badge(format!("v{v}"), BadgeTone::Accent)
+                                                    })),
+                                            )
+                                            .child(
+                                                (!subtitle.is_empty()).then(|| {
+                                                    text(subtitle)
+                                                        .text_size(px(12.0))
+                                                        .line_height(ui::safe_line_height(12.0))
+                                                        .text_color(move || theme().muted_foreground)
+                                                        .number_of_lines(2)
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .child(show_check.then(|| {
+                                                ui::app_button_icon_loading(
+                                                    icons::REFRESH_SVG,
+                                                    move || {
+                                                        if app.update_checking.get() {
+                                                            app.raw("检查中…", "Checking…")
+                                                        } else {
+                                                            app.raw("检查更新", "Check Updates")
+                                                        }
+                                                    },
+                                                    if has_update && can_in_app {
+                                                        ButtonVariant::Secondary
+                                                    } else {
+                                                        ButtonVariant::Primary
+                                                    },
+                                                    ButtonSize::Sm,
+                                                    move || app.update_checking.get(),
+                                                    move || app.check_updates(),
+                                                )
+                                                .test_id("settings-check-updates-btn")
+                                            }))
+                                            .child((phase == UpdatePhase::Available && can_in_app).then(|| {
+                                                ui::app_button_icon(
+                                                    icons::DOWNLOAD_SVG,
+                                                    move || app.raw("下载更新", "Download"),
+                                                    ButtonVariant::Primary,
+                                                    ButtonSize::Sm,
+                                                    move || app.download_update(),
+                                                )
+                                                .test_id("settings-download-update-btn")
+                                            }))
+                                            .child((phase == UpdatePhase::Downloading).then(|| {
+                                                ui::app_button(
+                                                    move || app.raw("取消下载", "Cancel"),
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Sm,
+                                                    move || app.cancel_update_download(),
+                                                )
+                                                .test_id("settings-cancel-update-btn")
+                                            }))
+                                            .child((phase == UpdatePhase::Ready).then(|| {
+                                                ui::app_button_icon(
+                                                    icons::REFRESH_SVG,
+                                                    move || app.raw("安装并重启", "Install & Restart"),
+                                                    ButtonVariant::Primary,
+                                                    ButtonSize::Sm,
+                                                    move || app.install_downloaded_update(),
+                                                )
+                                                .test_id("settings-install-update-btn")
+                                            }))
+                                            .child((has_update && !release_url.trim().is_empty()).then(|| {
+                                                let url_open = release_url.clone();
+                                                ui::app_button_icon(
+                                                    icons::EXTERNAL_LINK_SVG,
+                                                    move || app.raw("发布页", "Release"),
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Sm,
+                                                    move || {
+                                                        let _ = nsh_core::prelude::open_url(&url_open);
+                                                    },
+                                                )
+                                            })),
                                     ),
                             )
-                            .child((!url.trim().is_empty()).then(|| {
-                                let url_open = url.clone();
-                                ui::app_button_icon(
-                                    icons::EXTERNAL_LINK_SVG,
-                                    move || app.raw("前往发布页", "Open Release Page"),
-                                    ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
-                                    move || {
-                                        let _ = nsh_core::prelude::open_url(&url_open);
-                                    },
-                                )
-                            })),
-                    )
-                    .child((!notes.is_empty()).then(|| {
-                        text(notes)
-                            .text_size(px(11.5))
-                            .text_color(move || theme().secondary)
-                    }))
-            })
-        }))
+                            .child((is_scoop && has_update).then(|| {
+                                text(move || {
+                                    app.raw(
+                                        "检测到 Scoop 安装，请运行 `scoop update aitoolplus` 升级。",
+                                        "Scoop installation detected. Run `scoop update aitoolplus` to update.",
+                                    )
+                                })
+                                .text_size(px(12.0))
+                                .line_height(ui::safe_line_height(12.0))
+                                .text_color(move || theme().muted_foreground)
+                            }))
+                            .child((phase == UpdatePhase::Downloading).then(|| {
+                                let mb = |n: u64| format!("{:.1} MB", n as f64 / 1_048_576.0);
+                                view()
+                                    .w_full()
+                                    .gap(px(6.0))
+                                    .child(
+                                        progress()
+                                            .value(move || {
+                                                let Some((recv, total)) = app.update_progress.get() else {
+                                                    return 0.0;
+                                                };
+                                                let t = total.unwrap_or(0);
+                                                if t > 0 {
+                                                    ((recv as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32
+                                                } else {
+                                                    0.0
+                                                }
+                                            })
+                                            .accessibility_label(Some(app.raw("更新下载进度", "Update progress")))
+                                            .track_style(|s| s.h_2().rounded_full().bg(move || theme().muted))
+                                            .indicator_style(|s| s.h_full().rounded_full().bg(move || theme().primary)),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            let Some((recv, total)) = app.update_progress.get() else {
+                                                return app.raw("正在连接…", "Connecting…");
+                                            };
+                                            let t = total.unwrap_or(0);
+                                            if t > 0 {
+                                                let pct = (recv * 100).checked_div(t).map_or(0, |p| p.min(100));
+                                                SharedString::from(format!("{} / {} · {pct}%", mb(recv), mb(t)))
+                                            } else if recv > 0 {
+                                                SharedString::from(mb(recv))
+                                            } else {
+                                                app.raw("正在连接…", "Connecting…")
+                                            }
+                                        })
+                                        .text_size(px(12.0))
+                                        .line_height(ui::safe_line_height(12.0))
+                                        .text_color(move || theme().muted_foreground),
+                                    )
+                            }))
+                            .child(err.filter(|s| !s.is_empty()).map(|e| {
+                                text(e)
+                                    .text_size(px(12.0))
+                                    .line_height(ui::safe_line_height(12.0))
+                                    .text_color(move || theme().destructive)
+                            }))
+                            .child((has_update && !notes.is_empty()).then(|| {
+                                view()
+                                    .w_full()
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .bg(move || theme().sidebar)
+                                    .p(px(10.0))
+                                    .gap(px(4.0))
+                                    .child(
+                                        text(move || app.raw("更新日志", "Release Notes"))
+                                            .text_size(px(11.5))
+                                            .line_height(ui::safe_line_height(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme().secondary),
+                                    )
+                                    .child(
+                                        text(notes)
+                                            .text_size(px(11.5))
+                                            .line_height(ui::safe_line_height(11.5))
+                                            .text_color(move || theme().foreground),
+                                    )
+                            }))
+                    })
+                }))),
+                ),
+        )
 }

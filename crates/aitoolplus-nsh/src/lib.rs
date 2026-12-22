@@ -3,6 +3,7 @@
 
 rust_i18n::i18n!("../aitoolplus-ui/locales", fallback = "en");
 
+mod config_watch;
 mod desktop;
 mod i18n;
 mod pages;
