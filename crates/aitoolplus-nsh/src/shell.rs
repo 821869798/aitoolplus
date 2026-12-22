@@ -1,0 +1,610 @@
+//! Main desktop shell: left sidebar + top contextual bar + content viewport + global overlays.
+
+use aitoolplus_core::ToolId;
+use nsh_base::{TextViewPart, TextViewParts, button, theme};
+use nsh_core::element::desktop::title_bar as window_title_bar;
+use nsh_core::prelude::*;
+
+use crate::pages;
+use crate::store::{AntigravityPageTab, AppStore, ConfirmAction, Page};
+use crate::ui::{self, ButtonSize, ButtonVariant, icons, theme as ut};
+
+pub fn shell(app: AppStore) -> impl IntoElement {
+    // Global proportional Apple-style Markdown typography for all `ui::app_markdown_view` instances.
+    provide_context(
+        TextViewParts::new()
+            .part(TextViewPart::Heading1, |s| {
+                s.text_size(px(15.5))
+                    .line_height(px(22.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Heading2, |s| {
+                s.text_size(px(14.0))
+                    .line_height(px(20.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Heading3, |s| {
+                s.text_size(px(13.0))
+                    .line_height(px(19.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Heading4, |s| {
+                s.text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Heading5, |s| {
+                s.text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Heading6, |s| {
+                s.text_size(px(12.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(move || theme().secondary)
+            })
+            .part(TextViewPart::Paragraph, |s| {
+                s.text_size(px(12.5))
+                    .line_height(px(19.5))
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Code, |s| {
+                s.text_size(px(11.5))
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(ut::row_hover)
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::CodeBlock, |s| {
+                s.p(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+            })
+            .part(TextViewPart::CodeBlockCode, |s| {
+                s.text_size(px(11.5))
+                    .line_height(px(17.5))
+                    .text_color(move || theme().foreground)
+            })
+            .part(TextViewPart::Link, |s| {
+                s.text_color(move || theme().primary)
+            })
+            .part(TextViewPart::Blockquote, |s| {
+                s.pl(px(10.0))
+                    .border_l_1()
+                    .border_color(move || theme().border)
+                    .text_color(move || theme().secondary)
+            }),
+    );
+
+    // Hydrate live gateway takeover status and active startup page data once on mount.
+    app.init_gateway_on_startup();
+    app.ensure_usage_background_worker();
+    match app.page() {
+        Page::Usage => app.catch_up_usage_if_due(true),
+        Page::Antigravity => app.catch_up_antigravity_if_due(),
+        Page::Apps => app.refresh_local_env(),
+        Page::Settings => app.refresh_backup_files(),
+        _ => {}
+    }
+
+    view()
+        .flex_1()
+        .flex_row()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(sidebar(app))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(dynamic(move || {
+                    let in_session = app.open_session.with(Option::is_some);
+                    untracked(|| {
+                        if in_session {
+                            compact_window_bar()
+                        } else {
+                            topbar(app)
+                        }
+                    })
+                }))
+                .child(
+                    view()
+                        .test_id("page-content")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .child(dynamic(move || {
+                            if let Some((_, meta)) = app.open_session.get() {
+                                return untracked(|| {
+                                    pages::session_detail::render_session_detail(app, meta)
+                                        .key("session-detail")
+                                });
+                            }
+                            let page = app.page();
+                            untracked(|| pages::render_page(app, page).key(format!("page-{}", page.key())))
+                        })),
+                ),
+        )
+        .child(pages::tool_page::provider_dialog_overlay(app))
+        .child(pages::tool_page::prompt_dialog_overlay(app))
+        .child(pages::tool_page::runtime_edit_overlay(app))
+        .child(pages::tool_page::sessions_modals_overlay(app))
+        .child(pages::antigravity_page::antigravity_modals_overlay(app))
+        .child(pages::usage_page::usage_modals_overlay(app))
+        .child(pages::gateway_page::gateway_modals_overlay(app))
+        .child(pages::mcp_page::mcp_modals_overlay(app))
+        .child(pages::skills_page::skills_modals_overlay(app))
+        .child(confirm_dialog_overlay(app))
+        .child(when(
+            move || app.toast_message().is_some(),
+            move || {
+                ui::toast_bar(
+                    move || {
+                        app.toast_message()
+                            .map(|t| t.text)
+                            .unwrap_or_default()
+                    },
+                    move || app.toast_message().is_some_and(|t| t.is_error),
+                    move || app.dismiss_toast(),
+                )
+            },
+        ))
+}
+
+fn sidebar(app: AppStore) -> impl IntoElement {
+    let visible_tools = computed(move || app.with_settings(|s| s.visible_tools.clone()));
+    view()
+        .test_id("sidebar")
+        .w(px(200.0))
+        .flex_shrink_0()
+        .bg(move || theme().sidebar)
+        .border_r_1()
+        .border_color(move || theme().sidebar_border)
+        .child(
+            view()
+                .test_id("sidebar-brand")
+                .h(px(48.0))
+                .pl(move || px((window_title_bar().left.0 + 12.0).max(20.0)))
+                .pr(px(14.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(move || theme().sidebar_border)
+                .window_drag(true)
+                .child(
+                    text("AI ToolPlus")
+                        .test_id("sidebar-brand-text")
+                        .text_size(px(16.0))
+                        .line_height(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().sidebar_foreground)
+                        .number_of_lines(1),
+                ),
+        )
+        .child(
+            scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
+                view()
+                    .w_full()
+                    .py(px(6.0))
+                    .gap(px(1.0))
+                    .child(sidebar_group(move || app.tr("layout.coding_tools")))
+                    .child(dynamic(move || {
+                        let _ = visible_tools.get();
+                        untracked(|| build_tool_nav_items(app))
+                    }))
+                    .child(sidebar_group(move || app.tr("layout.shared_resources")))
+                    .child(sidebar_item(app, Page::Gateway))
+                    .child(sidebar_item(app, Page::Mcp))
+                    .child(sidebar_item(app, Page::Skills))
+                    .child(sidebar_item(app, Page::Usage)),
+            ),
+        )
+        .child(
+            view()
+                .test_id("sidebar-footer")
+                .px(px(8.0))
+                .py(px(6.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .border_t_1()
+                .border_color(move || theme().sidebar_border)
+                .child(sidebar_footer_item(
+                    app,
+                    Page::Apps,
+                    icons::LAYOUT_GRID_SVG,
+                    move || app.tr("layout.apps"),
+                    move || {
+                        app.local_env_tools.with(|list| {
+                            list.iter().any(|s| {
+                                s.version
+                                    .as_deref()
+                                    .zip(s.latest_version.as_deref())
+                                    .is_some_and(|(l, r)| aitoolplus_core::local_env::update_available(l, r))
+                            })
+                        })
+                    },
+                ))
+                .child(sidebar_footer_item(
+                    app,
+                    Page::Settings,
+                    icons::SETTINGS_SVG,
+                    move || app.tr("layout.settings"),
+                    move || {
+                        app.update_info.with(|u| {
+                            u.as_ref().is_some_and(|info| info.update_available)
+                        })
+                    },
+                )),
+        )
+}
+
+fn build_tool_nav_items(app: AppStore) -> View {
+    let mut col = view().w_full().gap(px(1.0));
+    let show_ag = app.is_tool_visible("antigravity");
+    let mut ag_rendered = false;
+
+    for tool in ToolId::ALL {
+        if !app.is_tool_visible(tool.key()) {
+            continue;
+        }
+        col = col.child(sidebar_item(app, Page::Tool(tool)));
+        if tool == ToolId::Codex && show_ag {
+            col = col.child(sidebar_item(app, Page::Antigravity));
+            ag_rendered = true;
+        }
+    }
+    if show_ag && !ag_rendered {
+        col = col.child(sidebar_item(app, Page::Antigravity));
+    }
+    col
+}
+
+fn sidebar_group(label: impl Fn() -> SharedString + 'static) -> impl IntoElement {
+    view()
+        .px(px(18.0))
+        .pt(px(12.0))
+        .pb(px(4.0))
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .line_height(px(13.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(move || theme().muted_foreground)
+                .number_of_lines(1),
+        )
+}
+
+fn sidebar_item(app: AppStore, page: Page) -> impl IntoElement {
+    let is_active = move || app.page() == page;
+    let icon_markup = match page {
+        Page::Tool(tool) => icons::tool_icon(tool),
+        Page::Antigravity => icons::GEMINI_SVG,
+        Page::Gateway => icons::SERVER_SVG,
+        Page::Mcp => icons::MCP_SVG,
+        Page::Skills => icons::SPARKLES_SVG,
+        Page::Usage => icons::BAR_CHART_SVG,
+        Page::Apps => icons::LAYOUT_GRID_SVG,
+        Page::Settings => icons::SETTINGS_SVG,
+    };
+    let label_fn = move || match page {
+        Page::Tool(tool) => app.tool_name(tool),
+        Page::Antigravity => app.tr("layout.antigravity"),
+        Page::Gateway => app.raw("本地网关", "Gateway"),
+        Page::Mcp => app.tr("layout.mcp_servers"),
+        Page::Skills => app.tr("layout.skills"),
+        Page::Usage => app.tr("layout.usage"),
+        Page::Apps => app.tr("layout.apps"),
+        Page::Settings => app.tr("layout.settings"),
+    };
+
+    button()
+        .test_id(&format!("nav-{}", page.key()))
+        .selected(is_active)
+        .on_press(move || app.navigate(page))
+        .h(px(34.0))
+        .mx(px(8.0))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .rounded(px(8.0))
+        .transition()
+        .duration(150.0)
+        .ease_out()
+        .bg(move || {
+            if is_active() {
+                ut::row_selected()
+            } else {
+                nsh_core::element::AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                if is_active() {
+                    ut::row_selected()
+                } else {
+                    ut::row_hover()
+                }
+            })
+        })
+        .active(|s| s.bg(ut::row_selected).scale(0.985))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .size(px(20.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icon_markup, 15.0, move || {
+                    if is_active() {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                })),
+        )
+        .child(
+            text(label_fn)
+                .test_id(&format!("nav-label-{}", page.key()))
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(13.0))
+                .line_height(px(15.0))
+                .font_weight(FontWeight::NORMAL)
+                .style_when(is_active, |s| s.font_weight(FontWeight::SEMIBOLD))
+                .text_color(move || {
+                    if is_active() {
+                        theme().sidebar_foreground
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .number_of_lines(1),
+        )
+}
+
+fn sidebar_footer_item(
+    app: AppStore,
+    page: Page,
+    icon_markup: &'static str,
+    label: impl Fn() -> SharedString + 'static,
+    has_dot: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let is_active = move || app.page() == page;
+    let mut btn = button()
+        .test_id(&format!("nav-{}", page.key()))
+        .selected(is_active)
+        .on_press(move || app.navigate(page))
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(34.0))
+        .px(px(8.0))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .rounded(px(7.0))
+        .transition()
+        .duration(150.0)
+        .ease_out()
+        .bg(move || {
+            if is_active() {
+                ut::row_selected()
+            } else {
+                nsh_core::element::AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                if is_active() {
+                    ut::row_selected()
+                } else {
+                    ut::row_hover()
+                }
+            })
+        })
+        .active(|s| s.bg(ut::row_selected).scale(0.985))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .relative()
+                .flex_shrink_0()
+                .child(icons::icon(icon_markup, 14.0, move || {
+                    if is_active() {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                }))
+                .child(when(has_dot, move || {
+                    view()
+                        .absolute()
+                        .top(px(-2.0))
+                        .right(px(-3.0))
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(move || theme().destructive)
+                })),
+        )
+        .child(
+            text(label)
+                .test_id(&format!("nav-label-{}", page.key()))
+                .text_size(px(12.5))
+                .line_height(px(14.0))
+                .font_weight(FontWeight::NORMAL)
+                .style_when(is_active, |s| s.font_weight(FontWeight::SEMIBOLD))
+                .text_color(move || {
+                    if is_active() {
+                        theme().sidebar_foreground
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .number_of_lines(1),
+        );
+    if page == Page::Apps {
+        btn = btn.tooltip(ui::app_tooltip(move || {
+            if has_dot() {
+                app.raw("有可用 CLI 工具更新", "CLI updates available")
+            } else {
+                app.tr("layout.apps")
+            }
+        }));
+    } else if page == Page::Settings {
+        btn = btn.tooltip(ui::app_tooltip(move || {
+            if has_dot() {
+                app.raw("发现应用新版本", "App update available")
+            } else {
+                app.tr("layout.settings")
+            }
+        }));
+    }
+    btn
+}
+
+fn compact_window_bar() -> View {
+    view()
+        .test_id("topbar")
+        .h(px(48.0))
+        .w_full()
+        .flex_shrink_0()
+        .bg(move || theme().background)
+        .border_b_1()
+        .border_color(move || theme().sidebar_border)
+        .window_drag(true)
+}
+
+fn topbar(app: AppStore) -> View {
+    let title_fn = move || match app.page() {
+        Page::Tool(tool) => app.tool_name(tool),
+        Page::Antigravity => {
+            if app.ag_tab.get() == AntigravityPageTab::Sessions {
+                app.tr("layout.antigravity_sessions")
+            } else {
+                app.tr("layout.antigravity_accounts")
+            }
+        }
+        Page::Gateway => app.raw("本地代理网关", "Local Gateway"),
+        Page::Mcp => app.tr("layout.mcp_servers"),
+        Page::Skills => app.tr("layout.skills"),
+        Page::Usage => app.tr("layout.usage"),
+        Page::Apps => app.tr("local_env.local_environment"),
+        Page::Settings => app.tr("layout.settings"),
+    };
+
+    view()
+        .test_id("topbar")
+        .h(px(48.0))
+        .pl(px(24.0))
+        .pr(move || px(window_title_bar().right.0.max(16.0)))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .bg(move || theme().background)
+        .border_b_1()
+        .border_color(move || theme().sidebar_border)
+        .window_drag(true)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    text(title_fn)
+                        .test_id("topbar-title")
+                        .text_size(px(15.5))
+                        .line_height(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground)
+                        .number_of_lines(1),
+                )
+                .child(when(
+                    move || {
+                        app.with_settings(|s| {
+                            s.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
+                                && !s.proxy_url.trim().is_empty()
+                        })
+                    },
+                    move || {
+                        ui::status_dot_badge(
+                            move || app.tr("layout.proxy_active"),
+                            ut::success,
+                        )
+                    },
+                )),
+        )
+}
+
+fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
+    when(
+        move || app.confirm_modal.with(Option::is_some),
+        move || {
+            let title = move || {
+                app.confirm_modal
+                    .with(|c| c.as_ref().map(|m| m.title.clone()).unwrap_or_default())
+            };
+            let message = move || {
+                app.confirm_modal
+                    .with(|c| c.as_ref().map(|m| m.message.clone()).unwrap_or_default())
+            };
+            ui::modal_dialog(
+                "confirm-dialog",
+                title,
+                420.0,
+                260.0,
+                move || app.confirm_modal.set(None),
+                text(message)
+                    .text_size(px(13.0))
+                    .text_color(move || theme().secondary),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ui::app_button(
+                        move || app.raw("取消", "Cancel"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.confirm_modal.set(None),
+                    ))
+                    .child(dynamic(move || {
+                        let action_kind = app.confirm_modal.with(|c| {
+                            c.as_ref().map(|m| match &m.action {
+                                ConfirmAction::RestoreBackup(_) => 1u8,
+                                ConfirmAction::CleanupAntigravitySessions(_) => 2u8,
+                                _ => 0u8,
+                            })
+                        });
+                        let (label, variant) = match action_kind {
+                            Some(1) => (app.raw("确认恢复", "Restore"), ButtonVariant::Primary),
+                            Some(2) => (app.raw("立即清理", "Clean Up"), ButtonVariant::Danger),
+                            _ => (app.raw("确认删除", "Delete"), ButtonVariant::Danger),
+                        };
+                        untracked(|| {
+                            ui::app_button(
+                                label,
+                                variant,
+                                ButtonSize::Md,
+                                move || app.execute_confirm(),
+                            )
+                        })
+                    })),
+            )
+        },
+    )
+}

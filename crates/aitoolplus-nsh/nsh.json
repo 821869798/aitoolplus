@@ -1,0 +1,24 @@
+{
+  "name": "AI ToolPlus",
+  "id": "com.aitoolplus.app",
+  "version": "0.2.14",
+  "appearance": "system",
+  "singleInstance": true,
+  "theme": "theme.json",
+  "rust": ".",
+  "root": "App",
+  "window": {
+    "defaultSize": {
+      "width": 1180,
+      "height": 760
+    }
+  },
+  "capabilities": {
+    "application": true,
+    "windows": true,
+    "clipboard": true,
+    "openUrl": {
+      "schemes": ["https", "http"]
+    }
+  }
+}
