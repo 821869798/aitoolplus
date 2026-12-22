@@ -1713,6 +1713,7 @@ pub struct AppStore {
     pub prompt_dialog: Signal<Option<PromptDialogDraft>>,
     pub runtime_edit: Signal<Option<RuntimeEditDraft>>,
     pub runtime_rev: Signal<u64>,
+    pub sidebar_collapsed: Signal<bool>,
     pub confirm_modal: Signal<Option<ConfirmModal>>,
     pub prompt_search: Signal<String>,
     pub provider_test_results: Signal<BTreeMap<String, ConnectivityResult>>,
@@ -1911,6 +1912,7 @@ impl AppStore {
             prompt_dialog: signal(None),
             runtime_edit: signal(None),
             runtime_rev: signal(0),
+            sidebar_collapsed: signal(false),
             confirm_modal: signal_with(None, SignalEquals::Never),
             prompt_search: signal(String::new()),
             provider_test_results: signal_with(BTreeMap::new(), SignalEquals::Never),
@@ -3475,6 +3477,34 @@ impl AppStore {
             self.window_open.set(false);
         } else {
             self.cleanup_and_quit();
+        }
+    }
+
+    pub fn toggle_sidebar(&self) {
+        self.sidebar_collapsed.update(|v| *v = !*v);
+    }
+
+    pub fn refresh_current_page(&self) {
+        match self.page() {
+            Page::Antigravity => {
+                if self.ag_tab.get_untracked() == AntigravityPageTab::Sessions {
+                    self.load_antigravity_sessions();
+                } else {
+                    self.refresh_all_antigravity();
+                }
+            }
+            Page::Usage => self.refresh_usage(),
+            Page::Apps => self.refresh_local_env(),
+            Page::Skills => self.scan_and_sync_skills(),
+            Page::Settings => self.refresh_backup_files(),
+            Page::Gateway => self.refresh_gateway_state(),
+            Page::Tool(tool) => match self.tool_tab() {
+                ToolTab::Sessions => self.load_tool_sessions(tool),
+                ToolTab::Extensions => self.load_pi_extensions(),
+                ToolTab::Plugins | ToolTab::Marketplace => self.load_tool_plugins(tool),
+                _ => self.test_all_providers(tool),
+            },
+            Page::Mcp => {}
         }
     }
 

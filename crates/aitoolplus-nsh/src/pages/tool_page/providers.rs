@@ -277,7 +277,7 @@ pub fn providers_section(app: AppStore, tool: ToolId) -> View {
                             .cursor(Cursor::Pointer)
                             .hover(|s| s.bg(ut::row_hover))
                             .active(|s| s.bg(ut::row_selected))
-                            .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                             .on_press(move || disabled_collapsed.update(|v| *v = !*v))
                             .child(
                                 when(
@@ -408,7 +408,7 @@ fn gateway_capsule_pill(app: AppStore, tool: ToolId) -> View {
                         .border_color(move || theme().border)
                         .hover(|s| s.bg(ut::card_hover).border_color(ut::card_border_hover))
                         .active(|s| s.scale(0.97))
-                        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(dot_color))
                         .child(
                             text(label)
@@ -442,7 +442,7 @@ fn gateway_capsule_pill(app: AppStore, tool: ToolId) -> View {
                         .border_color(move || theme().border)
                         .hover(|s| s.bg(ut::card_hover).border_color(ut::card_border_hover))
                         .active(|s| s.scale(0.97))
-                        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(icons::icon(icons::LAYOUT_GRID_SVG, 12.0, || theme().muted_foreground))
                         .child(
                             text(if mode == GatewayProxyMode::Aggregate {
@@ -655,7 +655,7 @@ fn provider_card(
                                         .border_color(move || theme().border)
                                         .hover(|s| s.border_color(move || theme().primary))
                                         .active(|s| s.scale(0.95))
-                                        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                         .child(icons::icon(icons::EXTERNAL_LINK_SVG, 9.5, || theme().primary))
                                         .child(
                                             text(move || app.raw("官网", "Site"))
@@ -685,7 +685,7 @@ fn provider_card(
                                     .duration(150.0)
                                     .ease_out()
                                     .hover(|s| s.opacity(0.75))
-                                    .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                     .child(icons::icon(icons::EXTERNAL_LINK_SVG, 10.5, || {
                                         theme().muted_foreground
                                     }))
@@ -871,7 +871,7 @@ fn provider_card(
                             })
                             .hover(|s| s.opacity(0.88))
                             .active(|s| s.scale(0.96))
-                            .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                             .disabled_style(move |s| s.opacity(if is_disabled { 0.45 } else { 0.85 }))
                             .child(icons::icon(
                                 if is_applied {
@@ -884,7 +884,7 @@ fn provider_card(
                                 11.5,
                                 move || {
                                     if is_applied {
-                                        theme().primary
+                                        ut::accent_text()
                                     } else {
                                         theme().foreground
                                     }
@@ -896,7 +896,7 @@ fn provider_card(
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(move || {
                                         if is_applied {
-                                            theme().primary
+                                            ut::accent_text()
                                         } else {
                                             theme().foreground
                                         }

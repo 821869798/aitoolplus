@@ -112,7 +112,7 @@ fn model_picker_input(
                     }
                 })
                 .hover(|s| s.bg(ut::card_hover).border_color(move || theme().ring))
-                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(icons::icon(icons::CHEVRON_DOWN_SVG, 13.0, move || {
                     if open_sig.get() {
                         theme().primary
@@ -444,7 +444,7 @@ fn multi_pick_popover(
             }
         })
         .hover(|s| s.bg(ut::card_hover))
-        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(icons::icon(icons::PLUS_SVG, 12.0, || theme().primary))
         .child(
             text(move || app.raw("选择添加", "Pick Models"))
@@ -696,7 +696,7 @@ fn fetch_models_button(app: AppStore) -> impl IntoElement {
         .border_color(move || theme().border)
         .hover(|s| s.bg(ut::btn_secondary_hover).border_color(ut::card_border_hover))
         .active(|s| s.bg(ut::btn_secondary_active).scale(0.97))
-        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.55))
         .child(dynamic(move || {
             if fetching_sig.get() {

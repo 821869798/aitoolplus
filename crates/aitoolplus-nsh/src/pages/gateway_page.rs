@@ -662,7 +662,7 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
                 .ease_out()
                 .hover(|s| s.bg(ut::accent_subtle))
                 .active(|s| s.scale(0.96))
-                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     text(move || app.raw("查看详情", "Inspect"))
                         .text_size(px(11.5))

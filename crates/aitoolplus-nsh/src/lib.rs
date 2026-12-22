@@ -35,6 +35,9 @@ pub fn App() -> impl IntoElement {
     effect(move || {
         desktop::sync_tray(app);
     });
+    effect(move || {
+        desktop::sync_app_menu(app);
+    });
     desktop::start_background_loops(app);
 
     let mut tb = nsh_core::desktop::TitleBarOptions::default();
@@ -44,6 +47,10 @@ pub fn App() -> impl IntoElement {
     let mut attrs = nsh_core::desktop::WindowAttributes::default();
     attrs.title_bar = Some(tb);
     attrs.min_size = Some(Some(Size::new(px(900.0), px(600.0))));
+    #[cfg(target_os = "macos")]
+    {
+        attrs.backdrop = Some(nsh_core::desktop::Backdrop::Sidebar);
+    }
 
     app_window()
         .id("main")

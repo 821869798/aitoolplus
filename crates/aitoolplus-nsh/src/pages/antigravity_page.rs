@@ -329,7 +329,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                             })
                             .scale(0.97)
                         })
-                        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(view().size(px(6.0)).rounded_full().bg(move || {
                             if auto_on() {
                                 ut::success()
@@ -411,7 +411,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                             })
                             .scale(0.97)
                         })
-                        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(view().size(px(6.0)).rounded_full().bg(move || {
                             if lock_on() {
                                 ut::ag_cli()
@@ -542,7 +542,7 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                     })
                     .scale(0.97)
                 })
-                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     text(if val == AntigravityTierFilter::All {
                         app.raw("全部", "All")
@@ -766,7 +766,7 @@ fn icon_box_btn(
                     .scale(0.95)
             }
         })
-        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(icons::icon(icon_markup, 13.0, fg))
 }
 
@@ -823,7 +823,7 @@ fn icon_box_btn_loading(
                     .scale(0.95)
             }
         })
-        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.45))
         .child(dynamic(move || {
             if loading() {
@@ -989,7 +989,7 @@ fn account_card(
                     .ease_out()
                     .hover(|s| s.opacity(0.82))
                     .active(|s| s.scale(0.99))
-                    .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().destructive))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().destructive))
                     .child(icons::icon(icons::ALERT_SVG, 13.0, || theme().destructive))
                     .child(
                         text(raw_reason)
@@ -1477,7 +1477,7 @@ fn client_switch_pill(
             })
         })
         .active(|s| s.scale(0.95))
-        .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(icons::icon(icon_markup, 10.5, move || {
             if active {
                 accent()

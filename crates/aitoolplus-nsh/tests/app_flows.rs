@@ -1459,3 +1459,28 @@ fn pi_and_opencode_split_enabled_and_disabled_sections() {
     assert!(oc_en_y < oc_dis_hdr_y, "enabled OpenCode card must appear above disabled header");
     assert!(oc_dis_y > oc_dis_hdr_y, "disabled OpenCode card must appear below disabled header");
 }
+
+#[test]
+fn sidebar_toggle_collapses_and_restores_without_overflow() {
+    let _env = TempEnv::new("sidebar-toggle");
+    let mut app = start_desktop(1180.0, 760.0);
+
+    app.wait_for("id:sidebar").unwrap();
+    app.wait_for("id:sidebar-toggle").unwrap();
+    assert_shell_geometry(&app, 1180.0, "sidebar-open-1180");
+
+    // Collapse at desktop width
+    app.press("id:sidebar-toggle").unwrap();
+    assert!(!app.screen().matches("id:sidebar").unwrap_or(false));
+    assert_vertically_centered(&app, "id:topbar", "id:topbar-title", "sidebar-closed-1180");
+    assert_no_horizontal_overflow(&app, 1180.0, "sidebar-closed-1180");
+
+    // Narrow viewport while collapsed
+    app.set_viewport(Size::new(Points(960.0), Points(640.0))).unwrap();
+    assert_no_horizontal_overflow(&app, 960.0, "sidebar-closed-960");
+
+    // Restore sidebar
+    app.press("id:sidebar-toggle").unwrap();
+    app.wait_for("id:sidebar").unwrap();
+    assert_shell_geometry(&app, 960.0, "sidebar-restored-960");
+}

@@ -5,10 +5,12 @@ use std::time::Duration;
 use aitoolplus_core::ToolId;
 use aitoolplus_core::antigravity;
 use aitoolplus_core::providers;
-use nsh_core::element::desktop::{MenuItem, set_tray, tray};
+use nsh_core::desktop::MenuRole;
+use nsh_core::element::desktop::{MenuItem, set_application_menu, set_tray, tray};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
-use crate::store::AppStore;
+use crate::store::{AppStore, Page};
 
 /// Start decoupled background timers (10s CLI-lock check, 60s auto-refresh/auto-backup).
 /// No-op on headless/non-desktop targets so automated tests exit immediately.
@@ -129,4 +131,65 @@ pub fn sync_tray(app: AppStore) {
                 app.set_window_open(true);
             }),
     );
+}
+
+/// Install or refresh the native desktop application menu with standard HIG shortcuts.
+pub fn sync_app_menu(app: AppStore) {
+    if !os().is_desktop() {
+        return;
+    }
+    let _lang = app.language();
+
+    let mut app_items = vec![
+        MenuItem::new(app.raw("设置…", "Settings…").to_string())
+            .shortcut("mod+,")
+            .on_select(move || app.navigate(Page::Settings)),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Hide),
+    ];
+    if os() == Os::MacOs {
+        app_items.push(MenuItem::role(MenuRole::HideOthers));
+        app_items.push(MenuItem::role(MenuRole::ShowAll));
+    }
+    app_items.push(MenuItem::separator());
+    app_items.push(
+        MenuItem::new(app.raw("退出 AI ToolPlus", "Quit AI ToolPlus").to_string())
+            .shortcut("mod+q")
+            .on_select(move || app.cleanup_and_quit()),
+    );
+
+    let edit_items = vec![
+        MenuItem::role(MenuRole::Undo),
+        MenuItem::role(MenuRole::Redo),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Cut),
+        MenuItem::role(MenuRole::Copy),
+        MenuItem::role(MenuRole::Paste),
+        MenuItem::role(MenuRole::SelectAll),
+    ];
+
+    let view_items = vec![
+        MenuItem::new(app.raw("切换侧边栏", "Toggle Sidebar").to_string())
+            .shortcut("mod+b")
+            .on_select(move || app.toggle_sidebar()),
+        MenuItem::new(app.raw("刷新当前页", "Refresh").to_string())
+            .shortcut("mod+r")
+            .on_select(move || app.refresh_current_page()),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::ToggleFullScreen),
+    ];
+
+    let window_items = vec![
+        MenuItem::role(MenuRole::Minimize),
+        MenuItem::role(MenuRole::Zoom),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Close),
+    ];
+
+    set_application_menu(vec![
+        MenuItem::submenu("AI ToolPlus", app_items),
+        MenuItem::submenu(app.raw("编辑", "Edit").to_string(), edit_items),
+        MenuItem::submenu(app.raw("视图", "View").to_string(), view_items),
+        MenuItem::submenu(app.raw("窗口", "Window").to_string(), window_items),
+    ]);
 }

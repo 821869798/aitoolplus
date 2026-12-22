@@ -3,6 +3,7 @@
 use aitoolplus_core::ToolId;
 use nsh_base::{TextViewPart, TextViewParts, button, theme};
 use nsh_core::element::desktop::title_bar as window_title_bar;
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::pages;
@@ -100,7 +101,10 @@ pub fn shell(app: AppStore) -> impl IntoElement {
         .min_h(px(0.0))
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(sidebar(app))
+        .child(when(
+            move || !app.sidebar_collapsed.get(),
+            move || sidebar(app),
+        ))
         .child(
             view()
                 .flex_1()
@@ -110,7 +114,7 @@ pub fn shell(app: AppStore) -> impl IntoElement {
                     let in_session = app.open_session.with(Option::is_some);
                     untracked(|| {
                         if in_session {
-                            compact_window_bar()
+                            compact_window_bar(app)
                         } else {
                             topbar(app)
                         }
@@ -162,13 +166,17 @@ pub fn shell(app: AppStore) -> impl IntoElement {
 
 fn sidebar(app: AppStore) -> impl IntoElement {
     let visible_tools = computed(move || app.with_settings(|s| s.visible_tools.clone()));
-    view()
+    let sb = view()
         .test_id("sidebar")
         .w(px(200.0))
         .flex_shrink_0()
-        .bg(move || theme().sidebar)
         .border_r_1()
-        .border_color(move || theme().sidebar_border)
+        .border_color(move || theme().sidebar_border);
+    #[cfg(target_os = "macos")]
+    let sb = sb.bg(move || theme().sidebar.opacity(0.72));
+    #[cfg(not(target_os = "macos"))]
+    let sb = sb.bg(move || theme().sidebar);
+    sb
         .child(
             view()
                 .test_id("sidebar-brand")
@@ -474,16 +482,45 @@ fn sidebar_footer_item(
     btn
 }
 
-fn compact_window_bar() -> View {
+fn sidebar_toggle_button(app: AppStore) -> impl IntoElement {
+    ui::app_icon_button_tip(
+        icons::SIDEBAR_LEFT_SVG,
+        "Toggle sidebar",
+        move || {
+            let k = if os() == Os::MacOs { "⌘B" } else { "Ctrl+B" };
+            if app.sidebar_collapsed.get() {
+                app.raw(&format!("展开侧边栏 ({k})"), &format!("Show Sidebar ({k})"))
+            } else {
+                app.raw(&format!("收起侧边栏 ({k})"), &format!("Hide Sidebar ({k})"))
+            }
+        },
+        false,
+        move || app.toggle_sidebar(),
+    )
+    .test_id("sidebar-toggle")
+}
+
+fn compact_window_bar(app: AppStore) -> View {
     view()
         .test_id("topbar")
         .h(px(48.0))
         .w_full()
+        .pl(move || {
+            if app.sidebar_collapsed.get() {
+                px((window_title_bar().left.0 + 12.0).max(16.0))
+            } else {
+                px(16.0)
+            }
+        })
+        .pr(move || px(window_title_bar().right.0.max(16.0)))
         .flex_shrink_0()
+        .flex_row()
+        .items_center()
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().sidebar_border)
         .window_drag(true)
+        .child(sidebar_toggle_button(app))
 }
 
 fn topbar(app: AppStore) -> View {
@@ -507,7 +544,13 @@ fn topbar(app: AppStore) -> View {
     view()
         .test_id("topbar")
         .h(px(48.0))
-        .pl(px(24.0))
+        .pl(move || {
+            if app.sidebar_collapsed.get() {
+                px((window_title_bar().left.0 + 12.0).max(16.0))
+            } else {
+                px(16.0)
+            }
+        })
         .pr(move || px(window_title_bar().right.0.max(16.0)))
         .flex_shrink_0()
         .flex_row()
@@ -525,6 +568,7 @@ fn topbar(app: AppStore) -> View {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
+                .child(sidebar_toggle_button(app))
                 .child(
                     text(title_fn)
                         .test_id("topbar-title")

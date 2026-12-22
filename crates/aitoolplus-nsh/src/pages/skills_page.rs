@@ -581,7 +581,7 @@ fn skill_card(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) -> View {
                                 .duration(150.0)
                                 .ease_out()
                                 .hover(|s| s.bg(ut::row_hover))
-                                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                 .child(icons::icon(source_icon, 11.0, ut::accent_text))
                                 .child(
                                     text(source_label)
@@ -918,7 +918,7 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                                 .ease_out()
                                 .hover(|s| s.bg(ut::row_hover))
                                 .active(|s| s.scale(0.96))
-                                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                 .child(icons::icon(icons::EXTERNAL_LINK_SVG, 11.0, || theme().muted_foreground))
                                 .child(
                                     text(move || app.raw("查看", "View"))
@@ -1313,7 +1313,7 @@ fn store_skillssh_body(app: AppStore) -> View {
                     })
                     .scale(0.96)
                 })
-                .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     text(move || app.raw(zh, en))
                         .text_size(px(11.5))
@@ -1999,7 +1999,7 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                     .border_color(move || if is_on { theme().primary } else { theme().border })
                                     .hover(|s| s.opacity(0.9))
                                     .active(|s| s.scale(0.97))
-                                    .focus_visible(|s| s.ring(px(1.5)).ring_color(move || theme().primary))
+                                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                     .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || {
                                         if is_on { ut::success() } else { theme().border }
                                     }))

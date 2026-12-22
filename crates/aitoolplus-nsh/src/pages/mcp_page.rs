@@ -240,7 +240,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                     .justify_center()
                     .hover(|st| st.bg(ut::card_hover))
                     .active(|st| st.scale(0.9))
-                    .focus_visible(|st| st.ring(px(1.5)).ring_color(move || theme().primary))
+                    .focus_visible(|st| st.outline(px(2.0)).outline_color(move || theme().ring))
                     .child(icons::icon(icons::tool_icon(tool), 12.0, || theme().foreground)),
             );
         }
@@ -261,7 +261,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
             .justify_center()
             .hover(|st| st.bg(ut::row_hover))
             .active(|st| st.scale(0.9))
-            .focus_visible(|st| st.ring(px(1.5)).ring_color(move || theme().primary))
+            .focus_visible(|st| st.outline(px(2.0)).outline_color(move || theme().ring))
             .child(icons::icon(icons::PLUS_SVG, 11.0, || theme().muted_foreground)),
     );
 
