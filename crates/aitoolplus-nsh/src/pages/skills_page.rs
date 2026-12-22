@@ -1975,47 +1975,67 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                 )
                         });
 
-                        let mut tool_grid = view().w_full().flex_row().flex_wrap().gap(px(6.0));
-                        for &tool in tools {
-                            let id_sw = skill_id.clone();
-                            let is_on = live_skill.is_enabled_in(tool);
-                            tool_grid = tool_grid.child(
-                                button()
-                                    .selected(move || is_on)
-                                    .on_press(move || app.toggle_skill_tool(&id_sw, tool))
-                                    .w(px(165.0))
-                                    .h(px(34.0))
-                                    .px(px(9.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .rounded(px(7.0))
-                                    .cursor(Cursor::Pointer)
-                                    .transition()
-                                    .duration(150.0)
-                                    .ease_out()
-                                    .bg(move || if is_on { ut::accent_subtle() } else { theme().sidebar })
-                                    .border_1()
-                                    .border_color(move || if is_on { theme().primary } else { theme().border })
-                                    .hover(|s| s.opacity(0.9))
-                                    .active(|s| s.scale(0.97))
-                                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                                    .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || {
-                                        if is_on { ut::success() } else { theme().border }
-                                    }))
-                                    .child(icons::icon(icons::tool_icon(tool), 13.0, move || {
-                                        if is_on { ut::accent_text() } else { theme().secondary }
-                                    }))
-                                    .child(
-                                        text(move || app.tool_name(tool))
-                                            .flex_1()
+                        let mut tool_grid = view()
+                            .test_id("skill-drawer-tool-grid")
+                            .w_full()
+                            .min_w(px(0.0))
+                            .gap(px(6.0));
+                        for chunk in tools.chunks(3) {
+                            let mut row = view()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0));
+                            for &tool in chunk {
+                                let id_sw = skill_id.clone();
+                                let is_on = live_skill.is_enabled_in(tool);
+                                row = row.child(
+                                    view().flex_1().min_w(px(0.0)).child(
+                                        button()
+                                            .test_id(&format!("skill-drawer-tool-{}", tool.key()))
+                                            .selected(move || is_on)
+                                            .on_press(move || app.toggle_skill_tool(&id_sw, tool))
+                                            .w_full()
                                             .min_w(px(0.0))
-                                            .text_size(px(11.5))
-                                            .font_weight(if is_on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                            .text_color(move || if is_on { theme().foreground } else { theme().secondary })
-                                            .number_of_lines(1),
+                                            .h(px(34.0))
+                                            .px(px(9.0))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .rounded(px(7.0))
+                                            .cursor(Cursor::Pointer)
+                                            .transition()
+                                            .duration(150.0)
+                                            .ease_out()
+                                            .bg(move || if is_on { ut::accent_subtle() } else { theme().sidebar })
+                                            .border_1()
+                                            .border_color(move || if is_on { theme().primary } else { theme().border })
+                                            .hover(|s| s.opacity(0.9))
+                                            .active(|s| s.scale(0.97))
+                                            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                                            .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || {
+                                                if is_on { ut::success() } else { theme().border }
+                                            }))
+                                            .child(icons::icon(icons::tool_icon(tool), 13.0, move || {
+                                                if is_on { ut::accent_text() } else { theme().secondary }
+                                            }))
+                                            .child(
+                                                text(move || app.tool_name(tool))
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(if is_on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                                    .text_color(move || if is_on { theme().foreground } else { theme().secondary })
+                                                    .number_of_lines(1),
+                                            ),
                                     ),
-                            );
+                                );
+                            }
+                            for _ in chunk.len()..3 {
+                                row = row.child(view().flex_1().min_w(px(0.0)));
+                            }
+                            tool_grid = tool_grid.child(row);
                         }
 
                         let has_multi_docs = doc_names.len() > 1;

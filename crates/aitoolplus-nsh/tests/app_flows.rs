@@ -881,6 +881,52 @@ fn skills_github_link_and_right_drawer_geometry() {
         !app.screen().matches("text:Universal Agent").unwrap_or(false),
         "expected localized Chinese tool name 通用Agent instead of Universal Agent"
     );
+
+    // 3. Verify agent toggles render 3 equal-width items per row at default 1180x760 window size
+    let t0 = app.screen().layout("id:skill-drawer-tool-claude_code").unwrap().expect("tool 0");
+    let t1 = app.screen().layout("id:skill-drawer-tool-agents").unwrap().expect("tool 1");
+    let t2 = app.screen().layout("id:skill-drawer-tool-codex").unwrap().expect("tool 2");
+    assert!(
+        (t0.bounds.origin.y.0 - t1.bounds.origin.y.0).abs() <= 1.0
+            && (t1.bounds.origin.y.0 - t2.bounds.origin.y.0).abs() <= 1.0,
+        "first 3 agent buttons must share the same row: y=({}, {}, {})",
+        t0.bounds.origin.y.0,
+        t1.bounds.origin.y.0,
+        t2.bounds.origin.y.0
+    );
+    assert!(
+        t0.bounds.origin.x.0 < t1.bounds.origin.x.0 && t1.bounds.origin.x.0 < t2.bounds.origin.x.0,
+        "first 3 agent buttons must appear left-to-right"
+    );
+    assert!(
+        (t0.bounds.size.width.0 - t1.bounds.size.width.0).abs() <= 1.5
+            && (t1.bounds.size.width.0 - t2.bounds.size.width.0).abs() <= 1.5,
+        "first 3 agent buttons must have equal widths: w=({}, {}, {})",
+        t0.bounds.size.width.0,
+        t1.bounds.size.width.0,
+        t2.bounds.size.width.0
+    );
+    // Row 3 (2 items + 1 empty spacer) must match Row 1 column widths and left x edges
+    let t_kimi = app.screen().layout("id:skill-drawer-tool-kimi").unwrap().expect("kimi");
+    let t_hermes = app.screen().layout("id:skill-drawer-tool-hermes").unwrap().expect("hermes");
+    assert!(
+        (t_kimi.bounds.size.width.0 - t0.bounds.size.width.0).abs() <= 0.5
+            && (t_hermes.bounds.size.width.0 - t1.bounds.size.width.0).abs() <= 0.5,
+        "row 3 buttons must match corresponding row 1 column widths: row1=({:.2}, {:.2}), row3=({:.2}, {:.2})",
+        t0.bounds.size.width.0,
+        t1.bounds.size.width.0,
+        t_kimi.bounds.size.width.0,
+        t_hermes.bounds.size.width.0
+    );
+    assert!(
+        (t_kimi.bounds.origin.x.0 - t0.bounds.origin.x.0).abs() <= 0.5
+            && (t_hermes.bounds.origin.x.0 - t1.bounds.origin.x.0).abs() <= 0.5,
+        "row 3 buttons must align with row 1 columns: row1=({:.2}, {:.2}), row3=({:.2}, {:.2})",
+        t0.bounds.origin.x.0,
+        t1.bounds.origin.x.0,
+        t_kimi.bounds.origin.x.0,
+        t_hermes.bounds.origin.x.0
+    );
 }
 
 #[test]
@@ -1002,8 +1048,35 @@ fn usage_global_pricing_defaults_keeps_focus_while_typing() {
 
     app.press("id:nav-usage").unwrap();
     app.wait_for("id:usage-subtab-tab-3").unwrap();
+    app.wait_for("id:usage-chart-card").unwrap();
+    let tab_y_before = app
+        .screen()
+        .layout("id:usage-subtab-tab-3")
+        .unwrap()
+        .expect("pricing tab before")
+        .bounds
+        .origin
+        .y
+        .0;
     app.press("id:usage-subtab-tab-3").unwrap();
     app.wait_for("id:usage-global-mult-0").unwrap();
+    assert!(
+        app.screen().matches("id:usage-chart-card").unwrap_or(false),
+        "usage chart card must stay visible on Pricing tab"
+    );
+    let tab_y_after = app
+        .screen()
+        .layout("id:usage-subtab-tab-3")
+        .unwrap()
+        .expect("pricing tab after")
+        .bounds
+        .origin
+        .y
+        .0;
+    assert!(
+        (tab_y_after - tab_y_before).abs() <= 1.0,
+        "pricing tab must not jump vertically: before={tab_y_before:.2}, after={tab_y_after:.2}"
+    );
 
     // Typing multiple characters must not recreate the input or drop the edited value
     app.clear("id:usage-global-mult-0").unwrap();

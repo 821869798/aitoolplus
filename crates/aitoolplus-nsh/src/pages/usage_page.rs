@@ -129,17 +129,8 @@ pub fn render_usage_page(app: AppStore) -> View {
                                     ))
                             },
                         ))
-                        .child(when(
-                            move || app.usage_subtab.get() != UsageSubTab::Pricing,
-                            move || {
-                                view()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .gap(px(18.0))
-                                    .child(kpi_8_grid(app))
-                                    .child(chart_card(app))
-                            },
-                        ))
+                        .child(kpi_8_grid(app))
+                        .child(chart_card(app))
                         .child(subtabs_section(app)),
                 ),
         ),
