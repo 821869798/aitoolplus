@@ -1508,6 +1508,9 @@ pub enum ConfirmAction {
     DeletePricing(String),
     DeleteBackupFile(PathBuf),
     RestoreBackup(PathBuf),
+    RestoreSkillsToPlain,
+    OverwriteImportSkillDir(PathBuf),
+    OverwriteInstallSkillZip(PathBuf),
 }
 
 // --- Phase 2 & 3 view enums / drafts ---
@@ -3337,6 +3340,11 @@ impl AppStore {
             ConfirmAction::DeletePricing(model_id) => self.delete_model_pricing(&model_id),
             ConfirmAction::DeleteBackupFile(path) => self.delete_backup_file(path),
             ConfirmAction::RestoreBackup(path) => self.restore_local_backup(path),
+            ConfirmAction::RestoreSkillsToPlain => self.restore_skills_to_plain(),
+            ConfirmAction::OverwriteImportSkillDir(path) => self.run_import_skill_dir(path, true),
+            ConfirmAction::OverwriteInstallSkillZip(zip_path) => {
+                self.run_install_skill_zip(zip_path, true)
+            }
         }
     }
 

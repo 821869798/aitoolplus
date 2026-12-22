@@ -413,6 +413,7 @@ fn gateway_capsule_pill(app: AppStore, tool: ToolId) -> View {
                         .child(
                             text(label)
                                 .text_size(px(11.5))
+                                .line_height(px(13.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || theme().foreground)
                                 .number_of_lines(1),
@@ -451,6 +452,7 @@ fn gateway_capsule_pill(app: AppStore, tool: ToolId) -> View {
                                 app.raw("切为聚合模式", "Aggregate")
                             })
                             .text_size(px(11.5))
+                            .line_height(px(13.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || theme().secondary),
                         )
@@ -798,6 +800,7 @@ fn provider_card(
                                         app.raw("未启用", "Disabled")
                                     })
                                     .text_size(px(11.5))
+                                    .line_height(px(13.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(move || {
                                         if is_applied {
@@ -893,6 +896,7 @@ fn provider_card(
                             .child(
                                 text(pill_label)
                                     .text_size(px(12.0))
+                                    .line_height(px(13.5))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(move || {
                                         if is_applied {

@@ -629,14 +629,18 @@ fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
                     .child(dynamic(move || {
                         let action_kind = app.confirm_modal.with(|c| {
                             c.as_ref().map(|m| match &m.action {
-                                ConfirmAction::RestoreBackup(_) => 1u8,
+                                ConfirmAction::RestoreBackup(_)
+                                | ConfirmAction::RestoreSkillsToPlain => 1u8,
                                 ConfirmAction::CleanupAntigravitySessions(_) => 2u8,
+                                ConfirmAction::OverwriteImportSkillDir(_)
+                                | ConfirmAction::OverwriteInstallSkillZip(_) => 3u8,
                                 _ => 0u8,
                             })
                         });
                         let (label, variant) = match action_kind {
                             Some(1) => (app.raw("确认恢复", "Restore"), ButtonVariant::Primary),
                             Some(2) => (app.raw("立即清理", "Clean Up"), ButtonVariant::Danger),
+                            Some(3) => (app.raw("确认覆盖", "Overwrite"), ButtonVariant::Primary),
                             _ => (app.raw("确认删除", "Delete"), ButtonVariant::Danger),
                         };
                         untracked(|| {

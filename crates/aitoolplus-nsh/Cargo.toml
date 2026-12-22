@@ -26,6 +26,7 @@ uuid.workspace = true
 opener.workspace = true
 toml_edit.workspace = true
 rust-i18n.workspace = true
+rfd.workspace = true
 log = "0.4"
 
 nsh-core = { version = "0.10.1", features = ["svg"] }

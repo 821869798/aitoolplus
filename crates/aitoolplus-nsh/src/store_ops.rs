@@ -19,7 +19,9 @@ use aitoolplus_core::usage::UsageDb;
 use nsh_core::prelude::*;
 use serde_json::Value;
 
-use crate::store::{AppStore, BackupFileEntry, Page, UsageSubTab};
+use crate::store::{
+    AppStore, BackupFileEntry, ConfirmAction, ConfirmModal, Page, UsageSubTab,
+};
 
 fn upsert_account(st: &mut antigravity::AntigravityStore, acc: antigravity::AntigravityAccount) {
     if let Some(existing) = st
@@ -2465,6 +2467,247 @@ impl AppStore {
                     app.raw(&format!("已扫描并同步（新增 {found}）"), &format!("Scanned & synced ({found} new)")),
                     false,
                 );
+            }
+        });
+    }
+
+    fn format_duplicate_skill_message(app: AppStore, conflicts: &[String]) -> SharedString {
+        let joined = conflicts.join("\n");
+        app.raw(
+            &format!("以下技能已存在，继续操作将覆盖原有目录：\n{joined}\n\n确定覆盖吗？"),
+            &format!(
+                "The following skills already exist and will be overwritten:\n{joined}\n\nOverwrite anyway?"
+            ),
+        )
+    }
+
+    pub fn restore_skills_to_plain(&self) {
+        if self.skills_busy.get_untracked() {
+            return;
+        }
+        self.skills_busy.set(true);
+        self.skills_busy_action.set(Some("restore"));
+        let paths = self.paths();
+        let mut snap = self.store_snapshot();
+        let busy_sig = self.skills_busy;
+        let action_sig = self.skills_busy_action;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let (restored, failed) = skills::restore_all_to_plain(&mut snap.skills, &paths);
+                (snap.skills, restored, failed)
+            })
+            .await;
+            busy_sig.set(false);
+            action_sig.set(None);
+            match res {
+                Ok((next_skills, restored, failed)) => {
+                    app.mutate_store(|st| {
+                        st.skills = next_skills;
+                    });
+                    let msg = if failed > 0 {
+                        app.raw(
+                            &format!("已将 {restored} 个目录还原为普通目录，{failed} 个失败"),
+                            &format!("Restored {restored} folder(s) to plain directories ({failed} failed)"),
+                        )
+                    } else {
+                        app.raw(
+                            &format!("已将 {restored} 个目录还原为普通目录"),
+                            &format!("Restored {restored} folder(s) to plain directories"),
+                        )
+                    };
+                    app.show_toast(msg, failed > 0 && restored == 0);
+                }
+                Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
+    pub fn pick_and_import_skill_dir(&self) {
+        if self.skills_busy.get_untracked() {
+            return;
+        }
+        let app = *self;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.spawn_app(async move {
+            let title = app
+                .raw("选择包含 SKILL.md 的目录", "Select folder containing SKILL.md")
+                .to_string();
+            let dialog = rfd::AsyncFileDialog::new().set_title(&title);
+            if let Some(folder) = dialog.pick_folder().await {
+                let path = folder.path().to_path_buf();
+                let folder_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.trim_end_matches(skills::DISABLED_SUFFIX).to_string())
+                    .unwrap_or_default();
+                let paths = app.paths();
+                let conflicts = if folder_name.is_empty() {
+                    Vec::new()
+                } else {
+                    app.with_store(|st| {
+                        skills::find_existing_skill_conflicts(&st.skills, &paths, &[folder_name])
+                    })
+                };
+                if !conflicts.is_empty() {
+                    app.confirm_modal.set(Some(ConfirmModal {
+                        title: app.raw("技能已存在", "Skill Already Exists"),
+                        message: Self::format_duplicate_skill_message(app, &conflicts),
+                        action: ConfirmAction::OverwriteImportSkillDir(path),
+                    }));
+                } else {
+                    app.run_import_skill_dir(path, false);
+                }
+            }
+        });
+    }
+
+    pub fn run_import_skill_dir(&self, path: PathBuf, overwrite: bool) {
+        if self.skills_busy.get_untracked() {
+            return;
+        }
+        self.skills_busy.set(true);
+        self.skills_busy_action.set(Some("import_dir"));
+        let paths = self.paths();
+        let settings = self.store_snapshot().skills.settings;
+        let busy_sig = self.skills_busy;
+        let action_sig = self.skills_busy_action;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || skills::install_into_central(&settings, &paths, &path)).await;
+            busy_sig.set(false);
+            action_sig.set(None);
+            match res {
+                Ok(Ok(name)) => {
+                    let paths_merge = app.paths();
+                    app.mutate_store(|st| {
+                        skills::scan_central(&mut st.skills, &paths_merge);
+                    });
+                    let msg = if overwrite {
+                        app.raw(
+                            &format!("已覆盖导入技能 “{name}”"),
+                            &format!("Overwrote and imported skill \"{name}\""),
+                        )
+                    } else {
+                        app.raw(
+                            &format!("已导入技能 “{name}”"),
+                            &format!("Imported skill \"{name}\""),
+                        )
+                    };
+                    app.show_toast(msg, false);
+                }
+                Ok(Err(e)) => app.show_toast(
+                    app.raw(&format!("导入失败: {e}"), &format!("Import failed: {e}")),
+                    true,
+                ),
+                Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
+    pub fn pick_and_install_skill_zip(&self) {
+        if self.skills_busy.get_untracked() {
+            return;
+        }
+        let app = *self;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.spawn_app(async move {
+            let title = app
+                .raw("选择包含 Skill 的 ZIP 压缩包", "Select Skill ZIP archive")
+                .to_string();
+            let filter_label = app
+                .raw("ZIP 压缩包 (*.zip)", "ZIP Archive (*.zip)")
+                .to_string();
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title(&title)
+                .add_filter(&filter_label, &["zip"]);
+            if let Some(handle) = dialog.pick_file().await {
+                let zip_path = handle.path().to_path_buf();
+                app.skills_busy.set(true);
+                app.skills_busy_action.set(Some("import_zip"));
+                let zip_for_inspect = zip_path.clone();
+                let inspect_res =
+                    blocking(move || skills::inspect_zip_skill_names(&zip_for_inspect)).await;
+                app.skills_busy.set(false);
+                app.skills_busy_action.set(None);
+                match inspect_res {
+                    Ok(Ok(candidate_names)) => {
+                        let paths = app.paths();
+                        let conflicts = app.with_store(|st| {
+                            skills::find_existing_skill_conflicts(
+                                &st.skills,
+                                &paths,
+                                &candidate_names,
+                            )
+                        });
+                        if !conflicts.is_empty() {
+                            app.confirm_modal.set(Some(ConfirmModal {
+                                title: app.raw("存在重复技能", "Duplicate Skills Detected"),
+                                message: Self::format_duplicate_skill_message(app, &conflicts),
+                                action: ConfirmAction::OverwriteInstallSkillZip(zip_path),
+                            }));
+                        } else {
+                            app.run_install_skill_zip(zip_path, false);
+                        }
+                    }
+                    Ok(Err(e)) => app.show_toast(
+                        app.raw(&format!("ZIP 安装失败: {e}"), &format!("ZIP install failed: {e}")),
+                        true,
+                    ),
+                    Err(e) => app.show_toast(format!("{e}"), true),
+                }
+            }
+        });
+    }
+
+    pub fn run_install_skill_zip(&self, zip_path: PathBuf, overwrite: bool) {
+        if self.skills_busy.get_untracked() {
+            return;
+        }
+        self.skills_busy.set(true);
+        self.skills_busy_action.set(Some("import_zip"));
+        let paths = self.paths();
+        let mut store = self.store_snapshot().skills;
+        let busy_sig = self.skills_busy;
+        let action_sig = self.skills_busy_action;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                skills::install_from_zip(&paths, &mut store, &zip_path)
+                    .map(|installed| (installed, store))
+            })
+            .await;
+            busy_sig.set(false);
+            action_sig.set(None);
+            match res {
+                Ok(Ok((installed, next_skills))) => {
+                    let paths_merge = app.paths();
+                    app.mutate_store(|st| {
+                        for sk in next_skills.skills {
+                            skills::upsert(&mut st.skills, sk);
+                        }
+                        skills::scan_central(&mut st.skills, &paths_merge);
+                    });
+                    let count = installed.len();
+                    let names = installed.join(", ");
+                    let msg = if overwrite {
+                        app.raw(
+                            &format!("成功从 ZIP 覆盖安装 {count} 个技能: {names}"),
+                            &format!("Overwrote and installed {count} skill(s) from ZIP: {names}"),
+                        )
+                    } else {
+                        app.raw(
+                            &format!("成功从 ZIP 安装 {count} 个技能: {names}"),
+                            &format!("Installed {count} skill(s) from ZIP: {names}"),
+                        )
+                    };
+                    app.show_toast(msg, false);
+                }
+                Ok(Err(e)) => app.show_toast(
+                    app.raw(&format!("ZIP 安装失败: {e}"), &format!("ZIP install failed: {e}")),
+                    true,
+                ),
+                Err(e) => app.show_toast(format!("{e}"), true),
             }
         });
     }

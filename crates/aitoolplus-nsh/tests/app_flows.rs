@@ -735,12 +735,18 @@ fn gateway_mcp_skills_settings_and_tool_tabs() {
     app.wait_for("Demo FS").unwrap();
     assert_no_horizontal_overflow(&app, 1180.0, "mcp-created");
 
-    // Skills Installed & Store tabs
+    // Skills Installed & Store tabs (4 top buttons + More Actions popover with 5 items)
     app.press("id:nav-skills").unwrap();
     app.wait_for("id:skill-search").unwrap();
-    app.wait_for("id:skills-update-all-btn").unwrap();
-    app.wait_for("id:skills-sync-all-btn").unwrap();
-    for tid in ["id:skills-update-all-btn", "id:skills-sync-all-btn"] {
+    let top_btns = [
+        "id:skills-import-btn",
+        "id:skills-update-all-btn",
+        "id:skills-git-btn",
+        "id:skills-more-actions-btn",
+    ];
+    let mut btn_heights = Vec::new();
+    for tid in top_btns {
+        app.wait_for(tid).unwrap();
         let lay = app
             .screen()
             .layout(tid)
@@ -750,7 +756,46 @@ fn gateway_mcp_skills_settings_and_tool_tabs() {
             lay.bounds.size.width.0 > 20.0 && lay.bounds.size.height.0 >= 22.0 && !lay.clipped,
             "{tid} must have non-zero unclipped bounds: {lay:?}"
         );
+        btn_heights.push(lay.bounds.size.height.0);
     }
+    let h0 = btn_heights[0];
+    for (tid, h) in top_btns.iter().zip(btn_heights.iter()) {
+        assert!(
+            (h - h0).abs() <= 1.0,
+            "{tid} height ({h}) must match skills-import-btn height ({h0}) within 1.0px"
+        );
+    }
+    assert!(
+        !app.screen().matches("id:skills-sync-all-btn").unwrap_or(false),
+        "skills-sync-all-btn must not remain flattened on the top bar"
+    );
+    app.press("id:skills-more-actions-btn").unwrap();
+    app.wait_for("id:skills-more-actions-menu").unwrap();
+    for tid in [
+        "id:skills-menu-sync-all",
+        "id:skills-menu-restore",
+        "id:skills-menu-import-dir",
+        "id:skills-menu-import-zip",
+        "id:skills-menu-open-dir",
+    ] {
+        app.wait_for(tid).unwrap();
+        let lay = app
+            .screen()
+            .layout(tid)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{tid} must have layout"));
+        assert!(
+            lay.bounds.size.width.0 > 40.0 && lay.bounds.size.height.0 >= 24.0 && !lay.clipped,
+            "{tid} must have non-zero unclipped bounds: {lay:?}"
+        );
+    }
+    assert!(
+        !app.screen()
+            .matches("id:skills-menu-batch-delete")
+            .unwrap_or(false),
+        "batch delete must not be duplicated inside More Actions popover"
+    );
+    app.press("id:skills-more-actions-btn").unwrap();
     assert_shell_geometry(&app, 1180.0, "skills-installed");
     app.press("id:skills-tab-1").unwrap();
     assert_no_horizontal_overflow(&app, 1180.0, "skills-store");

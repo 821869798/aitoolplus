@@ -566,6 +566,7 @@ fn build_search_input(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(12.0))
+                                .line_height(px(13.5))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(ut::placeholder)
                                 .number_of_lines(1),
@@ -883,8 +884,8 @@ pub fn app_switch(
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .track_class("w-[34px] h-[20px] rounded-full bg-track-off p-[2px] transition-colors duration-200 checked:bg-track-on disabled:opacity-45")
-        .thumb_class("w-[16px] h-[16px] rounded-full bg-thumb shadow-sm origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 checked:translate-x-[12px]")
+        .track_class("w-[36px] h-[22px] rounded-full bg-track-off flex flex-row items-center px-[3px] transition-colors duration-200 checked:bg-track-on disabled:opacity-45")
+        .thumb_class("w-[16px] h-[16px] rounded-full bg-thumb shadow-xs origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 checked:translate-x-[14px]")
 }
 
 /// Compact Apple toggle switch for dense card headers (MCP / Skills / pill toggles).
@@ -901,8 +902,8 @@ pub fn app_switch_sm(
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .track_class("w-[32px] h-[18px] rounded-full bg-track-off p-[2px] transition-colors duration-200 checked:bg-track-on disabled:opacity-45")
-        .thumb_class("w-[14px] h-[14px] rounded-full bg-thumb shadow-sm origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 checked:translate-x-[12px]")
+        .track_class("w-[32px] h-[18px] rounded-full bg-track-off flex flex-row items-center px-[2px] transition-colors duration-200 checked:bg-track-on disabled:opacity-45")
+        .thumb_class("w-[14px] h-[14px] rounded-full bg-thumb shadow-xs origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 checked:translate-x-[14px]")
 }
 
 /// Styled select dropdown wrapping `nsh_base::select` with token-styled popup and trigger.
@@ -940,6 +941,7 @@ pub fn app_select(
                 .child(
                     text(entry.title.clone())
                         .text_size(px(12.5))
+                        .line_height(px(14.0))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -967,6 +969,7 @@ pub fn app_select(
                         .flex_1()
                         .min_w(px(0.0))
                         .text_size(px(12.5))
+                        .line_height(px(14.0))
                         .text_color(move || theme().foreground)
                         .number_of_lines(1),
                 )
@@ -1048,6 +1051,7 @@ pub fn app_combobox(
                         .flex_1()
                         .min_w(px(0.0))
                         .text_size(px(12.5))
+                        .line_height(px(14.0))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -1075,6 +1079,7 @@ pub fn app_combobox(
                 .child(
                     text(empty_text)
                         .text_size(px(12.0))
+                        .line_height(px(13.5))
                         .text_color(move || theme().muted_foreground),
                 ),
         )

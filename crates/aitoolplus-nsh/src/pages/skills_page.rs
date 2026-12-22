@@ -6,7 +6,7 @@
 //! - Store: Category quick-filter chips + 2-column grid of store cards with Install/Installed state
 
 use aitoolplus_core::skills::{self, Skill};
-use nsh_base::{SelectItem, button, theme};
+use nsh_base::{PopoverEvent, SelectItem, button, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::store::{
@@ -128,11 +128,12 @@ fn installed_tab(app: AppStore) -> View {
     let repo_dir = app.with_store(|st| skills::central_repo_path(&st.skills.settings, &app.paths()));
     let central_path = repo_dir.display().to_string();
     let repo_for_open = repo_dir.clone();
+    let more_open = signal(false);
 
     view()
         .w_full()
         .gap(px(12.0))
-        // Central Repo header card (GPUI parity: title + path left, full action buttons right)
+        // Central Repo header card (GPUI parity: title + path left, 4 action buttons right)
         .child(
             ui::card().p(px(12.0)).child(
                 view()
@@ -212,41 +213,215 @@ fn installed_tab(app: AppStore) -> View {
                                     )
                                 })),
                             )
-                            .child(ui::app_button_icon(
-                                icons::GITHUB_SVG,
-                                move || app.raw("从 Git 安装", "Install from Git"),
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || app.skill_git_modal.set(Some(String::new())),
-                            ))
                             .child(
-                                ui::app_button_icon_loading(
-                                    icons::REPEAT_SVG,
-                                    move || app.raw("同步全部", "Sync All"),
+                                ui::app_button_icon(
+                                    icons::GITHUB_SVG,
+                                    move || app.raw("从 Git 安装", "Install from Git"),
                                     ButtonVariant::Secondary,
                                     ButtonSize::Sm,
-                                    move || app.skills_busy_action.get() == Some("sync_all"),
-                                    move || app.scan_and_sync_skills(),
+                                    move || app.skill_git_modal.set(Some(String::new())),
                                 )
-                                .test_id("skills-sync-all-btn")
-                                .disabled(move || app.skills_busy.get())
-                                .tooltip(ui::app_tooltip(move || {
-                                    app.raw(
-                                        "扫描中央仓库并将本地技能同步链接到各 CLI 工具（不拉取远程更新）",
-                                        "Scan central repo and sync links to CLI tools (no remote pull)",
-                                    )
-                                })),
+                                .test_id("skills-git-btn"),
                             )
-                            .child(ui::app_button_icon(
-                                icons::FOLDER_SVG,
-                                move || app.raw("打开目录", "Open Folder"),
-                                ButtonVariant::Secondary,
-                                ButtonSize::Sm,
-                                move || {
-                                    let _ = std::fs::create_dir_all(&repo_for_open);
-                                    let _ = opener::open(&repo_for_open);
-                                },
-                            )),
+                            .child({
+                                let more_busy = move || {
+                                    matches!(
+                                        app.skills_busy_action.get(),
+                                        Some("sync_all" | "restore" | "import_dir" | "import_zip")
+                                    )
+                                };
+                                let trigger_view = view()
+                                    .test_id("skills-more-actions-btn")
+                                    .role(AccessibilityRole::Button)
+                                    .focusable(true)
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .rounded(px(7.0))
+                                    .flex_row()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(6.0))
+                                    .cursor(Cursor::Pointer)
+                                    .transition()
+                                    .duration(150.0)
+                                    .ease_out()
+                                    .bg(ut::btn_secondary)
+                                    .border_1()
+                                    .border_color(move || {
+                                        if more_open.get() {
+                                            ut::card_border_hover()
+                                        } else {
+                                            theme().border
+                                        }
+                                    })
+                                    .shadow_xs()
+                                    .hover(|s| {
+                                        s.bg(ut::btn_secondary_hover)
+                                            .border_color(ut::card_border_hover)
+                                    })
+                                    .active(|s| s.bg(ut::btn_secondary_active).scale(0.97))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.0)).outline_color(move || theme().ring)
+                                    })
+                                    .child(dynamic(move || {
+                                        let busy = more_busy();
+                                        let open = more_open.get();
+                                        untracked(move || {
+                                            if busy {
+                                                view().child(icons::spinner(12.5, move || {
+                                                    theme().secondary
+                                                }))
+                                            } else {
+                                                view().child(icons::icon(
+                                                    if open {
+                                                        icons::CHEVRON_UP_SVG
+                                                    } else {
+                                                        icons::CHEVRON_DOWN_SVG
+                                                    },
+                                                    12.5,
+                                                    move || theme().secondary,
+                                                ))
+                                            }
+                                        })
+                                    }))
+                                    .child(
+                                        text(move || app.tr("skills.more_actions"))
+                                            .text_size(px(11.5))
+                                            .line_height(px(13.0))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    );
+
+                                let menu_item =
+                                    |tid: &'static str,
+                                     svg: &'static str,
+                                     label: nsh_core::prelude::SharedString,
+                                     disable_when_busy: bool,
+                                     on_click: Box<dyn Fn()>| {
+                                        let mut b = button()
+                                            .test_id(tid)
+                                            .w_full()
+                                            .h(px(30.0))
+                                            .px(px(10.0))
+                                            .rounded(px(6.0))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .hover(|s| s.bg(ut::row_hover))
+                                            .active(|s| s.bg(ut::row_selected))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.0))
+                                                    .outline_color(move || theme().ring)
+                                            })
+                                            .disabled_style(|s| s.opacity(0.45))
+                                            .on_press(move || {
+                                                more_open.set(false);
+                                                on_click();
+                                            })
+                                            .child(icons::icon(svg, 13.0, move || {
+                                                theme().secondary
+                                            }))
+                                            .child(
+                                                text(label)
+                                                    .text_size(px(12.5))
+                                                    .line_height(px(14.5))
+                                                    .font_weight(FontWeight::NORMAL)
+                                                    .text_color(move || theme().popover_foreground)
+                                                    .number_of_lines(1),
+                                            );
+                                        if disable_when_busy {
+                                            b = b.disabled(move || app.skills_busy.get());
+                                        }
+                                        b
+                                    };
+
+                                view().flex_shrink_0().child(
+                                    popover()
+                                        .open(move || Some(more_open.get()))
+                                        .on_open_change(move |ev: &PopoverEvent| {
+                                            if let PopoverEvent::OpenChange(next, _) = ev {
+                                                more_open.set(*next);
+                                            }
+                                        })
+                                        .placement(Placement::Bottom)
+                                        .align(Align::End)
+                                        .offset(px(5.0))
+                                        .margin(px(8.0))
+                                        .close_on_escape(true)
+                                        .close_on_press_outside(true)
+                                        .popup_style(|s| {
+                                            s.w(px(196.0))
+                                                .p(px(5.0))
+                                                .rounded(px(10.0))
+                                                .bg(move || theme().popover)
+                                                .border_1()
+                                                .border_color(move || theme().border)
+                                                .shadow_lg()
+                                        })
+                                        .trigger(trigger_view)
+                                        .child(
+                                            view()
+                                                .test_id("skills-more-actions-menu")
+                                                .w_full()
+                                                .gap(px(2.0))
+                                                .child(menu_item(
+                                                    "skills-menu-sync-all",
+                                                    icons::REPEAT_SVG,
+                                                    app.tr("skills.sync_all"),
+                                                    true,
+                                                    Box::new(move || app.scan_and_sync_skills()),
+                                                ))
+                                                .child(menu_item(
+                                                    "skills-menu-restore",
+                                                    icons::HISTORY_SVG,
+                                                    app.tr("skills.restore_to_plain"),
+                                                    true,
+                                                    Box::new(move || {
+                                                        app.confirm_modal.set(Some(ConfirmModal {
+                                                            title: app.tr(
+                                                                "skills.restore_to_plain_folders",
+                                                            ),
+                                                            message: app
+                                                                .tr("skills.are_you_sure_you"),
+                                                            action:
+                                                                ConfirmAction::RestoreSkillsToPlain,
+                                                        }));
+                                                    }),
+                                                ))
+                                                .child(menu_item(
+                                                    "skills-menu-import-dir",
+                                                    icons::FOLDER_SVG,
+                                                    app.tr("skills.import_directory"),
+                                                    true,
+                                                    Box::new(move || {
+                                                        app.pick_and_import_skill_dir()
+                                                    }),
+                                                ))
+                                                .child(menu_item(
+                                                    "skills-menu-import-zip",
+                                                    icons::FILE_TEXT_SVG,
+                                                    app.tr("skills.install_from_zip"),
+                                                    true,
+                                                    Box::new(move || {
+                                                        app.pick_and_install_skill_zip()
+                                                    }),
+                                                ))
+                                                .child(menu_item(
+                                                    "skills-menu-open-dir",
+                                                    icons::EXTERNAL_LINK_SVG,
+                                                    app.tr("skills.open_skills_directory"),
+                                                    false,
+                                                    Box::new(move || {
+                                                        let _ =
+                                                            std::fs::create_dir_all(&repo_for_open);
+                                                        let _ = opener::open(&repo_for_open);
+                                                    }),
+                                                )),
+                                        ),
+                                )
+                            }),
                     ),
             ),
         )

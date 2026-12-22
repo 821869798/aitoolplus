@@ -285,6 +285,7 @@ dependencies = [
  "nsh-platform-windows",
  "nsh-testing",
  "opener",
+ "rfd",
  "rust-i18n",
  "serde",
  "serde_json",

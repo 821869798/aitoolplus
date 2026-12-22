@@ -456,6 +456,7 @@ fn header_toolbar(app: AppStore) -> View {
                         .child(
                             text(move || app.raw("自动扫描", "Auto Scan"))
                                 .text_size(px(11.5))
+                                .line_height(px(13.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || theme().secondary),
                         )
@@ -532,7 +533,7 @@ fn header_toolbar(app: AppStore) -> View {
                         .hover(|s| s.opacity(0.9))
                         .child(icons::icon(icons::CLOCK_SVG, 12.0, move || {
                             if interval_secs() > 0 {
-                                theme().primary
+                                ut::accent_text()
                             } else {
                                 theme().muted_foreground
                             }
@@ -547,6 +548,7 @@ fn header_toolbar(app: AppStore) -> View {
                                 }
                             })
                             .text_size(px(11.5))
+                            .line_height(px(13.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if interval_secs() > 0 {
