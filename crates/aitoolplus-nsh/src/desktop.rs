@@ -123,14 +123,20 @@ pub fn sync_tray(app: AppStore) {
         ),
     );
 
-    set_tray(
-        tray()
-            .tooltip("AI ToolPlus")
-            .menu(items)
-            .on_click(move |_| {
-                app.set_window_open(true);
-            }),
-    );
+    let tray_item = tray()
+        .icon(crate::ui::icons::tray_icon())
+        .tooltip("AI ToolPlus")
+        .menu(items);
+    #[cfg(target_os = "macos")]
+    {
+        set_tray(tray_item);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        set_tray(tray_item.on_click(move |_| {
+            app.set_window_open(true);
+        }));
+    }
 }
 
 /// Install or refresh the native desktop application menu with standard HIG shortcuts.

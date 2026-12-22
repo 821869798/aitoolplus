@@ -5,6 +5,36 @@ use aitoolplus_core::ToolId;
 use nsh_core::element::{AdaptiveColor, ImageSrc};
 use nsh_core::prelude::*;
 
+static APP_ICON_DATA_URI: std::sync::LazyLock<SharedString> = std::sync::LazyLock::new(|| {
+    use base64::Engine as _;
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../assets/icon.png"));
+    SharedString::from(format!("data:image/png;base64,{encoded}"))
+});
+
+/// Monochrome `#000000` vector SVG for macOS menu bar template tray icon.
+/// NSH enables `NSImage.setTemplate(true)` only for vector SVG sources.
+pub const MACOS_TRAY_ICON_SVG: &str = include_str!("../../assets/tray_macos.svg");
+
+pub fn app_icon() -> ImageSrc {
+    ImageSrc::from(APP_ICON_DATA_URI.clone())
+}
+
+pub fn macos_tray_icon() -> ImageSrc {
+    ImageSrc::svg_markup(MACOS_TRAY_ICON_SVG)
+}
+
+pub fn tray_icon() -> ImageSrc {
+    #[cfg(target_os = "macos")]
+    {
+        macos_tray_icon()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        app_icon()
+    }
+}
+
 pub fn icon(
     markup: &'static str,
     size_px: f32,
@@ -352,5 +382,28 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg),
             ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_macos_svg_is_pure_black_vector() {
+        assert!(MACOS_TRAY_ICON_SVG.contains("<svg "));
+        assert!(MACOS_TRAY_ICON_SVG.contains("viewBox=\"0 0 24 24\""));
+        assert!(MACOS_TRAY_ICON_SVG.contains("fill=\"#000000\""));
+        assert!(MACOS_TRAY_ICON_SVG.contains("fill-rule=\"evenodd\""));
+    }
+
+    #[test]
+    fn app_icon_data_uri_is_embedded_png() {
+        let uri = APP_ICON_DATA_URI.as_ref();
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert!(uri.len() > 100);
+        let _ = app_icon();
+        let _ = macos_tray_icon();
+        let _ = tray_icon();
     }
 }

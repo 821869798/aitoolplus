@@ -14,6 +14,18 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+  CARGO_PROFILE_RUNNER_OPT_LEVEL: "z"
+  CARGO_PROFILE_RUNNER_LTO: "thin"
+  CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "4"
+  CARGO_PROFILE_RUNNER_PANIC: "abort"
+  CARGO_PROFILE_RUNNER_DEBUG: "0"
+  CARGO_PROFILE_RUNNER_STRIP: "symbols"
+
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: true
@@ -26,13 +38,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          foreach ($p in @(
+            $env:GITHUB_WORKSPACE,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup",
+            "$env:LOCALAPPDATA\nsh",
+            $env:RUNNER_TOOL_CACHE,
+            $env:RUNNER_TEMP
+          )) {
+            if ($p) {
+              Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure lld-link for faster Windows linking
+        shell: pwsh
+        run: |
+          $lld = (Get-Command lld-link -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $lld -and (Test-Path 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            $lld = 'C:\Program Files\LLVM\bin\lld-link.exe'
+          }
+          if ($lld) {
+            Write-Host "Using lld-link: $lld"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "lld-link not found; falling back to MSVC link.exe"
+          }
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
         with:
           key: windows-x86_64
+          cache-all-crates: true
 
       - name: Install Inno Setup
         shell: pwsh
@@ -100,6 +143,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: macos-arm64
+          cache-all-crates: true
 
       - name: Setup Sccache
         uses: mozilla-actions/sccache-action@v0.0.11
@@ -147,6 +191,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
+          cache-all-crates: true
 
       - name: Install Linux Dependencies
         run: |

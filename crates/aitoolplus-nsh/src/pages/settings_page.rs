@@ -1020,24 +1020,37 @@ fn about_tab(app: AppStore) -> View {
                     .justify_between()
                     .child(
                         view()
-                            .gap(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
                             .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        text("AI ToolPlus")
-                                            .text_size(px(17.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(ui::badge(format!("v{} (NSH)", env!("CARGO_PKG_VERSION")), BadgeTone::Accent)),
+                                image(icons::app_icon())
+                                    .test_id("settings-about-icon")
+                                    .size(px(36.0))
+                                    .rounded(px(8.0))
+                                    .flex_shrink_0(),
                             )
                             .child(
-                                text(move || app.raw("纯 Rust Native Shell (NSH) 原生桌面工作台", "Pure-Rust Native Shell (NSH) desktop workbench"))
-                                    .text_size(px(12.5))
-                                    .text_color(move || theme().muted_foreground),
+                                view()
+                                    .gap(px(4.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                text("AI ToolPlus")
+                                                    .text_size(px(17.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || theme().foreground),
+                                            )
+                                            .child(ui::badge(format!("v{} (NSH)", env!("CARGO_PKG_VERSION")), BadgeTone::Accent)),
+                                    )
+                                    .child(
+                                        text(move || app.raw("纯 Rust Native Shell (NSH) 原生桌面工作台", "Pure-Rust Native Shell (NSH) desktop workbench"))
+                                            .text_size(px(12.5))
+                                            .text_color(move || theme().muted_foreground),
+                                    ),
                             ),
                     )
                     .child(

@@ -25,6 +25,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   test:
@@ -37,11 +39,45 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Exclude build directories from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($p in @(
+            $env:GITHUB_WORKSPACE,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup",
+            "$env:LOCALAPPDATA\nsh",
+            $env:RUNNER_TOOL_CACHE,
+            $env:RUNNER_TEMP
+          )) {
+            if ($p) {
+              Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Configure lld-link for faster Windows linking
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = (Get-Command lld-link -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $lld -and (Test-Path 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            $lld = 'C:\Program Files\LLVM\bin\lld-link.exe'
+          }
+          if ($lld) {
+            Write-Host "Using lld-link: $lld"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "lld-link not found; falling back to MSVC link.exe"
+          }
+
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
 
       - name: Install Linux Dependencies
         if: runner.os == 'Linux'

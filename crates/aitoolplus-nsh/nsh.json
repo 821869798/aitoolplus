@@ -3,6 +3,7 @@
   "id": "com.aitoolplus.app",
   "version": "0.2.14",
   "appearance": "system",
+  "icon": "assets/icon.png",
   "singleInstance": true,
   "theme": "theme.json",
   "rust": ".",

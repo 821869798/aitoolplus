@@ -186,9 +186,17 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
+                .gap(px(8.0))
                 .border_b_1()
                 .border_color(move || theme().sidebar_border)
                 .window_drag(true)
+                .child(
+                    image(icons::app_icon())
+                        .test_id("sidebar-brand-icon")
+                        .size(px(20.0))
+                        .rounded(px(5.0))
+                        .flex_shrink_0(),
+                )
                 .child(
                     text("AI ToolPlus")
                         .test_id("sidebar-brand-text")
