@@ -555,10 +555,40 @@ fn open_skill_detail(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) {
     });
 }
 
+fn is_skill_local_only(app: AppStore, sync_key: &str, name: &str) -> bool {
+    app.with_settings(|s| {
+        s.is_skill_excluded_from_backup(sync_key) || s.is_skill_excluded_from_backup(name)
+    })
+}
+
+fn local_only_badge(app: AppStore) -> View {
+    view()
+        .test_id("skill-local-only-badge")
+        .h(px(18.0))
+        .px(px(6.0))
+        .rounded(px(9.0))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .bg(ut::warning_subtle)
+        .child(icons::icon(icons::LOCK_SVG, 9.5, ut::warning))
+        .child(
+            text(move || app.raw("仅本机", "Local Only"))
+                .text_size(px(10.0))
+                .line_height(ui::safe_line_height(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ut::warning)
+                .number_of_lines(1),
+        )
+}
+
 fn skill_card(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) -> View {
     let skill_folder = repo_path.join(&sk.central_path);
     let id = sk.id.clone();
     let name = sk.name.clone();
+    let sync_key = skills::skill_sync_key(&sk);
+    let name_for_local = name.clone();
     let managed = sk.management_enabled;
     let desc = sk
         .description
@@ -664,13 +694,17 @@ fn skill_card(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) -> View {
                         }))
                         .child(
                             text(name)
-                                .flex_1()
                                 .min_w(px(0.0))
+                                .flex_shrink(1.0)
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || if managed { theme().foreground } else { theme().muted_foreground })
                                 .number_of_lines(1),
-                        ),
+                        )
+                        .child(when(
+                            move || is_skill_local_only(app, &sync_key, &name_for_local),
+                            move || local_only_badge(app),
+                        )),
                 )
                 .child(
                     view()
@@ -1978,6 +2012,9 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                         .filter(|d| !d.trim().is_empty())
                         .map(|d| d.trim().to_owned());
                     let managed = live_skill.management_enabled;
+                    let sync_key = skills::skill_sync_key(&live_skill);
+                    let skill_name_for_local = live_skill.name.clone();
+                    let is_local_only = is_skill_local_only(app, &sync_key, &skill_name_for_local);
                     let doc_content = draft
                         .docs
                         .get(draft.active_doc)
@@ -2025,7 +2062,8 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                 text(format!("· {updated_str}"))
                                     .text_size(px(11.5))
                                     .text_color(move || theme().muted_foreground),
-                            );
+                            )
+                            .child(is_local_only.then(|| local_only_badge(app)));
 
                         let path_card = view()
                             .w_full()
@@ -2150,6 +2188,95 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                 )
                         });
 
+                        let sync_key_tog = sync_key.clone();
+                        let skill_name_tog = skill_name_for_local.clone();
+                        let local_only_card = view()
+                            .w_full()
+                            .p(px(10.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme().sidebar)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(2.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(icons::icon(icons::LOCK_SVG, 12.5, move || {
+                                                if is_local_only {
+                                                    ut::warning()
+                                                } else {
+                                                    theme().muted_foreground
+                                                }
+                                            }))
+                                            .child(
+                                                text(move || {
+                                                    app.raw(
+                                                        "仅本机保留（不同步）",
+                                                        "Local Only (Do Not Sync)",
+                                                    )
+                                                })
+                                                .text_size(px(12.5))
+                                                .line_height(ui::safe_line_height(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme().foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            app.raw(
+                                                "不纳入本地/WebDAV/S3 备份，云端恢复时也不会被覆盖或删除（仅存本机 sync.json）",
+                                                "Excluded from backups and preserved on cloud restore (stored in local sync.json)",
+                                            )
+                                        })
+                                        .text_size(px(11.0))
+                                        .line_height(px(15.5))
+                                        .text_color(move || theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                ui::app_switch(
+                                    move || is_local_only,
+                                    "Local Only (Do Not Sync)",
+                                    move |next| {
+                                        app.update_settings(|s| {
+                                            s.set_skill_excluded_from_backup(&sync_key_tog, next);
+                                            if !next {
+                                                s.set_skill_excluded_from_backup(
+                                                    &skill_name_tog,
+                                                    false,
+                                                );
+                                            }
+                                        });
+                                        app.show_toast(
+                                            app.raw(
+                                                if next {
+                                                    "已设为仅本机（不同步）"
+                                                } else {
+                                                    "已恢复参与备份与同步"
+                                                },
+                                                if next {
+                                                    "Marked as Local Only (excluded from sync)"
+                                                } else {
+                                                    "Re-enabled for backup and sync"
+                                                },
+                                            ),
+                                            false,
+                                        );
+                                    },
+                                )
+                                .test_id("skill-drawer-local-only-switch"),
+                            );
+
                         let mut tool_grid = view()
                             .test_id("skill-drawer-tool-grid")
                             .w_full()
@@ -2254,6 +2381,7 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                             }))
                             .child(path_card)
                             .child(repo_card)
+                            .child(local_only_card)
                             .child((!live_skill.tags.is_empty()).then(|| tags_row))
                             .child(
                                 view()

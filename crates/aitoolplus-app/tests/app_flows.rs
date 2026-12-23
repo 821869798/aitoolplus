@@ -1035,6 +1035,37 @@ fn skills_github_link_and_right_drawer_geometry() {
         t_kimi.bounds.origin.x.0,
         t_hermes.bounds.origin.x.0
     );
+
+    // 4. Verify Local Only toggle updates UI badge and persists to sync.json
+    assert!(
+        !app.screen().matches("id:skill-local-only-badge").unwrap_or(false),
+        "local-only badge should be hidden initially"
+    );
+    app.press("id:skill-drawer-local-only-switch").unwrap();
+    app.wait_for("id:skill-local-only-badge").unwrap();
+    let sync_path = appdata.join("sync.json");
+    let sync_raw = std::fs::read_to_string(&sync_path).expect("sync.json should be written");
+    let sync_json: serde_json::Value = serde_json::from_str(&sync_raw).unwrap();
+    assert!(
+        sync_json["backup_excluded_skills"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("demo-skill"))),
+        "expected demo-skill in sync.json backup_excluded_skills, got: {sync_raw}"
+    );
+    assert_no_horizontal_overflow(&app, 1180.0, "skills-detail-drawer-local-only");
+
+    app.press("id:skill-drawer-local-only-switch").unwrap();
+    app.wait_for_gone("id:skill-local-only-badge", Duration::from_secs(3))
+        .unwrap();
+    let sync_raw2 = std::fs::read_to_string(&sync_path).unwrap();
+    let sync_json2: serde_json::Value = serde_json::from_str(&sync_raw2).unwrap();
+    assert!(
+        sync_json2
+            .get("backup_excluded_skills")
+            .and_then(|v| v.as_array())
+            .is_none_or(|arr| !arr.iter().any(|v| v.as_str() == Some("demo-skill"))),
+        "expected demo-skill removed from sync.json backup_excluded_skills, got: {sync_raw2}"
+    );
 }
 
 #[test]
