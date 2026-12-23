@@ -355,6 +355,7 @@ pub fn install_nsh_archive(archive_path: &Path) -> Result<(), String> {
     {
         let inst = current_installation()
             .ok_or_else(|| "in-app replacement is unavailable for this installation".to_owned())?;
+        nsh_core::restart::remember_program();
         let _program = inst.install(archive_path).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(archive_path);
         Ok(())

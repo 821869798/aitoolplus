@@ -38,6 +38,14 @@ nsh-platform-windows = { version = "0.10.1", default-features = false, features 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.1", default-features = false, features = ["svg", "plot"] }
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg", "plot"] }

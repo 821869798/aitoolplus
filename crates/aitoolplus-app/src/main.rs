@@ -22,6 +22,7 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_windows::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    nsh_core::restart::remember_program();
     let root = Root::of::<aitoolplus_app::App>()
         .tokens(aitoolplus_app::ui::theme::app_tokens())
         .app_id(APP_ID)
@@ -69,6 +70,7 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_macos::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    nsh_core::restart::remember_program();
     let root = Root::of::<aitoolplus_app::App>()
         .tokens(aitoolplus_app::ui::theme::app_tokens())
         .app_id(APP_ID)
@@ -95,6 +97,7 @@ fn main() -> impl std::process::Termination {
     use nsh_platform_linux::{AppOptions, AppSource, Limits, Root, run_app};
 
     init_tracing();
+    nsh_core::restart::remember_program();
     let root = Root::of::<aitoolplus_app::App>()
         .tokens(aitoolplus_app::ui::theme::app_tokens())
         .app_id(APP_ID)
