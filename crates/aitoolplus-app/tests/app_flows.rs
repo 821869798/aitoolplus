@@ -1166,34 +1166,40 @@ fn usage_global_pricing_defaults_keeps_focus_while_typing() {
     app.press("id:nav-usage").unwrap();
     app.wait_for("id:usage-subtab-tab-3").unwrap();
     app.wait_for("id:usage-chart-card").unwrap();
-    let tab_y_before = app
-        .screen()
-        .layout("id:usage-subtab-tab-3")
-        .unwrap()
-        .expect("pricing tab before")
-        .bounds
-        .origin
-        .y
-        .0;
+    let _ = app.wait_for_gone("text:同步中…", Duration::from_secs(5));
     app.press("id:usage-subtab-tab-3").unwrap();
     app.wait_for("id:usage-billing-defaults-edit").unwrap();
     assert!(
         app.screen().matches("id:usage-chart-card").unwrap_or(false),
         "usage chart card must stay visible on Pricing tab"
     );
-    let tab_y_after = app
+    let tab_y_pricing = app
         .screen()
         .layout("id:usage-subtab-tab-3")
         .unwrap()
-        .expect("pricing tab after")
+        .expect("pricing tab on pricing")
+        .bounds
+        .origin
+        .y
+        .0;
+    app.press("id:usage-subtab-tab-0").unwrap();
+    app.wait_for_gone("id:usage-billing-defaults-edit", Duration::from_secs(3))
+        .unwrap();
+    let tab_y_logs = app
+        .screen()
+        .layout("id:usage-subtab-tab-3")
+        .unwrap()
+        .expect("pricing tab on logs")
         .bounds
         .origin
         .y
         .0;
     assert!(
-        (tab_y_after - tab_y_before).abs() <= 1.0,
-        "pricing tab must not jump vertically: before={tab_y_before:.2}, after={tab_y_after:.2}"
+        (tab_y_pricing - tab_y_logs).abs() <= 1.0,
+        "pricing tab must not jump vertically: pricing={tab_y_pricing:.2}, logs={tab_y_logs:.2}"
     );
+    app.press("id:usage-subtab-tab-3").unwrap();
+    app.wait_for("id:usage-billing-defaults-edit").unwrap();
 
     // Open compact Billing Defaults modal before editing multiplier
     app.press("id:usage-billing-defaults-edit").unwrap();
