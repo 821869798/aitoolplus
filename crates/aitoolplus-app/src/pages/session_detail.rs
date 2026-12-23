@@ -411,35 +411,104 @@ fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
                         .size(px(22.0)),
                     ),
             )
-            .child(
+            .child({
+                const MAX_MSG_PREVIEW_BYTES: usize = 16 * 1024;
+                let user_text = msg.content;
+                let is_large = user_text.len() > MAX_MSG_PREVIEW_BYTES;
+                let total_kb = (user_text.len() / 1024).max(1);
+                let expanded_full = signal(false);
                 view()
                     .max_w(px(760.0))
+                    .min_w(px(0.0))
                     .px(px(14.0))
                     .py(px(10.0))
+                    .gap(px(6.0))
                     .rounded(px(16.0))
                     .bg(move || theme().primary)
-                    .child(
-                        text(msg.content)
+                    .overflow_hidden()
+                    .child(dynamic(move || {
+                        let full = expanded_full.get();
+                        let shown = if is_large && !full {
+                            ui::truncate_utf8_preview(&user_text, MAX_MSG_PREVIEW_BYTES)
+                                .0
+                                .to_owned()
+                        } else {
+                            user_text.clone()
+                        };
+                        text(shown)
                             .text_size(px(13.0))
-                            .text_color(move || theme().primary_foreground),
-                    ),
-            );
+                            .text_color(move || theme().primary_foreground)
+                    }))
+                    .child(is_large.then(|| {
+                        button()
+                            .on_press(move || expanded_full.update(|v| *v = !*v))
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                text(move || {
+                                    if expanded_full.get() {
+                                        app.raw("收起为预览", "Collapse")
+                                    } else {
+                                        app.raw(
+                                            &format!("展开全文（共 {total_kb} KB）"),
+                                            &format!("Show full ({total_kb} KB)"),
+                                        )
+                                    }
+                                })
+                                .text_size(px(11.0))
+                                .text_color(move || theme().primary_foreground),
+                            )
+                    }))
+            });
     }
 
     // Assistant / tool left-aligned bubble: filter blocks by session_filters and render text directly!
     let filters = app.with_settings(|s| s.session_filters.clone());
     let mut stack = view().w_full().max_w(px(940.0)).items_start().gap(px(8.0));
     if msg.blocks.is_empty() && !msg.content.trim().is_empty() {
+        const MAX_MSG_PREVIEW_BYTES: usize = 16 * 1024;
+        let body_text = msg.content;
+        let is_large = body_text.len() > MAX_MSG_PREVIEW_BYTES;
+        let total_kb = (body_text.len() / 1024).max(1);
+        let expanded_full = signal(false);
         stack = stack.child(
             view()
                 .max_w(px(760.0))
+                .min_w(px(0.0))
                 .px(px(14.0))
                 .py(px(10.0))
+                .gap(px(6.0))
                 .rounded(px(16.0))
                 .bg(move || theme().card)
                 .border_1()
                 .border_color(move || theme().border)
-                .child(ui::app_markdown_view(Some(SharedString::from(msg.content)))),
+                .overflow_hidden()
+                .child(dynamic(move || {
+                    let shown = if is_large && !expanded_full.get() {
+                        ui::truncate_utf8_preview(&body_text, MAX_MSG_PREVIEW_BYTES)
+                            .0
+                            .to_owned()
+                    } else {
+                        body_text.clone()
+                    };
+                    untracked(|| ui::app_markdown_view(Some(SharedString::from(shown))))
+                }))
+                .child(is_large.then(|| {
+                    view().flex_row().justify_end().child(ui::app_button(
+                        move || {
+                            if expanded_full.get() {
+                                app.raw("收起为预览", "Collapse")
+                            } else {
+                                app.raw(
+                                    &format!("展开全文（共 {total_kb} KB）"),
+                                    &format!("Show full ({total_kb} KB)"),
+                                )
+                            }
+                        },
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        move || expanded_full.update(|v| *v = !*v),
+                    ))
+                })),
         );
     }
     for (b_idx, block) in msg.blocks.into_iter().enumerate() {
@@ -456,16 +525,49 @@ fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
         if kind_lower == "text" {
             let txt = block.text.unwrap_or_default();
             if !txt.trim().is_empty() {
+                const MAX_MSG_PREVIEW_BYTES: usize = 16 * 1024;
+                let is_large = txt.len() > MAX_MSG_PREVIEW_BYTES;
+                let total_kb = (txt.len() / 1024).max(1);
+                let expanded_full = signal(false);
                 stack = stack.child(
                     view()
                         .max_w(px(760.0))
+                        .min_w(px(0.0))
                         .px(px(14.0))
                         .py(px(10.0))
+                        .gap(px(6.0))
                         .rounded(px(14.0))
                         .bg(move || theme().card)
                         .border_1()
                         .border_color(move || theme().border)
-                        .child(ui::app_markdown_view(Some(SharedString::from(txt)))),
+                        .overflow_hidden()
+                        .child(dynamic(move || {
+                            let shown = if is_large && !expanded_full.get() {
+                                ui::truncate_utf8_preview(&txt, MAX_MSG_PREVIEW_BYTES)
+                                    .0
+                                    .to_owned()
+                            } else {
+                                txt.clone()
+                            };
+                            untracked(|| ui::app_markdown_view(Some(SharedString::from(shown))))
+                        }))
+                        .child(is_large.then(|| {
+                            view().flex_row().justify_end().child(ui::app_button(
+                                move || {
+                                    if expanded_full.get() {
+                                        app.raw("收起为预览", "Collapse")
+                                    } else {
+                                        app.raw(
+                                            &format!("展开全文（共 {total_kb} KB）"),
+                                            &format!("Show full ({total_kb} KB)"),
+                                        )
+                                    }
+                                },
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || expanded_full.update(|v| *v = !*v),
+                            ))
+                        })),
                 );
             }
             continue;
@@ -687,18 +789,57 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
         .child(when(
             move || app.session_expanded_blocks.with(|s| s.contains(&key_chk)),
             move || {
-                let md = if is_thinking {
-                    detail_parts.clone()
-                } else {
-                    format!("```\n{detail_parts}\n```")
-                };
+                const MAX_BLOCK_PREVIEW_BYTES: usize = 16 * 1024;
+                let is_large = detail_parts.len() > MAX_BLOCK_PREVIEW_BYTES;
+                let total_kb = (detail_parts.len() / 1024).max(1);
+                let expanded_full = signal(false);
+                let full_parts = detail_parts.clone();
                 view()
                     .w_full()
+                    .min_w(px(0.0))
                     .p(px(10.0))
+                    .gap(px(8.0))
                     .border_t_1()
                     .border_color(move || theme().border)
                     .bg(move || theme().background)
-                    .child(ui::app_markdown_view(Some(SharedString::from(md))))
+                    .overflow_hidden()
+                    .child(dynamic(move || {
+                        let show_all = expanded_full.get();
+                        let md = if is_thinking {
+                            if is_large && !show_all {
+                                ui::truncate_utf8_preview(&full_parts, MAX_BLOCK_PREVIEW_BYTES)
+                                    .0
+                                    .to_owned()
+                            } else {
+                                full_parts.clone()
+                            }
+                        } else {
+                            let limit = if show_all {
+                                full_parts.len().max(1)
+                            } else {
+                                MAX_BLOCK_PREVIEW_BYTES
+                            };
+                            ui::safe_code_fence("", &full_parts, limit).0
+                        };
+                        untracked(|| ui::app_markdown_view(Some(SharedString::from(md))))
+                    }))
+                    .child(is_large.then(|| {
+                        view().w_full().flex_row().justify_end().child(ui::app_button(
+                            move || {
+                                if expanded_full.get() {
+                                    app.raw("收起为预览", "Collapse")
+                                } else {
+                                    app.raw(
+                                        &format!("展开全文（共 {total_kb} KB）"),
+                                        &format!("Show full ({total_kb} KB)"),
+                                    )
+                                }
+                            },
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || expanded_full.update(|v| *v = !*v),
+                        ))
+                    }))
             },
         ))
 }

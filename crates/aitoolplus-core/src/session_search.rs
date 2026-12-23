@@ -303,8 +303,8 @@ impl SessionIndex {
         conn.busy_timeout(std::time::Duration::from_millis(3000))?;
         let _ = conn.pragma_update(None, "query_only", "ON");
         let _ = conn.pragma_update(None, "temp_store", "MEMORY");
-        let _ = conn.pragma_update(None, "cache_size", -16384i64);
-        let _ = conn.pragma_update(None, "mmap_size", 536_870_912i64);
+        let _ = conn.pragma_update(None, "cache_size", -4000i64);
+        let _ = conn.pragma_update(None, "mmap_size", 33_554_432i64);
         Ok(Self { conn })
     }
 
@@ -314,8 +314,8 @@ impl SessionIndex {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let _ = conn.pragma_update(None, "temp_store", "MEMORY");
-        let _ = conn.pragma_update(None, "cache_size", -16384i64);
-        let _ = conn.pragma_update(None, "mmap_size", 536_870_912i64);
+        let _ = conn.pragma_update(None, "cache_size", -4000i64);
+        let _ = conn.pragma_update(None, "mmap_size", 33_554_432i64);
         Self::init(conn)
     }
 

@@ -527,12 +527,14 @@ pub enum McpFormat {
     JsonStandard { field: &'static str },
     /// OpenCode: JSON `mcp` with local/remote types and command arrays.
     OpenCode,
-    /// Codex: TOML `[mcp_servers.<name>]` with type/command/http_headers.
+    /// Codex: TOML `[mcp_servers.<name>]` without `type` field (transport inferred from command/url).
     Toml { field: &'static str },
     /// Grok: TOML with its own schema (no type field, `enabled` flag).
     GrokToml,
-    /// Kimi: TOML `[mcp_servers.<name>]` (Codex-like).
-    KimiToml,
+    /// Kimi Code CLI: JSON `<root>/mcp.json` (`mcpServers` + `transport` for SSE + ms timeouts).
+    KimiJson,
+    /// Hermes: YAML `<root>/config.yaml` top-level `mcp_servers:` mapping.
+    HermesYaml,
 }
 
 pub fn mcp_format(tool: ToolId) -> Option<McpFormat> {
@@ -540,12 +542,15 @@ pub fn mcp_format(tool: ToolId) -> Option<McpFormat> {
         ToolId::ClaudeCode => McpFormat::JsonStandard {
             field: "mcpServers",
         },
+        ToolId::ClaudeDesktop => McpFormat::JsonStandard {
+            field: "mcpServers",
+        },
         ToolId::Codex => McpFormat::Toml {
             field: "mcp_servers",
         },
         ToolId::OpenCode => McpFormat::OpenCode,
         ToolId::Grok => McpFormat::GrokToml,
-        ToolId::Kimi => McpFormat::KimiToml,
+        ToolId::Kimi => McpFormat::KimiJson,
         ToolId::OpenClaw => McpFormat::JsonStandard {
             field: "mcpServers",
         },
@@ -555,6 +560,7 @@ pub fn mcp_format(tool: ToolId) -> Option<McpFormat> {
         ToolId::Mcode => McpFormat::JsonStandard {
             field: "mcpServers",
         },
+        ToolId::Hermes => McpFormat::HermesYaml,
         _ => return None,
     })
 }
@@ -564,22 +570,18 @@ pub fn mcp_config_path(paths: &Paths, tool: ToolId) -> Option<PathBuf> {
     Some(match tool {
         // Claude Code: default root keeps mcpServers in ~/.claude.json
         ToolId::ClaudeCode => paths.home.join(".claude.json"),
+        ToolId::ClaudeDesktop => paths
+            .tool_root(ToolId::ClaudeDesktop)
+            .join("claude_desktop_config.json"),
         ToolId::Codex => paths.tool_root(tool).join("config.toml"),
-        ToolId::OpenCode => {
-            // .jsonc takes precedence when present (upstream opencode_path)
-            let dir = paths.tool_root(tool);
-            let jsonc = dir.join("opencode.jsonc");
-            if jsonc.exists() {
-                jsonc
-            } else {
-                dir.join("opencode.json")
-            }
-        }
+        ToolId::OpenCode => crate::adapters::opencode::resolve_config_file(paths),
         ToolId::Grok => paths.tool_root(tool).join("config.toml"),
-        ToolId::Kimi => paths.tool_root(tool).join("config.toml"),
+        // Kimi Code CLI reads <root>/mcp.json (not config.toml [mcp_servers]).
+        ToolId::Kimi => paths.tool_root(tool).join("mcp.json"),
         ToolId::OpenClaw => paths.tool_root(tool).join("openclaw.json"),
         ToolId::Pi => paths.tool_root(tool).join("mcp.json"),
         ToolId::Mcode => paths.tool_root(tool).join("mcp.json"),
+        ToolId::Hermes => paths.tool_root(tool).join("config.yaml"),
         _ => return None,
     })
 }
@@ -603,19 +605,26 @@ pub fn sync_server_to_tool(paths: &Paths, server: &McpServer, tool: ToolId) -> R
         }
         McpFormat::OpenCode => {
             let entry = opencode_entry(server, should_wrap)?;
-            upsert_json_server(&path, "mcp", &server.name, &entry)
+            let field = opencode_mcp_field_for_path(&path);
+            upsert_json_server(&path, field, &server.name, &entry)
         }
         McpFormat::Toml { field } => {
             let table = codex_toml_table(server, should_wrap)?;
             upsert_toml_server(&path, field, &server.name, table)
         }
-        McpFormat::KimiToml => {
-            let table = codex_toml_table(server, should_wrap)?;
-            upsert_toml_server(&path, "mcp_servers", &server.name, table)
+        McpFormat::KimiJson => {
+            let entry = kimi_json_entry(server, should_wrap)?;
+            upsert_json_server(&path, "mcpServers", &server.name, &entry)?;
+            remove_legacy_kimi_toml_mcp_table(paths);
+            Ok(())
         }
         McpFormat::GrokToml => {
             let table = grok_toml_table(server, true)?;
             upsert_toml_server(&path, "mcp_servers", &server.name, table)
+        }
+        McpFormat::HermesYaml => {
+            let entry = hermes_yaml_entry(server, should_wrap)?;
+            upsert_yaml_server(&path, "mcp_servers", &server.name, &entry)
         }
     }
 }
@@ -630,18 +639,20 @@ pub fn remove_server_from_tool(
         mcp_format(tool).ok_or_else(|| format!("{} does not support MCP", tool.name_en()))?;
     let path = mcp_config_path(paths, tool)
         .ok_or_else(|| format!("{} has no MCP config path", tool.name_en()))?;
-    let field = match format {
-        McpFormat::JsonStandard { field } => field,
-        McpFormat::OpenCode => "mcp",
-        McpFormat::Toml { .. } | McpFormat::KimiToml | McpFormat::GrokToml => "mcp_servers",
-    };
     match format {
-        McpFormat::JsonStandard { .. } | McpFormat::OpenCode => {
+        McpFormat::JsonStandard { field } => remove_json_server(&path, field, server_name),
+        McpFormat::OpenCode => {
+            let field = opencode_mcp_field_for_path(&path);
             remove_json_server(&path, field, server_name)
         }
-        McpFormat::Toml { .. } | McpFormat::KimiToml | McpFormat::GrokToml => {
-            remove_toml_server(&path, "mcp_servers", server_name)
+        McpFormat::KimiJson => {
+            let res = remove_json_server(&path, "mcpServers", server_name);
+            remove_legacy_kimi_toml_mcp_table(paths);
+            res
         }
+        McpFormat::Toml { field } => remove_toml_server(&path, field, server_name),
+        McpFormat::GrokToml => remove_toml_server(&path, "mcp_servers", server_name),
+        McpFormat::HermesYaml => remove_yaml_server(&path, "mcp_servers", server_name),
     }
 }
 
@@ -822,9 +833,187 @@ fn opencode_entry(server: &McpServer, should_wrap: bool) -> Result<Value, String
     }
 }
 
-/// Codex/Kimi: stdio preserves command/args/env; remote uses `url` + optional bearer_token_env_var.
+const KIMI_MAX_TIMEOUT_MS: u64 = 2_147_483_647;
 
-/// Codex-style TOML table: type/command/args/env or type/url/http_headers.
+/// OpenCode 2.x reads MCP servers from `mcp.servers.<name>` rather than top-level `mcp.<name>`.
+fn opencode_uses_v2_mcp(path: &Path, doc: &Value) -> bool {
+    if doc
+        .get("mcp")
+        .and_then(|m| m.get("servers"))
+        .is_some_and(Value::is_object)
+        || doc.get("providers").is_some_and(Value::is_object)
+    {
+        return true;
+    }
+    if let Some(dir) = path.parent() {
+        if dir.join("openvode_v1.json").exists() || dir.join("openvode_v1.jsonc").exists() {
+            return true;
+        }
+    }
+    false
+}
+
+fn opencode_mcp_field_for_path(path: &Path) -> &'static str {
+    let doc = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| parse_jsonc(&raw).ok())
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    if opencode_uses_v2_mcp(path, &doc) {
+        "mcp.servers"
+    } else {
+        "mcp"
+    }
+}
+
+/// Kimi Code CLI JSON entry (`<root>/mcp.json` `mcpServers.<name>`):
+/// - no `type` field
+/// - explicit `transport: "sse"` only for SSE
+/// - second-based timeouts converted to camelCase millisecond fields (`startupTimeoutMs` / `toolTimeoutMs`)
+fn kimi_json_entry(server: &McpServer, should_wrap: bool) -> Result<Value, String> {
+    let mut obj = serde_json::Map::new();
+    match server.server_type {
+        McpServerType::Stdio => {
+            let command = server
+                .server_config
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or("stdio server requires 'command'")?;
+            let args = server
+                .server_config
+                .get("args")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let wrapped = wrap_cmd_c_for_target(
+                &serde_json::json!({ "type": "stdio", "command": command, "args": args }),
+                should_wrap,
+            );
+            if let Some(cmd) = wrapped.get("command") {
+                obj.insert("command".into(), cmd.clone());
+            }
+            if let Some(a) = wrapped.get("args").and_then(Value::as_array)
+                && !a.is_empty()
+            {
+                obj.insert("args".into(), Value::Array(a.clone()));
+            }
+            if let Some(env) = server.server_config.get("env").and_then(Value::as_object) {
+                obj.insert("env".into(), Value::Object(env.clone()));
+            }
+            if let Some(cwd) = server.server_config.get("cwd").and_then(Value::as_str) {
+                obj.insert("cwd".into(), Value::String(cwd.to_string()));
+            }
+        }
+        McpServerType::Http | McpServerType::Sse => {
+            let url = server
+                .server_config
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or("remote server requires 'url'")?;
+            if server.server_type == McpServerType::Sse {
+                obj.insert("transport".into(), Value::String("sse".into()));
+            }
+            obj.insert("url".into(), Value::String(url.into()));
+            if let Some(headers) = server
+                .server_config
+                .get("headers")
+                .and_then(Value::as_object)
+            {
+                obj.insert("headers".into(), Value::Object(headers.clone()));
+            }
+            if let Some(b) = server
+                .server_config
+                .get("bearer_token_env_var")
+                .or_else(|| server.server_config.get("bearerTokenEnvVar"))
+                .and_then(Value::as_str)
+            {
+                obj.insert("bearerTokenEnvVar".into(), Value::String(b.to_string()));
+            }
+        }
+    }
+    for (sec_key, ms_key) in [
+        ("startup_timeout_sec", "startupTimeoutMs"),
+        ("tool_timeout_sec", "toolTimeoutMs"),
+    ] {
+        if let Some(sec) = server.server_config.get(sec_key).and_then(Value::as_f64)
+            && sec.is_finite()
+            && sec > 0.0
+        {
+            let ms = (sec * 1000.0).round().clamp(1.0, KIMI_MAX_TIMEOUT_MS as f64) as u64;
+            obj.insert(ms_key.into(), Value::Number(ms.into()));
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+fn remove_legacy_kimi_toml_mcp_table(paths: &Paths) {
+    let toml_path = paths.tool_root(ToolId::Kimi).join("config.toml");
+    if !toml_path.exists() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&toml_path) else {
+        return;
+    };
+    let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() else {
+        return;
+    };
+    if doc.remove("mcp_servers").is_some() {
+        let _ = fs::write(&toml_path, doc.to_string());
+    }
+}
+
+/// Hermes YAML entry under top-level `mcp_servers:`.
+fn hermes_yaml_entry(server: &McpServer, should_wrap: bool) -> Result<Value, String> {
+    let mut obj = serde_json::Map::new();
+    match server.server_type {
+        McpServerType::Stdio => {
+            let command = server
+                .server_config
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or("stdio server requires 'command'")?;
+            let args = server
+                .server_config
+                .get("args")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let wrapped = wrap_cmd_c_for_target(
+                &serde_json::json!({ "type": "stdio", "command": command, "args": args }),
+                should_wrap,
+            );
+            if let Some(cmd) = wrapped.get("command") {
+                obj.insert("command".into(), cmd.clone());
+            }
+            if let Some(a) = wrapped.get("args").and_then(Value::as_array)
+                && !a.is_empty()
+            {
+                obj.insert("args".into(), Value::Array(a.clone()));
+            }
+            if let Some(env) = server.server_config.get("env").and_then(Value::as_object) {
+                obj.insert("env".into(), Value::Object(env.clone()));
+            }
+        }
+        McpServerType::Http | McpServerType::Sse => {
+            let url = server
+                .server_config
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or("remote server requires 'url'")?;
+            obj.insert("url".into(), Value::String(url.into()));
+            if let Some(headers) = server
+                .server_config
+                .get("headers")
+                .and_then(Value::as_object)
+            {
+                obj.insert("headers".into(), Value::Object(headers.clone()));
+            }
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+/// Codex-style TOML table: NO `type` field (Codex infers transport from command/url
+/// and emits warnings on unrecognized `type`).
 fn codex_toml_table(server: &McpServer, should_wrap: bool) -> Result<toml_edit::Table, String> {
     let mut t = toml_edit::Table::new();
     match server.server_type {
@@ -865,7 +1054,6 @@ fn codex_toml_table(server: &McpServer, should_wrap: bool) -> Result<toml_edit::
                 })
                 .unwrap_or(args);
 
-            t.insert("type", toml_edit::value("stdio"));
             t.insert("command", toml_edit::value(final_command));
             if !final_args.is_empty() {
                 let arr = toml_edit::Array::from_iter(final_args);
@@ -889,7 +1077,6 @@ fn codex_toml_table(server: &McpServer, should_wrap: bool) -> Result<toml_edit::
                 .get("url")
                 .and_then(Value::as_str)
                 .ok_or("remote server requires 'url'")?;
-            t.insert("type", toml_edit::value(server.server_type.as_str()));
             t.insert("url", toml_edit::value(url));
             if let Some(headers) = server
                 .server_config
@@ -1133,10 +1320,13 @@ fn upsert_toml_server(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let mut doc: toml_edit::DocumentMut = if path.exists() {
-        fs::read_to_string(path)
-            .unwrap_or_default()
-            .parse()
-            .unwrap_or_default()
+        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if raw.trim().is_empty() {
+            Default::default()
+        } else {
+            raw.parse::<toml_edit::DocumentMut>()
+                .map_err(|e| format!("failed to parse TOML config {}: {e}", path.display()))?
+        }
     } else {
         Default::default()
     };
@@ -1161,6 +1351,56 @@ fn remove_toml_server(path: &Path, field: &str, server_name: &str) -> Result<(),
     fs::write(path, doc.to_string()).map_err(|e| e.to_string())
 }
 
+fn upsert_yaml_server(
+    path: &Path,
+    field: &str,
+    server_name: &str,
+    entry: &Value,
+) -> Result<(), String> {
+    let mut doc: serde_yaml::Mapping = if path.exists() {
+        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if raw.trim().is_empty() {
+            serde_yaml::Mapping::new()
+        } else {
+            serde_yaml::from_str::<serde_yaml::Mapping>(&raw)
+                .map_err(|e| format!("failed to parse YAML config: {e}"))?
+        }
+    } else {
+        serde_yaml::Mapping::new()
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let key = serde_yaml::Value::String(field.to_string());
+    let servers = doc
+        .entry(key)
+        .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()))
+        .as_mapping_mut()
+        .ok_or_else(|| format!("{field} is not a YAML mapping"))?;
+    let yaml_entry = serde_yaml::to_value(entry).map_err(|e| e.to_string())?;
+    servers.insert(serde_yaml::Value::String(server_name.to_string()), yaml_entry);
+    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    fs::write(path, out).map_err(|e| e.to_string())
+}
+
+fn remove_yaml_server(path: &Path, field: &str, server_name: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let mut doc: serde_yaml::Mapping = serde_yaml::from_str(&raw)
+        .map_err(|e| format!("failed to parse YAML config: {e}"))?;
+    let key = serde_yaml::Value::String(field.to_string());
+    if let Some(servers) = doc.get_mut(&key).and_then(serde_yaml::Value::as_mapping_mut) {
+        servers.remove(serde_yaml::Value::String(server_name.to_string()));
+    }
+    let out = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    fs::write(path, out).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Discovery: scan tool configs for existing servers (import into store)
 // ---------------------------------------------------------------------------
@@ -1176,6 +1416,23 @@ pub fn scan_tool_configs(paths: &Paths) -> Vec<(ToolId, String, McpServerType, V
             continue;
         };
         if !path.exists() {
+            // Migrate/discover legacy Kimi TOML `[mcp_servers]` if mcp.json doesn't exist yet.
+            if matches!(format, McpFormat::KimiJson) {
+                let legacy = paths.tool_root(ToolId::Kimi).join("config.toml");
+                if legacy.exists()
+                    && let Ok(raw) = fs::read_to_string(&legacy)
+                    && let Ok(doc) = raw.parse::<toml_edit::DocumentMut>()
+                    && let Some(tbl) = doc.get("mcp_servers").and_then(|f| f.as_table_like())
+                {
+                    for (name, v) in tbl.iter() {
+                        if let Some(sub) = v.as_table_like() {
+                            let (st, unified) =
+                                normalize_discovered(&toml_table_like_to_json(sub), McpFormat::Toml { field: "mcp_servers" });
+                            out.push((tool, name.to_string(), st, unified));
+                        }
+                    }
+                }
+            }
             continue;
         }
         let Ok(raw) = fs::read_to_string(&path) else {
@@ -1189,10 +1446,23 @@ pub fn scan_tool_configs(paths: &Paths) -> Vec<(ToolId, String, McpServerType, V
                     .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default()
             }
+            McpFormat::KimiJson => {
+                let Ok(v) = parse_jsonc(&raw) else { continue };
+                v.get("mcpServers")
+                    .and_then(Value::as_object)
+                    .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default()
+            }
             McpFormat::OpenCode => {
                 let Ok(v) = parse_jsonc(&raw) else { continue };
-                v.get("mcp")
-                    .and_then(Value::as_object)
+                let map_opt = if opencode_uses_v2_mcp(&path, &v) {
+                    v.get("mcp")
+                        .and_then(|m| m.get("servers"))
+                        .and_then(Value::as_object)
+                } else {
+                    v.get("mcp").and_then(Value::as_object)
+                };
+                map_opt
                     .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default()
             }
@@ -1201,31 +1471,40 @@ pub fn scan_tool_configs(paths: &Paths) -> Vec<(ToolId, String, McpServerType, V
                     continue;
                 };
                 doc.get(field)
-                    .and_then(|f| f.as_table())
+                    .and_then(|f| f.as_table_like())
                     .map(|t| {
                         t.iter()
                             .filter_map(|(k, v)| {
-                                v.as_table()
-                                    .map(|tbl| (k.to_string(), toml_table_to_json(tbl)))
+                                v.as_table_like()
+                                    .map(|tbl| (k.to_string(), toml_table_like_to_json(tbl)))
                             })
                             .collect()
                     })
                     .unwrap_or_default()
             }
-            McpFormat::KimiToml | McpFormat::GrokToml => {
+            McpFormat::GrokToml => {
                 let Ok(doc) = raw.parse::<toml_edit::DocumentMut>() else {
                     continue;
                 };
                 doc.get("mcp_servers")
-                    .and_then(|f| f.as_table())
+                    .and_then(|f| f.as_table_like())
                     .map(|t| {
                         t.iter()
                             .filter_map(|(k, v)| {
-                                v.as_table()
-                                    .map(|tbl| (k.to_string(), toml_table_to_json(tbl)))
+                                v.as_table_like()
+                                    .map(|tbl| (k.to_string(), toml_table_like_to_json(tbl)))
                             })
                             .collect()
                     })
+                    .unwrap_or_default()
+            }
+            McpFormat::HermesYaml => {
+                let Ok(val) = serde_yaml::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                val.get("mcp_servers")
+                    .and_then(Value::as_object)
+                    .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default()
             }
         };
@@ -1237,16 +1516,15 @@ pub fn scan_tool_configs(paths: &Paths) -> Vec<(ToolId, String, McpServerType, V
     out
 }
 
-fn toml_table_to_json(tbl: &toml_edit::Table) -> Value {
-    let map = serde_json::Map::new();
-    let mut obj = map;
+fn toml_table_like_to_json(tbl: &dyn toml_edit::TableLike) -> Value {
+    let mut obj = serde_json::Map::new();
     for (k, item) in tbl.iter() {
-        if let Some(v) = item.as_value() {
-            if let Ok(j) = toml_value_to_json(v) {
-                obj.insert(k.to_string(), j);
-            }
-        } else if let Some(sub) = item.as_table() {
-            obj.insert(k.to_string(), toml_table_to_json(sub));
+        if let Some(sub) = item.as_table_like() {
+            obj.insert(k.to_string(), toml_table_like_to_json(sub));
+        } else if let Some(v) = item.as_value()
+            && let Ok(j) = toml_value_to_json(v)
+        {
+            obj.insert(k.to_string(), j);
         }
     }
     Value::Object(obj)
@@ -1295,8 +1573,22 @@ fn normalize_discovered(entry: &Value, format: McpFormat) -> (McpServerType, Val
     let server_type = match format {
         McpFormat::OpenCode => match declared {
             Some("local") => McpServerType::Stdio,
-            Some("remote") => {
-                // OpenCode http remote
+            Some("remote") => McpServerType::Http,
+            _ => McpServerType::Stdio,
+        },
+        McpFormat::KimiJson => match entry.get("transport").and_then(Value::as_str) {
+            Some("sse") => McpServerType::Sse,
+            Some("http") | Some("streamable-http") => McpServerType::Http,
+            _ if entry.get("url").is_some() && entry.get("command").is_none() => {
+                McpServerType::Http
+            }
+            _ => McpServerType::Stdio,
+        },
+        McpFormat::Toml { .. } => match declared {
+            Some("http") | Some("streamable-http") => McpServerType::Http,
+            Some("sse") => McpServerType::Sse,
+            _ if entry.get("url").is_some() && entry.get("command").is_none() => {
+                // Codex TOML remote servers are streamable HTTP (no legacy SSE).
                 McpServerType::Http
             }
             _ => McpServerType::Stdio,
@@ -1384,7 +1676,91 @@ fn normalize_discovered(entry: &Value, format: McpFormat) -> (McpServerType, Val
             obj.insert(optional.to_string(), v.clone());
         }
     }
+    if matches!(format, McpFormat::KimiJson) {
+        if let Some(ms) = entry.get("startupTimeoutMs").and_then(Value::as_u64) {
+            obj.entry("startup_timeout_sec".to_string())
+                .or_insert_with(|| Value::Number((ms / 1000).max(1).into()));
+        }
+        if let Some(ms) = entry.get("toolTimeoutMs").and_then(Value::as_u64) {
+            obj.entry("tool_timeout_sec".to_string())
+                .or_insert_with(|| Value::Number((ms / 1000).max(1).into()));
+        }
+        if let Some(b) = entry.get("bearerTokenEnvVar").and_then(Value::as_str) {
+            obj.entry("bearer_token_env_var".to_string())
+                .or_insert_with(|| Value::String(b.to_string()));
+        }
+    }
     (server_type, Value::Object(obj))
+}
+
+/// Split a CLI arguments string honoring single and double quotes while preserving
+/// Windows backslashes (e.g. `"C:\Program Files\App\server.exe" --flag`).
+pub fn split_shell_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if q == '"'
+                    && c == '\\'
+                    && let Some(&next) = chars.peek()
+                    && (next == '"' || next == '\\')
+                {
+                    current.push(next);
+                    chars.next();
+                } else {
+                    current.push(c);
+                }
+            }
+            None => {
+                if c.is_whitespace() {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    in_token = true;
+                } else {
+                    current.push(c);
+                    in_token = true;
+                }
+            }
+        }
+    }
+    if in_token {
+        args.push(current);
+    }
+    args
+}
+
+/// Format CLI arguments into a single string, quoting any argument that contains whitespace or quotes.
+pub fn format_shell_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+                let mut escaped = String::with_capacity(arg.len() + 2);
+                escaped.push('"');
+                for c in arg.chars() {
+                    if c == '"' {
+                        escaped.push('\\');
+                    }
+                    escaped.push(c);
+                }
+                escaped.push('"');
+                escaped
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Import discovered entries into the store, enabling them for the tool
@@ -1393,7 +1769,7 @@ pub fn import_discovered(paths: &Paths, store: &mut McpStore) -> (usize, Vec<(To
     let discovered = scan_tool_configs(paths);
     let mut imported = 0;
     let mut sources: Vec<(ToolId, String)> = vec![];
-    let existing: std::collections::HashSet<String> =
+    let mut existing: std::collections::HashSet<String> =
         store.servers.iter().map(|s| s.name.clone()).collect();
 
     for (tool, name, server_type, unified) in discovered {
@@ -1411,6 +1787,7 @@ pub fn import_discovered(paths: &Paths, store: &mut McpStore) -> (usize, Vec<(To
         let mut server = McpServer::new(name.clone(), server_type, unified);
         server.enabled_tools.push(tool.key().to_string());
         server.description = Some(format!("imported from {}", tool.name_en()));
+        existing.insert(name.clone());
         store.servers.push(server);
         imported += 1;
         sources.push((tool, name));
@@ -1521,7 +1898,7 @@ mod tests {
         assert!(toml.contains("model = \"gpt-4o\""), "root key lost");
         assert!(toml.contains("[mcp_servers.old]"), "other server lost");
         assert!(toml.contains("[mcp_servers.fs]"));
-        assert!(toml.contains("type = \"stdio\""));
+        assert!(!toml.contains("type = "), "codex must not emit type field: {toml}");
         assert!(toml.contains("[mcp_servers.fs.env]"));
 
         remove_server_from_tool(&paths, "fs", ToolId::Codex).unwrap();
@@ -1780,5 +2157,222 @@ mod tests {
         );
         let err = sync_server_to_tool(&paths, &server, ToolId::Pi).unwrap_err();
         assert!(err.contains("SSE"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn kimi_mcp_writes_mcp_json_converts_timeouts_and_cleans_legacy_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let kimi_root = paths.tool_root(ToolId::Kimi);
+        fs::create_dir_all(&kimi_root).unwrap();
+        let legacy_toml = kimi_root.join("config.toml");
+        fs::write(
+            &legacy_toml,
+            "default_model = \"kimi-k2.5\"\n\n[mcp_servers.old]\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+
+        let sse = McpServer::new(
+            "docs-sse",
+            McpServerType::Sse,
+            serde_json::json!({
+                "url": "https://example.com/sse",
+                "startup_timeout_sec": 15,
+                "tool_timeout_sec": 90,
+                "bearer_token_env_var": "DOCS_TOKEN"
+            }),
+        );
+        sync_server_to_tool(&paths, &sse, ToolId::Kimi).unwrap();
+
+        let mcp_json = kimi_root.join("mcp.json");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&mcp_json).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["docs-sse"]["transport"], "sse");
+        assert!(parsed["mcpServers"]["docs-sse"].get("type").is_none());
+        assert_eq!(parsed["mcpServers"]["docs-sse"]["startupTimeoutMs"], 15_000);
+        assert_eq!(parsed["mcpServers"]["docs-sse"]["toolTimeoutMs"], 90_000);
+        assert_eq!(
+            parsed["mcpServers"]["docs-sse"]["bearerTokenEnvVar"],
+            "DOCS_TOKEN"
+        );
+
+        let cleaned_toml = fs::read_to_string(&legacy_toml).unwrap();
+        assert!(cleaned_toml.contains("default_model = \"kimi-k2.5\""));
+        assert!(!cleaned_toml.contains("[mcp_servers"));
+
+        let scanned = scan_tool_configs(&paths);
+        let found = scanned
+            .iter()
+            .find(|(t, n, _, _)| *t == ToolId::Kimi && n == "docs-sse")
+            .expect("kimi mcp.json entry discovered");
+        assert_eq!(found.2, McpServerType::Sse);
+        assert_eq!(found.3["startup_timeout_sec"], 15);
+        assert_eq!(found.3["tool_timeout_sec"], 90);
+        assert_eq!(found.3["bearer_token_env_var"], "DOCS_TOKEN");
+    }
+
+    #[test]
+    fn opencode_v2_writes_and_scans_under_mcp_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let oc_root = paths.tool_root(ToolId::OpenCode);
+        fs::create_dir_all(&oc_root).unwrap();
+        let oc_json = oc_root.join("opencode.json");
+        fs::write(
+            &oc_json,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "providers": {},
+                "mcp": { "servers": {} }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let srv = McpServer::new(
+            "oc-fs",
+            McpServerType::Stdio,
+            serde_json::json!({ "command": "node", "args": ["srv.js"] }),
+        );
+        sync_server_to_tool(&paths, &srv, ToolId::OpenCode).unwrap();
+        let written: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+        assert_eq!(written["mcp"]["servers"]["oc-fs"]["type"], "local");
+        assert!(written["mcp"].get("oc-fs").is_none());
+
+        let scanned = scan_tool_configs(&paths);
+        assert!(
+            scanned
+                .iter()
+                .any(|(t, n, ty, _)| *t == ToolId::OpenCode && n == "oc-fs" && *ty == McpServerType::Stdio)
+        );
+
+        remove_server_from_tool(&paths, "oc-fs", ToolId::OpenCode).unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&oc_json).unwrap()).unwrap();
+        assert!(after["mcp"]["servers"].get("oc-fs").is_none());
+    }
+
+    #[test]
+    fn claude_desktop_and_hermes_yaml_mcp_sync_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let srv = McpServer::new(
+            "notes",
+            McpServerType::Stdio,
+            serde_json::json!({ "command": "npx", "args": ["-y", "@mcp/notes"] }),
+        );
+
+        sync_server_to_tool(&paths, &srv, ToolId::ClaudeDesktop).unwrap();
+        let cd_path = mcp_config_path(&paths, ToolId::ClaudeDesktop).unwrap();
+        let cd_val: Value = serde_json::from_str(&fs::read_to_string(&cd_path).unwrap()).unwrap();
+        assert!(cd_val["mcpServers"].get("notes").is_some());
+        remove_server_from_tool(&paths, "notes", ToolId::ClaudeDesktop).unwrap();
+        let cd_after: Value = serde_json::from_str(&fs::read_to_string(&cd_path).unwrap()).unwrap();
+        assert!(cd_after["mcpServers"].get("notes").is_none());
+
+        let hermes_path = mcp_config_path(&paths, ToolId::Hermes).unwrap();
+        fs::create_dir_all(hermes_path.parent().unwrap()).unwrap();
+        fs::write(&hermes_path, "model: gpt-5\n").unwrap();
+        sync_server_to_tool(&paths, &srv, ToolId::Hermes).unwrap();
+        let h_raw = fs::read_to_string(&hermes_path).unwrap();
+        assert!(h_raw.contains("model: gpt-5"));
+        assert!(h_raw.contains("mcp_servers:"));
+        assert!(h_raw.contains("notes:"));
+
+        let scanned = scan_tool_configs(&paths);
+        assert!(scanned.iter().any(|(t, n, _, _)| *t == ToolId::Hermes && n == "notes"));
+
+        remove_server_from_tool(&paths, "notes", ToolId::Hermes).unwrap();
+        let h_after = fs::read_to_string(&hermes_path).unwrap();
+        assert!(!h_after.contains("notes:"));
+        assert!(h_after.contains("model: gpt-5"));
+    }
+
+    #[test]
+    fn import_discovered_dedupes_same_server_across_multiple_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        fs::create_dir_all(&paths.home).unwrap();
+        fs::write(
+            paths.home.join(".claude.json"),
+            serde_json::to_string(&serde_json::json!({
+                "mcpServers": {
+                    "shared-fs": { "command": "npx", "args": ["-y", "@mcp/fs"] }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let codex_cfg = paths.tool_root(ToolId::Codex).join("config.toml");
+        fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+        fs::write(
+            &codex_cfg,
+            "[mcp_servers.shared-fs]\ncommand = \"npx\"\nargs = [\"-y\", \"@mcp/fs\"]\n",
+        )
+        .unwrap();
+
+        let mut store = McpStore::default();
+        let (count, _) = import_discovered(&paths, &mut store);
+        assert_eq!(count, 1);
+        assert_eq!(store.servers.len(), 1);
+        let tools = &store.servers[0].enabled_tools;
+        assert!(tools.contains(&"claude_code".to_string()));
+        assert!(tools.contains(&"codex".to_string()));
+    }
+
+    #[test]
+    fn upsert_toml_server_refuses_to_wipe_corrupted_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let codex_cfg = paths.tool_root(ToolId::Codex).join("config.toml");
+        fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+        let broken = "model = \"gpt-5\"\n[invalid header";
+        fs::write(&codex_cfg, broken).unwrap();
+
+        let srv = McpServer::new(
+            "fs",
+            McpServerType::Stdio,
+            serde_json::json!({ "command": "npx", "args": ["-y", "fs"] }),
+        );
+        let err = sync_server_to_tool(&paths, &srv, ToolId::Codex).unwrap_err();
+        assert!(err.contains("failed to parse TOML"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), broken);
+    }
+
+    #[test]
+    fn split_and_format_shell_args_roundtrip_with_windows_spaces() {
+        let raw = r#""C:\Program Files\My Server\srv.exe" --root "D:\My Docs" 'single quoted' plain"#;
+        let parsed = split_shell_args(raw);
+        assert_eq!(
+            parsed,
+            vec![
+                r"C:\Program Files\My Server\srv.exe",
+                "--root",
+                r"D:\My Docs",
+                "single quoted",
+                "plain"
+            ]
+        );
+        let formatted = format_shell_args(&parsed);
+        assert_eq!(split_shell_args(&formatted), parsed);
+    }
+
+    #[test]
+    fn scan_tool_configs_discovers_inline_toml_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_with(dir.path());
+        let codex_cfg = paths.tool_root(ToolId::Codex).join("config.toml");
+        fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+        fs::write(
+            &codex_cfg,
+            "mcp_servers = { inline-srv = { command = \"node\", args = [\"a.js\"] } }\n",
+        )
+        .unwrap();
+
+        let scanned = scan_tool_configs(&paths);
+        let found = scanned
+            .iter()
+            .find(|(t, n, _, _)| *t == ToolId::Codex && n == "inline-srv")
+            .expect("inline TOML MCP table should be discovered");
+        assert_eq!(found.2, McpServerType::Stdio);
+        assert_eq!(found.3["command"], "node");
+        assert_eq!(found.3["args"][0], "a.js");
     }
 }

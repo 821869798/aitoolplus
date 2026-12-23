@@ -110,6 +110,24 @@ pub fn extract_codex_models(record: &ProviderRecord) -> Vec<CodexModelSpec> {
     specs
 }
 
+/// Compute deterministic unique URL-safe slug prefixes for a list of `(provider_id, provider_name)` pairs.
+/// Duplicate sanitized prefixes receive `-<idx+1>` suffixes (matching `generate_aggregate_codex_catalog`).
+pub fn compute_aggregate_prefixes<'a>(
+    items: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, String)> {
+    let mut used = HashSet::new();
+    let mut out = Vec::new();
+    for (idx, (id, name)) in items.into_iter().enumerate() {
+        let mut prefix = sanitize_prefix(name);
+        if used.contains(&prefix) {
+            prefix = format!("{prefix}-{}", idx + 1);
+        }
+        used.insert(prefix.clone());
+        out.push((id.to_string(), prefix));
+    }
+    out
+}
+
 /// Generate aggregate Codex model catalog JSON file containing `<prefix>.<model>` slugs.
 pub fn generate_aggregate_codex_catalog(
     codex_root: &Path,
@@ -117,15 +135,13 @@ pub fn generate_aggregate_codex_catalog(
 ) -> Result<PathBuf, String> {
     let mut catalog_models = Vec::new();
     let mut idx = 0;
-    let mut used_prefixes = HashSet::new();
+    let prefixes = compute_aggregate_prefixes(
+        providers
+            .iter()
+            .map(|p| (p.id.as_str(), p.name.as_str())),
+    );
 
-    for (p_idx, provider) in providers.iter().enumerate() {
-        let mut prefix = sanitize_prefix(&provider.name);
-        if used_prefixes.contains(&prefix) {
-            prefix = format!("{}-{}", prefix, p_idx + 1);
-        }
-        used_prefixes.insert(prefix.clone());
-
+    for (provider, (_, prefix)) in providers.iter().zip(prefixes.iter()) {
         let models = extract_codex_models(provider);
         for m in models {
             let slug = format!("{prefix}.{}", m.model);

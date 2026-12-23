@@ -392,6 +392,47 @@ pub fn trim_process_memory() {
     }
 }
 
+/// Reclaim already-freed allocator heap pages without evicting active foreground
+/// working-set pages (safe to call on page navigation with zero page-fault stutter).
+pub fn release_unused_heap_pages() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *mut core::ffi::c_void;
+            fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
+        }
+        // SAFETY: compacts only free blocks in the default process heap without
+        // paging out active memory or altering heap metadata.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                let _ = HeapCompact(heap, 0);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: relieves only idle pages across registered malloc zones.
+        unsafe {
+            let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> core::ffi::c_int;
+        }
+        // SAFETY: releases free top-of-heap memory back to the kernel.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+}
+
 /// Toggle macOS Dock icon / running dot visibility when hiding to or reopening
 /// from the menu bar status item. No-op off macOS or under `Prohibited` policy.
 pub fn set_macos_dock_visible(visible: bool) -> bool {
@@ -446,6 +487,11 @@ mod tests {
     #[test]
     fn trim_process_memory_is_safe() {
         trim_process_memory();
+    }
+
+    #[test]
+    fn release_unused_heap_pages_is_safe() {
+        release_unused_heap_pages();
     }
 
     #[cfg(not(target_os = "macos"))]

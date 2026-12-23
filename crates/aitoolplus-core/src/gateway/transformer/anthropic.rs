@@ -5,10 +5,14 @@ use serde_json::{json, Map, Value};
 pub struct AnthropicSseState {
     pub message_started: bool,
     pub current_block_index: usize,
+    pub in_thinking_block: bool,
     pub in_text_block: bool,
     pub in_tool_block: bool,
     pub current_tool_id: String,
     pub current_tool_name: String,
+    pub finished: bool,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 /// Convert an Anthropic `/v1/messages` request JSON into an OpenAI `/v1/chat/completions` request JSON.
@@ -25,6 +29,12 @@ pub fn anthropic_to_openai_request(anthropic_body: &Value) -> Result<Value, Stri
     // Stream
     if let Some(stream) = anthropic_body.get("stream").and_then(Value::as_bool) {
         openai.insert("stream".to_string(), Value::Bool(stream));
+        if stream {
+            openai.insert(
+                "stream_options".to_string(),
+                json!({ "include_usage": true }),
+            );
+        }
     }
 
     // Max tokens
@@ -287,16 +297,27 @@ pub fn transform_openai_chunk_to_anthropic_sse(
     }
     let data_str = trimmed["data:".len()..].trim();
     if data_str == "[DONE]" {
-        if state.in_text_block || state.in_tool_block {
-            events.push(format!(
-                "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{}}}\n\n",
-                state.current_block_index
-            ));
+        if state.finished {
+            return events;
+        }
+        if state.in_thinking_block || state.in_text_block || state.in_tool_block {
+            let stop_payload = json!({
+                "type": "content_block_stop",
+                "index": state.current_block_index,
+            });
+            events.push(format!("event: content_block_stop\ndata: {stop_payload}\n\n"));
+            state.in_thinking_block = false;
             state.in_text_block = false;
             state.in_tool_block = false;
         }
-        events.push("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":0}}\n\n".to_string());
+        let delta_payload = json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+            "usage": { "output_tokens": state.output_tokens },
+        });
+        events.push(format!("event: message_delta\ndata: {delta_payload}\n\n"));
         events.push("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string());
+        state.finished = true;
         return events;
     }
 
@@ -304,18 +325,37 @@ pub fn transform_openai_chunk_to_anthropic_sse(
         return events;
     };
 
+    // Always capture usage first (OpenAI's final usage-only chunk has empty `choices`).
+    if let Some(usage) = chunk_json.get("usage") {
+        if let Some(in_tok) = usage
+            .get("prompt_tokens")
+            .or_else(|| usage.get("input_tokens"))
+            .and_then(Value::as_u64)
+        {
+            state.input_tokens = in_tok;
+        }
+        if let Some(out_tok) = usage
+            .get("completion_tokens")
+            .or_else(|| usage.get("output_tokens"))
+            .and_then(Value::as_u64)
+        {
+            state.output_tokens = out_tok;
+        }
+    }
+
     let choice = chunk_json
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first());
 
-    let delta = match choice.and_then(|c| c.get("delta")) {
-        Some(d) => d,
-        None => return events,
+    let Some(choice) = choice else {
+        return events;
     };
 
-    // First chunk: emit message_start
-    if !state.message_started {
+    let delta = choice.get("delta");
+
+    // Emit message_start on the first chunk carrying a delta or finish_reason.
+    if !state.message_started && (delta.is_some() || choice.get("finish_reason").is_some()) {
         let id = chunk_json
             .get("id")
             .and_then(Value::as_str)
@@ -325,98 +365,173 @@ pub fn transform_openai_chunk_to_anthropic_sse(
             .and_then(Value::as_str)
             .unwrap_or("claude-sonnet-5");
 
-        events.push(format!(
-            "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"{}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{}\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{{\"input_tokens\":0,\"output_tokens\":0}}}}}}\n\n",
-            id, model
-        ));
+        let start_payload = json!({
+            "type": "message_start",
+            "message": {
+                "id": id,
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                    "input_tokens": state.input_tokens,
+                    "output_tokens": 0
+                }
+            }
+        });
+        events.push(format!("event: message_start\ndata: {start_payload}\n\n"));
         state.message_started = true;
     }
 
-    // Text delta
-    if let Some(text) = delta.get("content").and_then(Value::as_str) {
-        if !text.is_empty() {
-            if !state.in_text_block {
-                if state.in_tool_block {
-                    events.push(format!(
-                        "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{}}}\n\n",
-                        state.current_block_index
-                    ));
+    if let Some(delta) = delta {
+        // Reasoning / thinking delta (DeepSeek / OpenAI reasoning streams)
+        let reasoning_text = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str);
+        if let Some(thinking) = reasoning_text
+            && !thinking.is_empty()
+        {
+            if !state.in_thinking_block {
+                if state.in_text_block || state.in_tool_block {
+                    let stop_payload = json!({
+                        "type": "content_block_stop",
+                        "index": state.current_block_index,
+                    });
+                    events.push(format!("event: content_block_stop\ndata: {stop_payload}\n\n"));
                     state.current_block_index += 1;
+                    state.in_text_block = false;
                     state.in_tool_block = false;
                 }
-                events.push(format!(
-                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":{},\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
-                    state.current_block_index
-                ));
+                let start_payload = json!({
+                    "type": "content_block_start",
+                    "index": state.current_block_index,
+                    "content_block": { "type": "thinking", "thinking": "" }
+                });
+                events.push(format!("event: content_block_start\ndata: {start_payload}\n\n"));
+                state.in_thinking_block = true;
+            }
+            let delta_payload = json!({
+                "type": "content_block_delta",
+                "index": state.current_block_index,
+                "delta": { "type": "thinking_delta", "thinking": thinking }
+            });
+            events.push(format!("event: content_block_delta\ndata: {delta_payload}\n\n"));
+        }
+
+        // Text delta
+        if let Some(text) = delta.get("content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            if !state.in_text_block {
+                if state.in_thinking_block || state.in_tool_block {
+                    let stop_payload = json!({
+                        "type": "content_block_stop",
+                        "index": state.current_block_index,
+                    });
+                    events.push(format!("event: content_block_stop\ndata: {stop_payload}\n\n"));
+                    state.current_block_index += 1;
+                    state.in_thinking_block = false;
+                    state.in_tool_block = false;
+                }
+                let start_payload = json!({
+                    "type": "content_block_start",
+                    "index": state.current_block_index,
+                    "content_block": { "type": "text", "text": "" }
+                });
+                events.push(format!("event: content_block_start\ndata: {start_payload}\n\n"));
                 state.in_text_block = true;
             }
 
-            let escaped_text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
-            events.push(format!(
-                "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":{},\"delta\":{{\"type\":\"text_delta\",\"text\":{}}}}}\n\n",
-                state.current_block_index, escaped_text
-            ));
+            let delta_payload = json!({
+                "type": "content_block_delta",
+                "index": state.current_block_index,
+                "delta": { "type": "text_delta", "text": text }
+            });
+            events.push(format!("event: content_block_delta\ndata: {delta_payload}\n\n"));
         }
-    }
 
-    // Tool call delta
-    if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
-        for tc in tool_calls {
-            let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or("");
-            let func = tc.get("function");
-            let name = func.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("");
-            let args_chunk = func.and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("");
+        // Tool call delta
+        if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for tc in tool_calls {
+                let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                let func = tc.get("function");
+                let name = func.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("");
+                let args_chunk = func.and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("");
 
-            if !tc_id.is_empty() || (!name.is_empty() && !state.in_tool_block) {
-                // New tool block
-                if state.in_text_block || state.in_tool_block {
-                    events.push(format!(
-                        "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{}}}\n\n",
-                        state.current_block_index
-                    ));
-                    state.current_block_index += 1;
-                    state.in_text_block = false;
+                if !tc_id.is_empty() || (!name.is_empty() && !state.in_tool_block) {
+                    if state.in_thinking_block || state.in_text_block || state.in_tool_block {
+                        let stop_payload = json!({
+                            "type": "content_block_stop",
+                            "index": state.current_block_index,
+                        });
+                        events.push(format!("event: content_block_stop\ndata: {stop_payload}\n\n"));
+                        state.current_block_index += 1;
+                        state.in_thinking_block = false;
+                        state.in_text_block = false;
+                        state.in_tool_block = false;
+                    }
+                    state.current_tool_id = tc_id.to_string();
+                    state.current_tool_name = name.to_string();
+                    let start_payload = json!({
+                        "type": "content_block_start",
+                        "index": state.current_block_index,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": tc_id,
+                            "name": name,
+                            "input": {}
+                        }
+                    });
+                    events.push(format!("event: content_block_start\ndata: {start_payload}\n\n"));
+                    state.in_tool_block = true;
                 }
-                state.current_tool_id = tc_id.to_string();
-                state.current_tool_name = name.to_string();
-                events.push(format!(
-                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":{},\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{}\",\"name\":\"{}\",\"input\":{{}}}}}}\n\n",
-                    state.current_block_index, tc_id, name
-                ));
-                state.in_tool_block = true;
-            }
 
-            if !args_chunk.is_empty() {
-                let escaped_args = serde_json::to_string(args_chunk).unwrap_or_else(|_| "\"\"".to_string());
-                events.push(format!(
-                    "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":{},\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{}}}}}\n\n",
-                    state.current_block_index, escaped_args
-                ));
+                if !args_chunk.is_empty() {
+                    let delta_payload = json!({
+                        "type": "content_block_delta",
+                        "index": state.current_block_index,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": args_chunk
+                        }
+                    });
+                    events.push(format!("event: content_block_delta\ndata: {delta_payload}\n\n"));
+                }
             }
         }
     }
 
     // Finish reason
-    if let Some(finish) = choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str) {
+    if !state.finished
+        && let Some(finish) = choice.get("finish_reason").and_then(Value::as_str)
+    {
         let stop_reason = match finish {
             "stop" => "end_turn",
             "length" => "max_tokens",
             "tool_calls" => "tool_use",
             _ => "end_turn",
         };
-        if state.in_text_block || state.in_tool_block {
-            events.push(format!(
-                "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{}}}\n\n",
-                state.current_block_index
-            ));
+        if state.in_thinking_block || state.in_text_block || state.in_tool_block {
+            let stop_payload = json!({
+                "type": "content_block_stop",
+                "index": state.current_block_index,
+            });
+            events.push(format!("event: content_block_stop\ndata: {stop_payload}\n\n"));
+            state.in_thinking_block = false;
             state.in_text_block = false;
             state.in_tool_block = false;
         }
-        events.push(format!(
-            "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":0}}}}\n\n",
-            stop_reason
-        ));
+        let delta_payload = json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop_reason, "stop_sequence": null },
+            "usage": { "output_tokens": state.output_tokens },
+        });
+        events.push(format!("event: message_delta\ndata: {delta_payload}\n\n"));
         events.push("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string());
+        state.finished = true;
     }
 
     events
@@ -548,5 +663,62 @@ mod tests {
         assert_eq!(content[0]["input"]["path"], "main.rs");
         assert_eq!(anthropic["usage"]["input_tokens"], 120);
         assert_eq!(anthropic["usage"]["output_tokens"], 45);
+    }
+
+    #[test]
+    fn test_sse_single_stop_thinking_usage_and_json_escaping() {
+        let mut state = AnthropicSseState::default();
+        let mut all = String::new();
+
+        // Reasoning chunk with special quotes in model id
+        let c1 = r#"data: {"id":"id\"1","model":"deepseek\"r1","choices":[{"delta":{"reasoning_content":"hmm"},"finish_reason":null}]}"#;
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c1, &mut state).join(""));
+
+        // Text chunk transitions out of thinking block
+        let c2 = r#"data: {"id":"id\"1","model":"deepseek\"r1","choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#;
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c2, &mut state).join(""));
+
+        // Tool call with quote in name
+        let c3 = r#"data: {"id":"id\"1","choices":[{"delta":{"tool_calls":[{"id":"call\"1","function":{"name":"read\"f","arguments":"{}"}}]},"finish_reason":null}]}"#;
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c3, &mut state).join(""));
+
+        // Usage-only chunk (empty choices) before finish
+        let c4 = r#"data: {"choices":[],"usage":{"prompt_tokens":33,"completion_tokens":19}}"#;
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c4, &mut state).join(""));
+
+        // Finish reason chunk
+        let c5 = r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#;
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c5, &mut state).join(""));
+
+        // Trailing [DONE] must NOT emit a duplicate message_stop
+        let c6 = "data: [DONE]";
+        all.push_str(&transform_openai_chunk_to_anthropic_sse(c6, &mut state).join(""));
+
+        assert_eq!(all.matches("event: message_stop").count(), 1);
+        assert_eq!(all.matches("event: message_delta").count(), 1);
+        assert!(all.contains("\"type\":\"thinking_delta\""));
+        assert!(all.contains("\"type\":\"text_delta\""));
+        assert!(all.contains("\"output_tokens\":19"));
+        assert_eq!(state.input_tokens, 33);
+        assert_eq!(state.output_tokens, 19);
+
+        // Every emitted `data:` payload must be valid JSON
+        for line in all.lines() {
+            if let Some(payload) = line.strip_prefix("data: ") {
+                serde_json::from_str::<Value>(payload)
+                    .unwrap_or_else(|e| panic!("invalid JSON in SSE line `{payload}`: {e}"));
+            }
+        }
+    }
+
+    #[test]
+    fn test_anthropic_to_openai_stream_includes_usage_option() {
+        let req = json!({
+            "model": "claude-sonnet-5",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let openai = anthropic_to_openai_request(&req).unwrap();
+        assert_eq!(openai["stream_options"]["include_usage"], true);
     }
 }

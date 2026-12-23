@@ -417,11 +417,11 @@ pub fn app_input(
         .focus(|s| s.border_color(move || theme().ring))
 }
 
-/// Controlled multi-line text area for prompts, notes, or JSON config files.
+/// Controlled multi-line text area with a fixed height for native internal scrolling.
 pub fn app_textarea(
     value: impl Fn() -> String + 'static,
     placeholder: impl IntoReactive<String>,
-    min_h_px: f32,
+    height_px: f32,
     on_change: impl Fn(&str) + 'static,
 ) -> Input {
     input()
@@ -431,7 +431,7 @@ pub fn app_textarea(
         .placeholder(placeholder)
         .placeholder_color(|| color(ut::placeholder()))
         .caret_color(|| color(theme().primary))
-        .min_h(px(min_h_px))
+        .h(px(height_px))
         .p(px(10.0))
         .text_size(px(12.5))
         .font_weight(FontWeight::NORMAL)
@@ -444,6 +444,77 @@ pub fn app_textarea(
         .duration(150.0)
         .ease_out()
         .focus(|s| s.border_color(move || theme().ring))
+}
+
+/// Uncontrolled multi-line text area with fixed height and `default_value` so typing
+/// in large prompts/JSON/config files avoids per-keystroke Signal broadcasts and clones.
+pub fn app_uncontrolled_textarea(
+    initial: String,
+    placeholder: impl IntoReactive<String>,
+    height_px: f32,
+    on_change: impl Fn(&str) + 'static,
+) -> Input {
+    input()
+        .multiline(true)
+        .default_value(initial)
+        .on_change(on_change)
+        .placeholder(placeholder)
+        .placeholder_color(|| color(ut::placeholder()))
+        .caret_color(|| color(theme().primary))
+        .h(px(height_px))
+        .p(px(10.0))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(move || theme().foreground)
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().input)
+        .transition()
+        .duration(150.0)
+        .ease_out()
+        .focus(|s| s.border_color(move || theme().ring))
+}
+
+/// Truncate a UTF-8 string for UI preview at most `max_bytes` bytes, snapping backward
+/// to a newline inside the last quarter of the window when available so Markdown stays clean.
+pub fn truncate_utf8_preview(s: &str, max_bytes: usize) -> (&str, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut snap_floor = max_bytes.saturating_mul(3) / 4;
+    while snap_floor < end && !s.is_char_boundary(snap_floor) {
+        snap_floor += 1;
+    }
+    let cut = if snap_floor < end {
+        s[snap_floor..end]
+            .rfind('\n')
+            .map(|rel| snap_floor + rel)
+            .filter(|&pos| pos > 0)
+            .unwrap_or(end)
+    } else {
+        end
+    };
+    (&s[..cut], true)
+}
+
+/// Wrap text in a Markdown code fence that safely avoids collision with embedded backticks,
+/// optionally truncating long payloads at `max_bytes`. Returns `(markdown, truncated)`.
+pub fn safe_code_fence(lang: &str, raw: &str, max_bytes: usize) -> (String, bool) {
+    let (slice, truncated) = truncate_utf8_preview(raw, max_bytes);
+    let fence = if slice.contains("````") {
+        "`````"
+    } else if slice.contains("```") {
+        "````"
+    } else {
+        "```"
+    };
+    let suffix = if truncated { "\n… (truncated)" } else { "" };
+    (format!("{fence}{lang}\n{slice}{suffix}\n{fence}"), truncated)
 }
 
 /// Search box with leading Apple SF magnifying glass, optional test_id/ElementRef,
@@ -1518,7 +1589,7 @@ pub fn table_th(label: impl IntoReactive<SharedString>, width: Option<f32>, righ
     if let Some(w) = width {
         v = v.w(px(w)).min_w(px(0.0)).flex_shrink_0();
     } else {
-        v = v.flex_1().min_w(px(120.0));
+        v = v.flex_1().min_w(px(80.0));
     }
     v.child(
         text(label)
@@ -1541,7 +1612,7 @@ pub fn table_td(content: impl IntoElement, width: Option<f32>, right: bool) -> V
     if let Some(w) = width {
         v = v.w(px(w)).min_w(px(0.0)).flex_shrink_0();
     } else {
-        v = v.flex_1().min_w(px(120.0));
+        v = v.flex_1().min_w(px(80.0));
     }
     v.child(content)
 }
@@ -2455,5 +2526,35 @@ mod line_height_tests {
                 size * 1.44
             );
         }
+    }
+
+    #[test]
+    fn truncate_utf8_preview_respects_cjk_and_newlines() {
+        let short = "hello 世界";
+        assert_eq!(truncate_utf8_preview(short, 64), (short, false));
+
+        let cjk = "你好世界测试文本";
+        let (sliced, trunc) = truncate_utf8_preview(cjk, 7);
+        assert!(trunc);
+        assert_eq!(sliced, "你好");
+
+        let md = format!("{}\nsecond line\n{}", "a".repeat(80), "b".repeat(40));
+        let (snapped, trunc2) = truncate_utf8_preview(&md, 100);
+        assert!(trunc2);
+        assert!(snapped.ends_with("second line"), "got: {snapped:?}");
+    }
+
+    #[test]
+    fn safe_code_fence_handles_embedded_backticks_and_truncation() {
+        let raw = "before\n```\ninside\n```\nafter";
+        let (fenced, trunc) = safe_code_fence("md", raw, 1024);
+        assert!(!trunc);
+        assert!(fenced.starts_with("````md\n"));
+        assert!(fenced.ends_with("\n````"));
+
+        let huge = "x".repeat(500);
+        let (fenced2, trunc2) = safe_code_fence("json", &huge, 100);
+        assert!(trunc2);
+        assert!(fenced2.contains("… (truncated)"));
     }
 }

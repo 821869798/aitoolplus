@@ -1494,7 +1494,11 @@ pub struct RuntimeEditDraft {
     pub label: String,
     pub path: PathBuf,
     pub content: String,
+    pub file_size_bytes: u64,
+    pub too_large: bool,
 }
+
+const MAX_INLINE_RUNTIME_EDIT_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
@@ -1772,6 +1776,7 @@ pub struct AppStore {
     toast_seq: Stored<u64>,
     toast_task: Stored<Option<Spawned<()>>>,
     pub provider_dialog: Signal<Option<ProviderDialogDraft>>,
+    pub provider_raw_json: Signal<String>,
     pub prompt_dialog: Signal<Option<PromptDialogDraft>>,
     pub runtime_edit: Signal<Option<RuntimeEditDraft>>,
     pub runtime_rev: Signal<u64>,
@@ -2046,6 +2051,7 @@ impl AppStore {
             toast_seq: stored(0),
             toast_task: stored(None),
             provider_dialog: signal_with(None, SignalEquals::Never),
+            provider_raw_json: signal(String::new()),
             prompt_dialog: signal(None),
             runtime_edit: signal(None),
             runtime_rev: signal(0),
@@ -2323,7 +2329,13 @@ impl AppStore {
     pub fn navigate(&self, next: Page) {
         self.close_session_detail();
         if self.page.get_untracked() != next {
+            self.release_hidden_transient_buffers();
             self.page.set(next);
+            if os().is_desktop() {
+                self.spawn_app(async move {
+                    let _ = blocking(crate::desktop::release_unused_heap_pages).await;
+                });
+            }
             if let Page::Tool(tool) = next {
                 let cur_tab = self.tool_tab.get_untracked();
                 let valid = match cur_tab {
@@ -2663,8 +2675,9 @@ impl AppStore {
     }
 
     pub fn open_new_provider(&self, tool: ToolId) {
-        self.provider_dialog
-            .set(Some(ProviderDialogDraft::for_new(tool)));
+        let draft = ProviderDialogDraft::for_new(tool);
+        self.provider_raw_json.set(draft.raw_settings.clone());
+        self.provider_dialog.set(Some(draft));
     }
 
     pub fn open_edit_provider(&self, tool: ToolId, id: &str) {
@@ -2676,15 +2689,17 @@ impl AppStore {
                 .cloned()
         });
         if let Some(rec) = rec {
-            self.provider_dialog
-                .set(Some(ProviderDialogDraft::from_record(tool, &rec)));
+            let draft = ProviderDialogDraft::from_record(tool, &rec);
+            self.provider_raw_json.set(draft.raw_settings.clone());
+            self.provider_dialog.set(Some(draft));
         }
     }
 
     pub fn save_provider_draft(&self) {
-        let Some(draft) = self.provider_dialog.get_untracked() else {
+        let Some(mut draft) = self.provider_dialog.get_untracked() else {
             return;
         };
+        draft.raw_settings = self.provider_raw_json.get_untracked();
         let name = draft.name.trim().to_owned();
         if name.is_empty() {
             let msg = self.raw("请输入供应商名称", "Please enter a provider name");
@@ -2834,6 +2849,7 @@ impl AppStore {
         }
 
         self.runtime_rev.update(|r| *r = r.wrapping_add(1));
+        self.provider_raw_json.set(String::new());
         self.provider_dialog.set(None);
         if let Some(err) = live_err {
             self.show_toast(
@@ -3557,11 +3573,19 @@ impl AppStore {
     // --- Runtime files ---
 
     pub fn open_runtime_file(&self, label: String, path: PathBuf) {
-        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let file_size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let too_large = file_size_bytes > MAX_INLINE_RUNTIME_EDIT_BYTES;
+        let content = if too_large {
+            String::new()
+        } else {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        };
         self.runtime_edit.set(Some(RuntimeEditDraft {
             label,
             path,
             content,
+            file_size_bytes,
+            too_large,
         }));
     }
 

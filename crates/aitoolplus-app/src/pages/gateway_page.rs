@@ -48,6 +48,7 @@ fn flat_header(app: AppStore) -> View {
         .child(dynamic(move || {
             let status = app.gw_status.get();
             let settings = app.gw_settings.get();
+            let busy = app.gw_busy.get();
             let running = status.as_ref().is_some_and(|s| s.running);
             let addr = status
                 .as_ref()
@@ -153,6 +154,8 @@ fn flat_header(app: AppStore) -> View {
                                     .child(
                                         text(if running {
                                             app.raw("网关运行中", "Gateway ON")
+                                        } else if busy {
+                                            app.raw("启动中…", "Starting…")
                                         } else {
                                             app.raw("网关已关闭", "Gateway OFF")
                                         })
@@ -160,17 +163,20 @@ fn flat_header(app: AppStore) -> View {
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(move || if running { ut::success() } else { theme().foreground }),
                                     )
-                                    .child(ui::app_switch_sm(
-                                        move || running,
-                                        "Toggle local gateway",
-                                        move |want_on| {
-                                            if want_on {
-                                                app.start_gateway();
-                                            } else {
-                                                app.stop_gateway();
-                                            }
-                                        },
-                                    )),
+                                    .child(
+                                        ui::app_switch_sm(
+                                            move || running,
+                                            "Toggle local gateway",
+                                            move |want_on| {
+                                                if want_on {
+                                                    app.start_gateway();
+                                                } else {
+                                                    app.stop_gateway();
+                                                }
+                                            },
+                                        )
+                                        .disabled(busy),
+                                    ),
                             ),
                     )
             })
@@ -235,11 +241,12 @@ fn overview_tab(app: AppStore) -> View {
         }))
         .child(dynamic(move || {
             let running = app.gw_status.get().is_some_and(|s| s.running);
+            let busy = app.gw_busy.get();
             let takeovers = app.gw_takeovers.get();
             untracked(|| {
                 let mut rows = Vec::new();
                 for t in takeovers {
-                    rows.push(takeover_row(app, t, running));
+                    rows.push(takeover_row(app, t, running, busy));
                 }
                 let mut col = view().w_full().gap(px(10.0));
                 if !running {
@@ -263,7 +270,7 @@ fn overview_tab(app: AppStore) -> View {
         }))
 }
 
-fn takeover_row(app: AppStore, status: GatewayCliTakeoverStatus, gw_running: bool) -> View {
+fn takeover_row(app: AppStore, status: GatewayCliTakeoverStatus, gw_running: bool, gw_busy: bool) -> View {
     let cli = status.cli_key;
     let enabled = status.enabled;
     let mode = status.mode;
@@ -347,7 +354,7 @@ fn takeover_row(app: AppStore, status: GatewayCliTakeoverStatus, gw_running: boo
                         move || enabled,
                         format!("Toggle takeover for {}", cli.display_name()),
                         move |want_on| {
-                            if !gw_running {
+                            if gw_busy || !gw_running {
                                 app.show_toast(
                                     app.raw("请先开启本地网关再切换接管", "Start the local gateway first"),
                                     true,
@@ -361,7 +368,7 @@ fn takeover_row(app: AppStore, status: GatewayCliTakeoverStatus, gw_running: boo
                             }
                         },
                     )
-                    .disabled(!gw_running),
+                    .disabled(!gw_running || gw_busy),
                 ),
         );
     row
@@ -419,20 +426,31 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
             let saved_order = app
                 .gw_settings
                 .with(|s| s.failover_priorities.get(&key).cloned().unwrap_or_default());
+            let active_primary = app.gw_takeovers.with(|list| {
+                list.iter()
+                    .find(|t| t.cli_key == cli && t.enabled)
+                    .and_then(|t| t.primary_provider_id.clone())
+            });
             let provs = app.tool_providers(tool);
-            let candidates = aitoolplus_core::gateway::GatewayRouter::resolve_candidates(
-                &app.paths(),
-                cli,
-                GatewayProxyMode::Failover,
-                None,
-            );
-            let list: Vec<String> = if !candidates.is_empty() {
-                candidates.into_iter().map(|c| c.provider_id).collect()
-            } else if !saved_order.is_empty() {
-                saved_order
-            } else {
-                provs.iter().filter(|p| !p.is_disabled).map(|p| p.id.clone()).collect()
-            };
+            let mut active_provs: Vec<_> = provs.iter().filter(|p| !p.is_disabled).collect();
+            active_provs.sort_by_key(|p| p.sort_index);
+
+            let mut list: Vec<String> = Vec::with_capacity(active_provs.len());
+            if let Some(ref pid) = active_primary
+                && active_provs.iter().any(|p| &p.id == pid)
+            {
+                list.push(pid.clone());
+            }
+            for id in &saved_order {
+                if !list.contains(id) && active_provs.iter().any(|p| &p.id == id) {
+                    list.push(id.clone());
+                }
+            }
+            for p in &active_provs {
+                if !list.contains(&p.id) {
+                    list.push(p.id.clone());
+                }
+            }
 
             if list.is_empty() {
                 return untracked(|| {
@@ -578,18 +596,18 @@ fn requests_tab(app: AppStore) -> View {
                 let header = view()
                     .w_full()
                     .h(px(34.0))
-                    .px(px(12.0))
+                    .px(px(10.0))
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(ui::table_th(move || app.raw("时间", "Time"), Some(100.0), false))
-                    .child(ui::table_th("CLI", Some(72.0), false))
-                    .child(ui::table_th(move || app.raw("供应商", "Provider"), Some(120.0), false))
+                    .gap(px(6.0))
+                    .child(ui::table_th(move || app.raw("时间", "Time"), Some(86.0), false))
+                    .child(ui::table_th("CLI", Some(58.0), false))
+                    .child(ui::table_th(move || app.raw("供应商", "Provider"), Some(96.0), false))
                     .child(ui::table_th(move || app.raw("模型", "Model"), None, false))
-                    .child(ui::table_th(move || app.raw("状态", "Status"), Some(66.0), false))
-                    .child(ui::table_th(move || app.raw("耗时", "Latency"), Some(72.0), true))
-                    .child(ui::table_th("Tokens", Some(74.0), true))
-                    .child(ui::table_th(move || app.raw("操作", "Action"), Some(68.0), true));
+                    .child(ui::table_th(move || app.raw("状态", "Status"), Some(54.0), false))
+                    .child(ui::table_th(move || app.raw("耗时", "Latency"), Some(60.0), true))
+                    .child(ui::table_th("Tokens", Some(58.0), true))
+                    .child(ui::table_th(move || app.raw("操作", "Action"), Some(58.0), true));
 
                 let rows: Vec<View> = reqs.into_iter().map(|r| request_table_row(app, r)).collect();
                 ui::table_card(header, rows)
@@ -613,39 +631,39 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
     view()
         .w_full()
         .min_h(px(40.0))
-        .px(px(12.0))
+        .px(px(10.0))
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .transition()
         .duration(150.0)
         .ease_out()
         .hover(|s| s.bg(ut::row_hover))
         .child(ui::table_td(
             text(ts).text_size(px(11.5)).text_color(move || theme().muted_foreground).number_of_lines(1),
-            Some(100.0),
+            Some(86.0),
             false,
         ))
-        .child(ui::table_td(ui::badge(r.cli_key, BadgeTone::Accent), Some(72.0), false))
+        .child(ui::table_td(ui::badge(r.cli_key, BadgeTone::Accent), Some(58.0), false))
         .child(ui::table_td(
             text(r.provider_name).text_size(px(12.0)).text_color(move || theme().foreground).number_of_lines(1),
-            Some(120.0),
+            Some(96.0),
             false,
         ))
         .child(ui::table_td(
-            text(r.model).text_size(px(12.0)).text_color(move || theme().secondary).number_of_lines(1),
+            text(r.model).min_w(px(72.0)).text_size(px(12.0)).text_color(move || theme().secondary).number_of_lines(1),
             None,
             false,
         ))
-        .child(ui::table_td(ui::badge(format!("{}", r.status_code), status_tone), Some(66.0), false))
+        .child(ui::table_td(ui::badge(format!("{}", r.status_code), status_tone), Some(54.0), false))
         .child(ui::table_td(
             text(format!("{}ms", r.duration_ms)).text_size(px(11.5)).text_color(move || theme().muted_foreground),
-            Some(72.0),
+            Some(60.0),
             true,
         ))
         .child(ui::table_td(
             text(format!("{}", r.total_tokens)).text_size(px(11.5)).text_color(move || theme().secondary),
-            Some(74.0),
+            Some(58.0),
             true,
         ))
         .child(ui::table_td(
@@ -669,34 +687,99 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
                         .font_weight(FontWeight::NORMAL)
                         .text_color(ut::accent_text),
                 ),
-            Some(68.0),
+            Some(58.0),
             true,
         ))
 }
 
 fn settings_tab(app: AppStore) -> View {
     let settings = app.gw_settings.get_untracked();
+    let port_draft = signal(format!("{}", settings.port));
+    let retry_draft = signal(settings.retryable_status_codes.clone());
+    let save_port = move || {
+        let raw = port_draft.get_untracked();
+        match raw.trim().parse::<u16>() {
+            Ok(p) if p >= 1024 => {
+                port_draft.set(format!("{p}"));
+                let mut next = app.gw_settings.get_untracked();
+                next.port = p;
+                let was_running = app.gw_status.with_untracked(|s| s.as_ref().is_some_and(|st| st.running));
+                app.save_gateway_settings(next);
+                if was_running {
+                    app.show_toast(
+                        app.raw(
+                            "监听端口已保存，重启网关后生效",
+                            "Listen port saved; restart gateway to apply",
+                        ),
+                        false,
+                    );
+                }
+            }
+            _ => {
+                app.show_toast(
+                    app.raw(
+                        "监听端口无效，请输入 1024–65535 之间的整数",
+                        "Invalid port; enter a number between 1024 and 65535",
+                    ),
+                    true,
+                );
+            }
+        }
+    };
+    let save_retryable = move || {
+        let raw = retry_draft.get_untracked();
+        match aitoolplus_core::gateway::retryable_status::normalize_retryable_status_codes(&raw) {
+            Ok(normalized) => {
+                retry_draft.set(normalized.clone());
+                let mut next = app.gw_settings.get_untracked();
+                next.retryable_status_codes = normalized;
+                app.save_gateway_settings(next);
+            }
+            Err(e) => {
+                app.show_toast(
+                    app.raw(
+                        &format!("可重试状态码格式无效：{e}"),
+                        &format!("Invalid retryable status codes: {e}"),
+                    ),
+                    true,
+                );
+            }
+        }
+    };
     ui::settings_card(
         app.raw("网关网络与启动设置", "Gateway Network & Audit Settings"),
         Some(app.raw("所有开关变更即时保存生效", "All toggle changes save immediately")),
         vec![
             ui::settings_row(
                 app.raw("监听端口", "Listen Port"),
-                app.raw(&format!("本地地址 {}:{}", settings.host, settings.port), &format!("Local endpoint {}:{}", settings.host, settings.port)),
+                move || {
+                    let (host, port) = app.gw_settings.with(|s| (s.host.clone(), s.port));
+                    app.raw(&format!("本地地址 {host}:{port}（重启网关后生效）"), &format!("Local endpoint {host}:{port} (restart to apply)"))
+                },
                 view()
-                    .h(px(24.0))
-                    .px(px(9.0))
                     .flex_row()
+                    .flex_wrap()
+                    .justify_end()
                     .items_center()
-                    .rounded(px(6.0))
-                    .bg(move || theme().sidebar)
-                    .border_1()
-                    .border_color(move || theme().border)
+                    .gap(px(6.0))
                     .child(
-                        text(format!("{}", settings.port))
-                            .font_family("Consolas")
-                            .text_size(px(12.0))
-                            .text_color(move || theme().foreground),
+                        ui::app_input(
+                            move || port_draft.get(),
+                            "15721",
+                            move |v| port_draft.set(v.to_owned()),
+                        )
+                        .w(px(96.0))
+                        .on_submit(move |_: &str| save_port())
+                        .test_id("gw-port-input"),
+                    )
+                    .child(
+                        ui::app_button(
+                            move || app.raw("保存", "Save"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || save_port(),
+                        )
+                        .test_id("gw-port-save"),
                     ),
             ),
             ui::settings_row(
@@ -724,6 +807,53 @@ fn settings_tab(app: AppStore) -> View {
                         app.save_gateway_settings(next);
                     },
                 ),
+            ),
+            ui::settings_row(
+                app.raw("可重试状态码", "Retryable Status Codes"),
+                app.raw(
+                    "逗号分隔或区间（400-599），点击保存或回车生效",
+                    "Comma-separated codes or ranges (400-599)",
+                ),
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        ui::app_input(
+                            move || retry_draft.get(),
+                            "400-404,408,429,500-599",
+                            move |v| retry_draft.set(v.to_owned()),
+                        )
+                        .w(px(176.0))
+                        .on_submit(move |_: &str| save_retryable())
+                        .test_id("gw-retryable-status-input"),
+                    )
+                    .child(
+                        ui::app_button(
+                            move || app.raw("保存", "Save"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            move || save_retryable(),
+                        )
+                        .test_id("gw-retryable-status-save"),
+                    )
+                    .child(
+                        ui::app_button(
+                            move || app.raw("恢复默认", "Reset"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                let def = aitoolplus_core::gateway::retryable_status::default_retryable_status_codes_compact();
+                                retry_draft.set(def.clone());
+                                let mut next = app.gw_settings.get_untracked();
+                                next.retryable_status_codes = def;
+                                app.save_gateway_settings(next);
+                            },
+                        )
+                        .test_id("gw-retryable-status-reset"),
+                    ),
             ),
             ui::settings_row(
                 app.raw("记录请求日志", "Record request logs"),
@@ -761,18 +891,7 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
             .ok()
             .and_then(|v| serde_json::to_string_pretty(&v).ok())
             .unwrap_or_else(|| raw.to_owned());
-        const MAX_BYTES: usize = 16 * 1024;
-        let truncated = if pretty.len() > MAX_BYTES {
-            let mut end = MAX_BYTES;
-            while !pretty.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}\n… (truncated)", &pretty[..end])
-        } else {
-            pretty
-        };
-        let fence = if truncated.contains("```") { "````" } else { "```" };
-        format!("{fence}json\n{truncated}\n{fence}")
+        ui::safe_code_fence("json", &pretty, 16 * 1024).0
     }
 
     when(
@@ -813,6 +932,18 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                                 .child(ui::badge(format!("HTTP {}", s.status_code), if s.status_code >= 400 { BadgeTone::Danger } else { BadgeTone::Success }))
                                 .child(ui::badge(s.cli_key, BadgeTone::Accent))
                                 .child(ui::badge(format!("{} ms", s.duration_ms), BadgeTone::Neutral))
+                                .child(s.first_token_ms.map(|ms| {
+                                    ui::badge(
+                                        app.raw(&format!("首字 {ms} ms"), &format!("TTFT {ms} ms")),
+                                        BadgeTone::Accent,
+                                    )
+                                }))
+                                .child(s.failover.then(|| {
+                                    ui::badge(
+                                        app.raw("已故障转移", "Failover"),
+                                        BadgeTone::Warning,
+                                    )
+                                }))
                                 .child(ui::badge(format!("{} tok ({}/{})", s.total_tokens, s.input_tokens, s.output_tokens), BadgeTone::Neutral))
                                 .child((!s.provider_name.is_empty()).then(|| ui::badge(s.provider_name.clone(), BadgeTone::Neutral)))
                                 .child((!s.model.is_empty()).then(|| ui::badge(s.model.clone(), BadgeTone::Neutral))),
@@ -892,11 +1023,13 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                         .child(
                             view()
                                 .w_full()
+                                .min_w(px(0.0))
                                 .p(px(10.0))
                                 .rounded(px(8.0))
                                 .bg(move || theme().background)
                                 .border_1()
                                 .border_color(move || theme().border)
+                                .overflow_hidden()
                                 .child(ui::app_markdown_view(Some(SharedString::from(req_md)))),
                         ),
                 ))
@@ -922,11 +1055,13 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                         .child(
                             view()
                                 .w_full()
+                                .min_w(px(0.0))
                                 .p(px(10.0))
                                 .rounded(px(8.0))
                                 .bg(move || theme().background)
                                 .border_1()
                                 .border_color(move || theme().border)
+                                .overflow_hidden()
                                 .child(ui::app_markdown_view(Some(SharedString::from(resp_md)))),
                         ),
                 ));

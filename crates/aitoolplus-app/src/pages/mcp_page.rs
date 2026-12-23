@@ -15,6 +15,7 @@ use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
 const MCP_TOOLS: &[ToolId] = &[
     ToolId::ClaudeCode,
+    ToolId::ClaudeDesktop,
     ToolId::Codex,
     ToolId::OpenCode,
     ToolId::OpenClaw,
@@ -22,6 +23,7 @@ const MCP_TOOLS: &[ToolId] = &[
     ToolId::Grok,
     ToolId::Kimi,
     ToolId::Mcode,
+    ToolId::Hermes,
 ];
 
 pub fn render_mcp_page(app: AppStore) -> View {
@@ -77,7 +79,11 @@ pub fn render_mcp_page(app: AppStore) -> View {
             ),
         )
         .child(when(
-            move || drawer_id.with(Option::is_some),
+            move || {
+                drawer_id.get().is_some_and(|id| {
+                    app.with_store(|st| st.mcp.servers.iter().any(|s| s.id == id))
+                })
+            },
             move || mcp_drawer(app, drawer_id),
         ))
 }
@@ -223,17 +229,34 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
     };
     let edit_server = s.clone();
 
-    let mut tool_icons = view().flex_row().items_center().gap(px(4.0));
+    let mut tool_icons = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(4.0));
     for &tool in MCP_TOOLS {
         if s.enabled_tools.iter().any(|k| k == tool.key()) {
             let id_tool = id.clone();
+            let sync_err = tool_sync_error(&s, tool);
+            let has_err = sync_err.is_some();
+            let tooltip_err = sync_err.clone();
             tool_icons = tool_icons.child(
                 button()
                     .tooltip(ui::app_tooltip(move || {
-                        app.raw(
-                            &format!("{}（点击切换）", tool.name_zh()),
-                            &format!("{} (click to toggle)", tool.name_en()),
-                        )
+                        if let Some(ref err) = tooltip_err {
+                            app.raw(
+                                &format!("{}（同步失败：{err}）", tool.name_zh()),
+                                &format!("{} (sync error: {err})", tool.name_en()),
+                            )
+                        } else {
+                            app.raw(
+                                &format!("{}（点击切换）", tool.name_zh()),
+                                &format!("{} (click to toggle)", tool.name_en()),
+                            )
+                        }
                     }))
                     .on_press(move || app.toggle_mcp_tool(&id_tool, tool))
                     .size(px(20.0))
@@ -244,13 +267,17 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                     .ease_out()
                     .bg(move || theme().sidebar)
                     .border_1()
-                    .border_color(move || theme().border)
+                    .border_color(move || if has_err { theme().destructive } else { theme().border })
                     .items_center()
                     .justify_center()
                     .hover(|st| st.bg(ut::card_hover))
                     .active(|st| st.scale(0.9))
                     .focus_visible(|st| st.outline(px(2.0)).outline_color(move || theme().ring))
-                    .child(icons::icon(icons::tool_icon(tool), 12.0, || theme().foreground)),
+                    .child(icons::icon(
+                        icons::tool_icon(tool),
+                        12.0,
+                        move || if has_err { theme().destructive } else { theme().foreground },
+                    )),
             );
         }
     }
@@ -428,21 +455,54 @@ fn mcp_drawer(app: AppStore, drawer_id: Signal<Option<String>>) -> impl IntoElem
                     })
                 };
                 let id_sw = s_id.clone();
+                let id_err = s_id.clone();
+                let sync_err_sig = computed(move || {
+                    app.with_store(|st| {
+                        st.mcp
+                            .servers
+                            .iter()
+                            .find(|x| x.id == id_err)
+                            .and_then(|x| tool_sync_error(x, tool))
+                    })
+                });
                 tool_rows.push(
                     view()
                         .w_full()
-                        .h(px(42.0))
+                        .min_h(px(42.0))
                         .px(px(12.0))
+                        .py(px(6.0))
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap(px(10.0))
                         .child(
                             view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(icons::icon(icons::tool_icon(tool), 14.0, || theme().secondary))
-                                .child(text(move || app.tool_name(tool)).text_size(px(12.5)).text_color(move || theme().foreground)),
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(2.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(icons::icon(icons::tool_icon(tool), 14.0, || theme().secondary))
+                                        .child(
+                                            text(move || app.tool_name(tool))
+                                                .text_size(px(12.5))
+                                                .text_color(move || theme().foreground),
+                                        ),
+                                )
+                                .child(when(
+                                    move || sync_err_sig.with(Option::is_some),
+                                    move || {
+                                        let msg = sync_err_sig.get().unwrap_or_default();
+                                        text(msg)
+                                            .test_id(&format!("mcp-drawer-err-{}", tool.key()))
+                                            .text_size(px(11.0))
+                                            .text_color(move || theme().destructive)
+                                            .number_of_lines(2)
+                                    },
+                                )),
                         )
                         .child(
                             ui::app_switch_sm(
@@ -456,9 +516,24 @@ fn mcp_drawer(app: AppStore, drawer_id: Signal<Option<String>>) -> impl IntoElem
             }
 
             let pretty_copy = pretty.clone();
+            let (pretty_md, pretty_truncated) = ui::safe_code_fence("json", &pretty, 16 * 1024);
+            let is_managed = s.management_enabled;
             view()
                 .w_full()
                 .gap(px(14.0))
+                .child((!is_managed).then(|| {
+                    ui::callout_banner(
+                        BadgeTone::Warning,
+                        icons::ALERT_SVG,
+                        move || {
+                            app.raw(
+                                "当前已暂停托管，开启卡片右上角开关后才会同步写入各工具配置",
+                                "Management is paused; enable the card switch to sync changes to tool configs",
+                            )
+                        },
+                    )
+                    .test_id("mcp-drawer-paused-banner")
+                }))
                 .child(
                     view()
                         .w_full()
@@ -533,12 +608,30 @@ fn mcp_drawer(app: AppStore, drawer_id: Signal<Option<String>>) -> impl IntoElem
                         .child(
                             view()
                                 .w_full()
-                                .p(px(12.0))
-                                .rounded(px(8.0))
-                                .bg(move || theme().sidebar)
-                                .border_1()
-                                .border_color(move || theme().border)
-                                .child(text(pretty).text_size(px(11.5)).text_color(move || theme().secondary)),
+                                .min_w(px(0.0))
+                                .gap(px(6.0))
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .p(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(move || theme().sidebar)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .overflow_hidden()
+                                        .child(ui::app_markdown_view(Some(SharedString::from(pretty_md)))),
+                                )
+                                .child(pretty_truncated.then(|| {
+                                    text(move || {
+                                        app.raw(
+                                            "仅预览前 16 KB，点击「复制」可获取完整 JSON",
+                                            "Preview limited to 16 KB; click Copy for full JSON",
+                                        )
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(move || theme().muted_foreground)
+                                })),
                         ),
                 )
         })
@@ -597,14 +690,33 @@ fn server_summary(s: &McpServer) -> String {
     }
 }
 
+fn tool_sync_error(s: &McpServer, tool: ToolId) -> Option<String> {
+    let entry = s.sync_details.as_ref()?.get(tool.key())?;
+    if entry.get("status").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    entry
+        .get("error_message")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+        .map(String::from)
+        .or_else(|| Some("Sync failed".to_string()))
+}
+
 fn draft_from_server(s: &McpServer) -> McpDialogDraft {
     let command = s.server_config.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
-    let args = s
+    let args_vec: Vec<String> = s
         .server_config
         .get("args")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
+    let args = mcp::format_shell_args(&args_vec);
     let url = s.server_config.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
     let env_json = s.server_config.get("env").map(|v| serde_json::to_string_pretty(v).unwrap_or_default()).unwrap_or_default();
     let headers_json = s.server_config.get("headers").map(|v| serde_json::to_string_pretty(v).unwrap_or_default()).unwrap_or_default();
@@ -810,43 +922,109 @@ fn mcp_import_modal(app: AppStore) -> impl IntoElement {
     when(
         move || app.mcp_import_json_modal.with(Option::is_some),
         move || {
+            let initial_raw = app.mcp_import_json_modal.get_untracked().unwrap_or_default();
+            let raw_buf = std::rc::Rc::new(std::cell::RefCell::new(initial_raw.clone()));
+            let raw_buf_change = raw_buf.clone();
+            let raw_buf_submit = raw_buf;
+            let initial_preview = if initial_raw.trim().is_empty() {
+                None
+            } else {
+                Some(mcp::parse_mcp_servers_from_json(&initial_raw).map(|s| s.len()))
+            };
+            let preview_state = signal(initial_preview);
+            let debounce_gen = std::rc::Rc::new(std::cell::Cell::new(0u64));
+            let target_tools = signal(vec![ToolId::ClaudeCode]);
             ui::modal_dialog(
                 "mcp-import-dialog",
                 move || app.raw("从 JSON 导入 MCP 服务", "Import MCP Servers from JSON"),
                 620.0,
-                500.0,
+                560.0,
                 move || app.mcp_import_json_modal.set(None),
                 view()
                     .w_full()
                     .gap(px(10.0))
                     .child(ui::field_group(
                         move || app.raw("粘贴 mcpServers JSON", "Paste mcpServers JSON"),
-                        ui::app_textarea(
-                            move || app.mcp_import_json_modal.get().unwrap_or_default(),
+                        ui::app_uncontrolled_textarea(
+                            initial_raw,
                             "{\n  \"mcpServers\": { ... }\n}",
-                            220.0,
-                            move |v| app.mcp_import_json_modal.set(Some(v.to_owned())),
+                            200.0,
+                            move |v| {
+                                *raw_buf_change.borrow_mut() = v.to_owned();
+                                let next_gen = debounce_gen.get().wrapping_add(1);
+                                debounce_gen.set(next_gen);
+                                if v.trim().is_empty() {
+                                    preview_state.set(None);
+                                } else if v.len() <= 4096 {
+                                    preview_state.set(Some(
+                                        mcp::parse_mcp_servers_from_json(v).map(|s| s.len()),
+                                    ));
+                                } else {
+                                    let owned = v.to_owned();
+                                    let gen_rc = debounce_gen.clone();
+                                    app.spawn_app(async move {
+                                        let _ = blocking(|| {
+                                            std::thread::sleep(std::time::Duration::from_millis(180));
+                                        })
+                                        .await;
+                                        if gen_rc.get() != next_gen {
+                                            return;
+                                        }
+                                        let parsed = blocking(move || {
+                                            mcp::parse_mcp_servers_from_json(&owned)
+                                                .map(|s| s.len())
+                                        })
+                                        .await;
+                                        if gen_rc.get() == next_gen
+                                            && let Ok(res) = parsed
+                                        {
+                                            preview_state.set(Some(res));
+                                        }
+                                    });
+                                }
+                            },
                         )
+                        .font_family("Consolas")
                         .test_id("mcp-import-textarea"),
                     ))
-                    .child(dynamic(move || {
-                        let raw = app.mcp_import_json_modal.get().unwrap_or_default();
-                        if raw.trim().is_empty() {
-                            return view();
-                        }
-                        match mcp::parse_mcp_servers_from_json(&raw) {
-                            Ok(found) => untracked(|| {
-                                ui::status_dot_badge(
-                                    app.raw(&format!("识别到 {} 个服务", found.len()), &format!("Recognized {} server(s)", found.len())),
-                                    ut::success,
-                                )
-                            }),
-                            Err(e) => untracked(|| {
-                                view().child(
-                                    text(e).text_size(px(11.5)).text_color(move || theme().destructive),
-                                )
-                            }),
-                        }
+                    .child(ui::field_group(
+                        move || app.raw("导入后同步至工具", "Sync Imported To"),
+                        {
+                            let mut chips = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+                            for &tool in MCP_TOOLS {
+                                chips = chips.child(ui::app_pill_button(
+                                    move || app.tool_name(tool),
+                                    move || target_tools.with(|list| list.contains(&tool)),
+                                    move || {
+                                        target_tools.update(|list| {
+                                            if let Some(pos) = list.iter().position(|t| *t == tool) {
+                                                list.remove(pos);
+                                            } else {
+                                                list.push(tool);
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                            chips
+                        },
+                    ))
+                    .child(dynamic(move || match preview_state.get() {
+                        None => view(),
+                        Some(Ok(count)) => untracked(|| {
+                            ui::status_dot_badge(
+                                app.raw(
+                                    &format!("识别到 {count} 个服务"),
+                                    &format!("Recognized {count} server(s)"),
+                                ),
+                                ut::success,
+                            )
+                        }),
+                        Some(Err(e)) => untracked(|| {
+                            view().child(
+                                text(e).text_size(px(11.5)).text_color(move || theme().destructive),
+                            )
+                        }),
                     })),
                 view()
                     .flex_row()
@@ -863,7 +1041,11 @@ fn mcp_import_modal(app: AppStore) -> impl IntoElement {
                             move || app.raw("导入", "Import"),
                             ButtonVariant::Primary,
                             ButtonSize::Md,
-                            move || app.import_mcp_from_json(),
+                            move || {
+                                let raw = raw_buf_submit.borrow().clone();
+                                app.mcp_import_json_modal.set(Some(raw));
+                                app.import_mcp_from_json_with_tools(&target_tools.get_untracked());
+                            },
                         )
                         .test_id("mcp-import-submit"),
                     ),

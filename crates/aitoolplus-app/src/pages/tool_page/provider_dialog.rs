@@ -976,6 +976,8 @@ fn presets_strip(app: AppStore, tool: ToolId) -> View {
                     move || {
                         let p = preset_clone.clone();
                         update_draft(app, |x| x.apply_preset(orig_idx, &p));
+                        let synced = read_draft(app, String::new(), |x| x.raw_settings.clone());
+                        app.provider_raw_json.set(synced);
                     },
                 ));
             }
@@ -4133,10 +4135,11 @@ fn raw_json_card(app: AppStore) -> View {
     ui::section_card(
         move || app.raw("原始 JSON 配置", "Raw JSON Settings"),
         ui::app_textarea(
-            move || read_draft(app, String::new(), |x| x.raw_settings.clone()),
+            move || app.provider_raw_json.get(),
             "{}",
             200.0,
-            move |val| update_draft(app, |x| x.raw_settings = val.to_owned()),
-        ),
+            move |val| app.provider_raw_json.set(val.to_owned()),
+        )
+        .font_family("Consolas"),
     )
 }

@@ -2019,6 +2019,23 @@ impl AppStore {
         {
             self.usage_heatmap_drawer_trends.set(Vec::new());
         }
+        if !self.usage_pricing_picker_open.get_untracked()
+            && !self.usage_pricing_sync_picker_open.get_untracked()
+            && self.usage_pricing_catalog.with_untracked(|v| !v.is_empty())
+        {
+            self.usage_pricing_catalog.set(Vec::new());
+            self.usage_pricing_catalog_source_loaded.set(None);
+        }
+        if self.provider_dialog.with_untracked(Option::is_none)
+            && !self.provider_raw_json.with_untracked(String::is_empty)
+        {
+            self.provider_raw_json.set(String::new());
+        }
+        if self.session_search_query.with_untracked(|q| q.trim().is_empty())
+            && self.session_content_hits.with_untracked(|m| !m.is_empty())
+        {
+            self.session_content_hits.set(std::collections::HashMap::new());
+        }
     }
 
     pub fn save_session_rename(&self) {
@@ -2462,36 +2479,57 @@ impl AppStore {
             GatewayCliKey::Codex => ToolId::Codex,
             _ => return,
         };
+        let saved_order = self.gw_settings.with_untracked(|s| {
+            s.failover_priorities
+                .get(cli.as_str())
+                .cloned()
+                .unwrap_or_default()
+        });
+        let active_primary = self.gw_takeovers.with_untracked(|list| {
+            list.iter()
+                .find(|t| t.cli_key == cli && t.enabled)
+                .and_then(|t| t.primary_provider_id.clone())
+        });
         let mut moved_ids: Option<Vec<String>> = None;
         let mut new_primary: Option<String> = None;
         self.mutate_store(|st| {
             let provs = &mut st.tool_mut(tool).providers;
-            provs.sort_by_key(|p| p.sort_index);
-            let mut active_indices: Vec<usize> = provs
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| !p.is_disabled)
-                .map(|(i, _)| i)
-                .collect();
-            let len = active_indices.len();
+            let mut by_sort: Vec<&aitoolplus_core::providers::ProviderRecord> =
+                provs.iter().filter(|p| !p.is_disabled).collect();
+            by_sort.sort_by_key(|p| p.sort_index);
+
+            let mut ordered_ids: Vec<String> = Vec::with_capacity(by_sort.len());
+            if let Some(ref pid) = active_primary
+                && by_sort.iter().any(|p| &p.id == pid)
+            {
+                ordered_ids.push(pid.clone());
+            }
+            for id in &saved_order {
+                if !ordered_ids.contains(id) && by_sort.iter().any(|p| &p.id == id) {
+                    ordered_ids.push(id.clone());
+                }
+            }
+            for p in by_sort {
+                if !ordered_ids.contains(&p.id) {
+                    ordered_ids.push(p.id.clone());
+                }
+            }
+
+            let len = ordered_ids.len();
             let to = to.min(len.saturating_sub(1));
             if from < len && to < len && from != to {
-                let item = active_indices.remove(from);
-                active_indices.insert(to, item);
-                for (rank, &orig_idx) in active_indices.iter().enumerate() {
-                    provs[orig_idx].sort_index = rank as i32;
+                let item = ordered_ids.remove(from);
+                ordered_ids.insert(to, item);
+                for (rank, id) in ordered_ids.iter().enumerate() {
+                    if let Some(p) = provs.iter_mut().find(|p| &p.id == id) {
+                        p.sort_index = rank as i32;
+                    }
                 }
                 provs.sort_by_key(|p| p.sort_index);
-                moved_ids = Some(
-                    provs
-                        .iter()
-                        .filter(|p| !p.is_disabled)
-                        .map(|p| p.id.clone())
-                        .collect(),
-                );
                 if from == 0 || to == 0 {
-                    new_primary = moved_ids.as_ref().and_then(|v| v.first().cloned());
+                    new_primary = ordered_ids.first().cloned();
                 }
+                moved_ids = Some(ordered_ids);
             }
         });
         if let Some(ids) = moved_ids {
@@ -2560,10 +2598,9 @@ impl AppStore {
                     return;
                 }
                 cfg.insert("command".into(), Value::String(cmd.into()));
-                let args: Vec<Value> = draft
-                    .args
-                    .split_whitespace()
-                    .map(|a| Value::String(a.into()))
+                let args: Vec<Value> = mcp::split_shell_args(&draft.args)
+                    .into_iter()
+                    .map(Value::String)
                     .collect();
                 if !args.is_empty() {
                     cfg.insert("args".into(), Value::Array(args));
@@ -2657,33 +2694,76 @@ impl AppStore {
         server.enabled_tools = draft.enabled_tools.iter().map(|t| t.key().to_owned()).collect();
         let paths = self.paths();
         let sync_server = server.clone();
-        self.mutate_store(|st| mcp::upsert(&mut st.mcp, server));
+        let sync_id = sync_server.id.clone();
+        let mut sync_results: Vec<(ToolId, Result<(), String>)> = Vec::new();
+        let mut removed_tools: Vec<ToolId> = Vec::new();
+        let mut first_err: Option<String> = None;
+
         if sync_server.management_enabled {
             for key in &prev_tools {
                 if !sync_server.enabled_tools.iter().any(|k| k == key)
                     && let Some(tool) = ToolId::from_key(key)
                 {
                     let rm_name = prev_name.as_deref().unwrap_or(&sync_server.name);
-                    let _ = mcp::remove_server_from_tool(&paths, rm_name, tool);
+                    if let Err(e) = mcp::remove_server_from_tool(&paths, rm_name, tool)
+                        && first_err.is_none()
+                    {
+                        first_err = Some(format!("{}: {e}", tool.name_en()));
+                    }
+                    removed_tools.push(tool);
                 }
             }
             if let Some(ref old_n) = prev_name
                 && old_n != &sync_server.name
             {
                 for key in &prev_tools {
-                    if let Some(tool) = ToolId::from_key(key) {
-                        let _ = mcp::remove_server_from_tool(&paths, old_n, tool);
+                    if let Some(tool) = ToolId::from_key(key)
+                        && let Err(e) = mcp::remove_server_from_tool(&paths, old_n, tool)
+                        && first_err.is_none()
+                    {
+                        first_err = Some(format!("{}: {e}", tool.name_en()));
                     }
                 }
             }
             for key in &sync_server.enabled_tools {
                 if let Some(tool) = ToolId::from_key(key) {
-                    let _ = mcp::sync_server_to_tool(&paths, &sync_server, tool);
+                    let res = mcp::sync_server_to_tool(&paths, &sync_server, tool);
+                    if let Err(ref e) = res
+                        && first_err.is_none()
+                    {
+                        first_err = Some(format!("{}: {e}", tool.name_en()));
+                    }
+                    sync_results.push((tool, res));
                 }
             }
         }
+
+        let mut persisted = server;
+        if let Some(details) = persisted.sync_details.as_mut().and_then(Value::as_object_mut) {
+            for tool in &removed_tools {
+                details.remove(tool.key());
+            }
+        }
+        for (tool, res) in sync_results {
+            match res {
+                Ok(()) => persisted.record_sync_pub(tool, true, None),
+                Err(e) => persisted.record_sync_pub(tool, false, Some(e)),
+            }
+        }
+        let _ = sync_id;
+        self.mutate_store(|st| mcp::upsert(&mut st.mcp, persisted));
         self.mcp_dialog.set(None);
-        self.show_toast(self.raw("MCP 服务已保存", "MCP server saved"), false);
+        if let Some(err) = first_err {
+            self.show_toast(
+                self.raw(
+                    &format!("MCP 服务已保存，但部分工具同步失败：{err}"),
+                    &format!("Saved, but tool sync failed: {err}"),
+                ),
+                true,
+            );
+        } else {
+            self.show_toast(self.raw("MCP 服务已保存", "MCP server saved"), false);
+        }
     }
 
     pub fn import_discovered_mcp(&self) {
@@ -2858,6 +2938,10 @@ impl AppStore {
     }
 
     pub fn import_mcp_from_json(&self) {
+        self.import_mcp_from_json_with_tools(&[]);
+    }
+
+    pub fn import_mcp_from_json_with_tools(&self, target_tools: &[ToolId]) {
         let Some(raw) = self.mcp_import_json_modal.get_untracked() else {
             return;
         };
@@ -2880,27 +2964,58 @@ impl AppStore {
                         {
                             existing.server_type = server_type;
                             existing.server_config = cfg;
+                            for tool in target_tools {
+                                let key = tool.key().to_owned();
+                                if !existing.enabled_tools.contains(&key) {
+                                    existing.enabled_tools.push(key);
+                                }
+                            }
                             existing.touch();
                             if existing.management_enabled {
                                 to_resync.push(existing.clone());
                             }
                         } else {
-                            let s = McpServer::new(name, server_type, cfg);
+                            let mut s = McpServer::new(name, server_type, cfg);
+                            for tool in target_tools {
+                                let key = tool.key().to_owned();
+                                if !s.enabled_tools.contains(&key) {
+                                    s.enabled_tools.push(key);
+                                }
+                            }
+                            if !s.enabled_tools.is_empty() && s.management_enabled {
+                                to_resync.push(s.clone());
+                            }
                             mcp::upsert(&mut st.mcp, s);
                         }
                         count += 1;
                     }
                 });
                 let mut sync_err: Option<String> = None;
+                let mut sync_records: Vec<(String, ToolId, Result<(), String>)> = Vec::new();
                 for server in &to_resync {
                     for key in &server.enabled_tools {
-                        if let Some(tool) = ToolId::from_key(key)
-                            && let Err(e) = mcp::sync_server_to_tool(&paths, server, tool)
-                            && sync_err.is_none()
-                        {
-                            sync_err = Some(format!("{}/{}: {e}", server.name, tool.name_en()));
+                        if let Some(tool) = ToolId::from_key(key) {
+                            let res = mcp::sync_server_to_tool(&paths, server, tool);
+                            if let Err(ref e) = res
+                                && sync_err.is_none()
+                            {
+                                sync_err = Some(format!("{}/{}: {e}", server.name, tool.name_en()));
+                            }
+                            sync_records.push((server.id.clone(), tool, res));
                         }
                     }
+                }
+                if !sync_records.is_empty() {
+                    self.mutate_store(|st| {
+                        for (id, tool, res) in sync_records {
+                            if let Some(srv) = st.mcp.servers.iter_mut().find(|x| x.id == id) {
+                                match res {
+                                    Ok(()) => srv.record_sync_pub(tool, true, None),
+                                    Err(e) => srv.record_sync_pub(tool, false, Some(e)),
+                                }
+                            }
+                        }
+                    });
                 }
                 self.mcp_import_json_modal.set(None);
                 if let Some(err) = sync_err {

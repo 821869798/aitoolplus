@@ -388,18 +388,37 @@ fn prompt_card(
                         move || expanded.with(|s| s.contains(&k))
                     },
                     move || {
+                        const MAX_PROMPT_PREVIEW_BYTES: usize = 16 * 1024;
+                        let (preview_slice, truncated) =
+                            ui::truncate_utf8_preview(&content, MAX_PROMPT_PREVIEW_BYTES);
                         view()
                             .w_full()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(move || theme().sidebar)
-                            .border_1()
-                            .border_color(move || theme().border)
+                            .gap(px(6.0))
                             .child(
-                                text(content.clone())
-                                    .text_size(px(12.0))
-                                    .text_color(move || theme().secondary),
+                                scroll()
+                                    .w_full()
+                                    .max_h(px(280.0))
+                                    .p(px(10.0))
+                                    .rounded(px(8.0))
+                                    .bg(move || theme().sidebar)
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .child(
+                                        text(preview_slice.to_owned())
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().secondary),
+                                    ),
                             )
+                            .child(truncated.then(|| {
+                                text(move || {
+                                    app.raw(
+                                        "仅预览前 16 KB，点击编辑查看完整内容",
+                                        "Preview limited to 16 KB; edit to view full text",
+                                    )
+                                })
+                                .text_size(px(11.0))
+                                .text_color(move || theme().muted_foreground)
+                            }))
                     },
                 )),
         )
@@ -409,6 +428,22 @@ pub fn prompt_dialog_overlay(app: AppStore) -> impl IntoElement {
     when(
         move || app.prompt_dialog.with(Option::is_some),
         move || {
+            let initial_content = app
+                .prompt_dialog
+                .with_untracked(|d| d.as_ref().map(|x| x.content.clone()).unwrap_or_default());
+            let content_buf = std::rc::Rc::new(std::cell::RefCell::new(initial_content.clone()));
+            let content_buf_change = content_buf.clone();
+            let content_buf_submit = content_buf.clone();
+            let content_buf_save = content_buf;
+            let flush_and_save = move |buf: &std::rc::Rc<std::cell::RefCell<String>>| {
+                let next_content = buf.borrow().clone();
+                app.prompt_dialog.update(|d| {
+                    if let Some(x) = d.as_mut() {
+                        x.content = next_content;
+                    }
+                });
+                app.save_prompt_draft();
+            };
             let title = move || {
                 app.prompt_dialog.with(|d| match d.as_ref() {
                     Some(x) if x.editing_id.is_some() => app.raw("编辑提示词", "Edit Prompt"),
@@ -441,23 +476,16 @@ pub fn prompt_dialog_overlay(app: AppStore) -> impl IntoElement {
                             },
                         )
                         .test_id("prompt-input-name")
-                        .on_submit(move |_: &str| app.save_prompt_draft()),
+                        .on_submit(move |_: &str| flush_and_save(&content_buf_submit)),
                     ))
                     .child(ui::field_group(
                         move || app.raw("内容", "Content"),
-                        ui::app_textarea(
-                            move || {
-                                app.prompt_dialog
-                                    .with(|d| d.as_ref().map(|x| x.content.clone()).unwrap_or_default())
-                            },
+                        ui::app_uncontrolled_textarea(
+                            initial_content,
                             move || app.raw("输入系统提示词内容…", "Enter system prompt content…").to_string(),
                             300.0,
                             move |val| {
-                                app.prompt_dialog.update(|d| {
-                                    if let Some(x) = d.as_mut() {
-                                        x.content = val.to_owned();
-                                    }
-                                });
+                                *content_buf_change.borrow_mut() = val.to_owned();
                             },
                         )
                         .test_id("prompt-input-content"),
@@ -477,7 +505,7 @@ pub fn prompt_dialog_overlay(app: AppStore) -> impl IntoElement {
                             move || app.raw("保存", "Save"),
                             ButtonVariant::Primary,
                             ButtonSize::Md,
-                            move || app.save_prompt_draft(),
+                            move || flush_and_save(&content_buf_save),
                         )
                         .test_id("prompt-dlg-save"),
                     ),

@@ -910,6 +910,39 @@ fn strip_yaml_frontmatter(raw: &str) -> (Vec<(String, String)>, String) {
     (meta, body)
 }
 
+const MAX_SKILL_DOC_BYTES: usize = 512 * 1024;
+const SKILL_DOC_PREVIEW_BYTES: usize = 20 * 1024;
+
+fn cap_skill_doc_content(raw: String) -> String {
+    if raw.len() <= MAX_SKILL_DOC_BYTES {
+        return raw;
+    }
+    let (prefix, _) = ui::truncate_utf8_preview(&raw, MAX_SKILL_DOC_BYTES);
+    format!(
+        "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击「打开目录」使用外部编辑器查看完整文件。"
+    )
+}
+
+fn read_file_capped(path: &std::path::Path, max_bytes: usize) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        let (prefix, _) = ui::truncate_utf8_preview(&text, max_bytes);
+        Ok(format!(
+            "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击「打开目录」使用外部编辑器查看完整文件。"
+        ))
+    } else {
+        Ok(text)
+    }
+}
+
 fn load_skill_docs_from_dir(
     dir: &std::path::Path,
     desc_fallback: Option<String>,
@@ -917,7 +950,7 @@ fn load_skill_docs_from_dir(
 ) -> Vec<(String, String)> {
     let mut docs: Vec<(String, String)> = skills::read_skill_documents(dir)
         .into_iter()
-        .map(|d| (d.filename, d.content))
+        .map(|d| (d.filename, cap_skill_doc_content(d.content)))
         .collect();
     let mut extras = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -930,7 +963,7 @@ fn load_skill_docs_from_dir(
             {
                 let fname = e.file_name().to_string_lossy().into_owned();
                 if !docs.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&fname))
-                    && let Ok(content) = std::fs::read_to_string(&p)
+                    && let Ok(content) = read_file_capped(&p, MAX_SKILL_DOC_BYTES)
                 {
                     extras.push((fname, content));
                 }
@@ -1974,21 +2007,45 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
     when(
         move || app.skill_detail_modal.with(Option::is_some),
         move || {
+            let show_full_doc = signal(false);
             let title = move || {
                 app.skill_detail_modal
                     .with(|d| d.as_ref().map(|x| x.skill.name.clone()).unwrap_or_default())
             };
+            // Only re-render Markdown when the active skill/document actually changes.
+            let doc_key = computed(move || {
+                app.skill_detail_modal.with(|d| {
+                    d.as_ref().map(|x| {
+                        (
+                            x.skill.id.clone(),
+                            x.active_doc,
+                            x.docs.len(),
+                            x.docs.get(x.active_doc).map(|(n, c)| (n.clone(), c.len())),
+                        )
+                    })
+                })
+            });
+            let meta_key = computed(move || {
+                app.skill_detail_modal
+                    .with(|d| d.as_ref().map(|x| x.skill.id.clone()))
+            });
+
             let body = view()
                 .w_full()
                 .gap(px(12.0))
                 .child(dynamic(move || {
-                    let Some(draft) = app.skill_detail_modal.get() else {
+                    let Some(skill_id) = meta_key.get() else {
                         return view();
                     };
-                    let skill_id = draft.skill.id.clone();
+                    let Some(draft_skill) = app
+                        .skill_detail_modal
+                        .with_untracked(|d| d.as_ref().map(|x| x.skill.clone()))
+                    else {
+                        return view();
+                    };
                     let live_skill = app
                         .with_store(|st| st.skills.skills.iter().find(|s| s.id == skill_id).cloned())
-                        .unwrap_or_else(|| draft.skill.clone());
+                        .unwrap_or(draft_skill);
                     let repo_path = app.with_store(|st| skills::central_repo_path(&st.skills.settings, &app.paths()));
                     let skill_folder = repo_path.join(&live_skill.central_path);
                     let central_path_str = skill_folder.display().to_string();
@@ -2015,18 +2072,6 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                     let sync_key = skills::skill_sync_key(&live_skill);
                     let skill_name_for_local = live_skill.name.clone();
                     let is_local_only = is_skill_local_only(app, &sync_key, &skill_name_for_local);
-                    let doc_content = draft
-                        .docs
-                        .get(draft.active_doc)
-                        .map(|(_, c)| c.clone())
-                        .unwrap_or_default();
-                    let doc_names: Vec<(usize, String)> = draft
-                        .docs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (n, _))| (i, n.clone()))
-                        .collect();
-                    let active = draft.active_doc;
                     let tools = skills::skills_tools();
                     let synced_count = tools.iter().filter(|t| live_skill.is_enabled_in(**t)).count();
                     let total_tools = tools.len();
@@ -2340,30 +2385,6 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                             tool_grid = tool_grid.child(row);
                         }
 
-                        let has_multi_docs = doc_names.len() > 1;
-                        let mut pills = view().flex_row().flex_wrap().gap(px(5.0));
-                        if has_multi_docs {
-                            for (i, n) in doc_names {
-                                pills = pills.child(ui::app_pill_button(
-                                    n,
-                                    move || i == active,
-                                    move || {
-                                        app.skill_detail_modal.update(|d| {
-                                            if let Some(x) = d.as_mut() {
-                                                x.active_doc = i;
-                                            }
-                                        });
-                                    },
-                                ));
-                            }
-                        } else if let Some((_, single_name)) = doc_names.into_iter().next() {
-                            pills = pills.child(
-                                text(single_name)
-                                    .text_size(px(11.5))
-                                    .text_color(move || theme().muted_foreground),
-                            );
-                        }
-
                         let mut tags_row = view().w_full().flex_row().flex_wrap().gap(px(4.0));
                         for tag in &live_skill.tags {
                             tags_row = tags_row.child(ui::badge(tag.clone(), BadgeTone::Accent));
@@ -2413,68 +2434,171 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                     )
                                     .child(tool_grid),
                             )
+                    })
+                }))
+                .child(dynamic(move || {
+                    let _ = doc_key.get();
+                    let expand_full = show_full_doc.get();
+                    let Some((doc_names, active, doc_content)) = app.skill_detail_modal.with_untracked(|d| {
+                        let x = d.as_ref()?;
+                        let names: Vec<(usize, String)> = x
+                            .docs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (n, _))| (i, n.clone()))
+                            .collect();
+                        let content = x
+                            .docs
+                            .get(x.active_doc)
+                            .map(|(_, c)| c.clone())
+                            .unwrap_or_default();
+                        Some((names, x.active_doc, content))
+                    }) else {
+                        return view();
+                    };
+
+                    untracked(|| {
+                        let has_multi_docs = doc_names.len() > 1;
+                        let mut pills = view().flex_row().flex_wrap().gap(px(5.0));
+                        if has_multi_docs {
+                            for (i, n) in doc_names {
+                                pills = pills.child(ui::app_pill_button(
+                                    n,
+                                    move || i == active,
+                                    move || {
+                                        show_full_doc.set(false);
+                                        app.skill_detail_modal.update(|d| {
+                                            if let Some(x) = d.as_mut() {
+                                                x.active_doc = i;
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                        } else if let Some((_, single_name)) = doc_names.into_iter().next() {
+                            pills = pills.child(
+                                text(single_name)
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme().muted_foreground),
+                            );
+                        }
+
+                        let (fm_meta, md_body) = strip_yaml_frontmatter(&doc_content);
+                        let extra_meta: Vec<(String, String)> = fm_meta
+                            .into_iter()
+                            .filter(|(k, _)| {
+                                !k.eq_ignore_ascii_case("name")
+                                    && !k.eq_ignore_ascii_case("description")
+                            })
+                            .collect();
+                        let is_large = md_body.len() > SKILL_DOC_PREVIEW_BYTES;
+                        let total_kb = (md_body.len() / 1024).max(1);
+                        let displayed_md = if is_large && !expand_full {
+                            ui::truncate_utf8_preview(&md_body, SKILL_DOC_PREVIEW_BYTES)
+                                .0
+                                .to_owned()
+                        } else {
+                            md_body
+                        };
+
+                        let mut doc_card = view()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .p(px(12.0))
+                            .gap(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme().sidebar)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .overflow_hidden();
+                        if !extra_meta.is_empty() {
+                            let mut meta_bar = view()
+                                .w_full()
+                                .pb(px(8.0))
+                                .border_b_1()
+                                .border_color(move || theme().border)
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.0));
+                            for (k, v) in extra_meta.into_iter().take(6) {
+                                meta_bar = meta_bar.child(ui::badge(
+                                    format!("{k}: {v}"),
+                                    BadgeTone::Neutral,
+                                ));
+                            }
+                            doc_card = doc_card.child(meta_bar);
+                        }
+                        doc_card = doc_card.child(ui::app_markdown_view(Some(
+                            SharedString::from(displayed_md),
+                        )));
+                        if is_large {
+                            doc_card = doc_card.child(
+                                view()
+                                    .w_full()
+                                    .pt(px(8.0))
+                                    .border_t_1()
+                                    .border_color(move || theme().border)
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        text(move || {
+                                            if expand_full {
+                                                app.raw(
+                                                    &format!("已展开全文（{total_kb} KB）"),
+                                                    &format!("Showing full document ({total_kb} KB)"),
+                                                )
+                                            } else {
+                                                app.raw(
+                                                    &format!("已预览前 20 KB（共 {total_kb} KB）"),
+                                                    &format!("Previewing first 20 KB ({total_kb} KB total)"),
+                                                )
+                                            }
+                                        })
+                                        .text_size(px(11.0))
+                                        .text_color(move || theme().muted_foreground),
+                                    )
+                                    .child(
+                                        ui::app_button(
+                                            move || {
+                                                if expand_full {
+                                                    app.raw("收起为预览", "Collapse Preview")
+                                                } else {
+                                                    app.raw("展开全文", "Show Full Document")
+                                                }
+                                            },
+                                            ButtonVariant::Secondary,
+                                            ButtonSize::Sm,
+                                            move || show_full_doc.set(!expand_full),
+                                        )
+                                        .test_id("skill-drawer-show-full-doc"),
+                                    ),
+                            );
+                        }
+
+                        view()
+                            .w_full()
+                            .gap(px(8.0))
                             .child(
                                 view()
                                     .w_full()
-                                    .gap(px(8.0))
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
                                     .child(
-                                        view()
-                                            .w_full()
-                                            .flex_row()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(6.0))
-                                            .child(
-                                                text(move || app.raw("文档", "Documents"))
-                                                    .text_size(px(12.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(move || theme().foreground),
-                                            )
-                                            .child(pills),
+                                        text(move || app.raw("文档", "Documents"))
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme().foreground),
                                     )
-                                    .child(
-                                        {
-                                            let (fm_meta, md_body) = strip_yaml_frontmatter(&doc_content);
-                                            let extra_meta: Vec<(String, String)> = fm_meta
-                                                .into_iter()
-                                                .filter(|(k, _)| {
-                                                    !k.eq_ignore_ascii_case("name")
-                                                        && !k.eq_ignore_ascii_case("description")
-                                                })
-                                                .collect();
-                                            let mut doc_card = view()
-                                                .w_full()
-                                                .p(px(12.0))
-                                                .gap(px(10.0))
-                                                .rounded(px(8.0))
-                                                .bg(move || theme().sidebar)
-                                                .border_1()
-                                                .border_color(move || theme().border);
-                                            if !extra_meta.is_empty() {
-                                                let mut meta_bar = view()
-                                                    .w_full()
-                                                    .pb(px(8.0))
-                                                    .border_b_1()
-                                                    .border_color(move || theme().border)
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .gap(px(5.0));
-                                                for (k, v) in extra_meta.into_iter().take(6) {
-                                                    meta_bar = meta_bar.child(ui::badge(
-                                                        format!("{k}: {v}"),
-                                                        BadgeTone::Neutral,
-                                                    ));
-                                                }
-                                                doc_card = doc_card.child(meta_bar);
-                                            }
-                                            doc_card.child(ui::app_markdown_view(Some(
-                                                SharedString::from(md_body),
-                                            )))
-                                        },
-                                    ),
+                                    .child(pills),
                             )
+                            .child(doc_card)
                     })
                 }));
 

@@ -237,25 +237,16 @@ impl GatewayRouter {
             return Vec::new();
         }
 
-        // Sort: explicit primary or is_applied first, then by sort_index
-        available.sort_by(|a, b| {
-            let a_is_primary = if let Some(pid) = explicit_primary_id {
-                a.id == pid
-            } else {
-                a.is_applied
-            };
-            let b_is_primary = if let Some(pid) = explicit_primary_id {
-                b.id == pid
-            } else {
-                b.is_applied
-            };
+        // Respect persisted failover_priorities order after primary provider
+        let gw_settings = crate::gateway::GatewaySettings::load(paths);
+        let priority_list: Vec<String> = gw_settings
+            .failover_priorities
+            .get(cli_key.as_str())
+            .or_else(|| gw_settings.failover_priorities.get(tool_id.key()))
+            .cloned()
+            .unwrap_or_default();
 
-            match (a_is_primary, b_is_primary) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => a.sort_index.cmp(&b.sort_index),
-            }
-        });
+        sort_candidates_by_priority(&mut available, explicit_primary_id, &priority_list);
 
         if mode == GatewayProxyMode::Single {
             available.truncate(1);
@@ -265,5 +256,74 @@ impl GatewayRouter {
             .iter()
             .filter_map(|r| GatewayRouteTarget::from_provider(r, cli_key))
             .collect()
+    }
+}
+
+fn sort_candidates_by_priority(
+    available: &mut [ProviderRecord],
+    explicit_primary_id: Option<&str>,
+    priority_list: &[String],
+) {
+    let priority_pos = |id: &str| -> usize {
+        priority_list
+            .iter()
+            .position(|p| p == id)
+            .unwrap_or(usize::MAX)
+    };
+    available.sort_by(|a, b| {
+        let a_is_primary = if let Some(pid) = explicit_primary_id {
+            a.id == pid
+        } else {
+            a.is_applied
+        };
+        let b_is_primary = if let Some(pid) = explicit_primary_id {
+            b.id == pid
+        } else {
+            b.is_applied
+        };
+
+        match (a_is_primary, b_is_primary) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => priority_pos(&a.id)
+                .cmp(&priority_pos(&b.id))
+                .then_with(|| a.sort_index.cmp(&b.sort_index)),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_prov(id: &str, sort_index: i32, is_applied: bool) -> ProviderRecord {
+        ProviderRecord {
+            id: id.into(),
+            name: id.into(),
+            settings_config: "{}".into(),
+            category: "custom".into(),
+            meta: None,
+            sort_index,
+            is_applied,
+            is_disabled: false,
+            notes: None,
+            website_url: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn sort_candidates_respects_primary_then_failover_priorities_then_sort_index() {
+        let mut list = vec![
+            mk_prov("p0", 0, false),
+            mk_prov("p1", 1, false),
+            mk_prov("p2", 2, true),
+            mk_prov("p3", 3, false),
+        ];
+        let priorities = vec!["p3".into(), "p1".into()];
+        sort_candidates_by_priority(&mut list, None, &priorities);
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["p2", "p3", "p1", "p0"]);
     }
 }

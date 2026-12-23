@@ -245,7 +245,8 @@ pub fn pi_other_settings_section(app: AppStore) -> View {
             "{}",
             360.0,
             move |v| app.pi_other_json.set(v.to_owned()),
-        ))
+        )
+        .font_family("Consolas"))
         .child(
             text(move || {
                 app.raw(
@@ -857,7 +858,8 @@ fn addon_kind_card(app: AppStore, kind: AddonKind, title: &'static str) -> View 
             "{}",
             150.0,
             move |v| draft_json.set(v.to_owned()),
-        ))
+        )
+        .font_family("Consolas"))
         .child(
             view()
                 .w_full()

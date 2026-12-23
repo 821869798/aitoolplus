@@ -104,7 +104,7 @@ impl RequestLogStore {
                     model, status_code, duration_ms, first_token_ms, input_tokens,
                     output_tokens, total_tokens, cost, is_streaming, failover, error_category
              FROM gateway_request_logs
-             ORDER BY timestamp DESC
+             ORDER BY timestamp DESC, rowid DESC
              LIMIT ?1 OFFSET ?2"
         ).map_err(|e| format!("Failed to prepare query: {e}"))?;
 

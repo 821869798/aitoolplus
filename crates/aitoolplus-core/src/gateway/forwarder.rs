@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 use bytes::Bytes;
@@ -5,13 +6,16 @@ use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::gateway::circuit_breaker::CircuitBreakerRegistry;
+use crate::gateway::retryable_status::default_retryable_status_codes;
 use crate::gateway::router::{GatewayRouteTarget, UpstreamAuthType};
+use crate::gateway::self_loop::ensure_url_not_self_loopback;
 use crate::gateway::transformer::anthropic::{
     anthropic_to_openai_request, openai_response_to_anthropic,
     transform_openai_chunk_to_anthropic_sse, AnthropicSseState,
 };
 use crate::gateway::transformer::openai::{
-    chat_response_to_responses, responses_to_chat_request,
+    chat_response_to_responses, responses_to_chat_request, transform_chat_chunk_to_responses_sse,
+    ResponsesSseState,
 };
 use crate::gateway::transformer::types::AiProtocol;
 use crate::gateway::types::GatewayCliKey;
@@ -22,12 +26,51 @@ pub struct ForwardResponse {
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
     pub is_streaming: bool,
+    pub upstream_url: String,
+    pub upstream_body: Option<String>,
+    pub first_token_ms: Option<u64>,
     pub provider_id: String,
     pub provider_name: String,
     pub model: String,
     pub failover_occurred: bool,
     pub duration_ms: u64,
     pub attempts: Vec<crate::gateway::types::GatewayAttemptTrace>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamStreamKind {
+    Passthrough,
+    OpenAiToAnthropic,
+    OpenAiChatToResponses,
+}
+
+pub struct StreamingForward {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub response: reqwest::Response,
+    pub kind: UpstreamStreamKind,
+    pub upstream_url: String,
+    pub upstream_body: Option<String>,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model: String,
+    pub failover_occurred: bool,
+    pub started_at: Instant,
+    pub idle_timeout: std::time::Duration,
+    pub attempts: Vec<crate::gateway::types::GatewayAttemptTrace>,
+}
+
+pub enum ForwardOutcome {
+    Buffered(ForwardResponse),
+    Streaming(StreamingForward),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ForwardOptions<'a> {
+    pub listen_port: Option<u16>,
+    pub retryable_codes: Option<&'a BTreeSet<u16>>,
+    pub non_streaming_timeout_secs: u64,
+    pub streaming_idle_timeout_secs: u64,
 }
 
 /// Strips local [1M] or [1m] context marker from model names before sending to upstream API.
@@ -217,6 +260,108 @@ pub fn rectify_anthropic_request(body: &mut Value) -> bool {
     modified
 }
 
+/// Normalize reasoning effort parameters according to the target model family
+/// (aligned with `coulsontl/ai-toolbox` `2ec7800`):
+/// - Narrow `max -> xhigh` clamping to OpenAI `gpt-*` / `o1*` / `o3*` / `o4*` models only,
+///   so non-GPT models (`deepseek-*`, `kimi-*`, `qwen*`, `step-5`, etc.) pass `max` through verbatim.
+/// - Omit Anthropic `"none"` / `"off"` effort from `output_config.effort` (removing empty `output_config`).
+pub fn normalize_reasoning_effort_for_model(body: &mut Value, model: &str) {
+    let model_lower = strip_one_m_marker(model).to_ascii_lowercase();
+    let is_openai_reasoning = model_lower.starts_with("gpt-")
+        || model_lower.starts_with("o1")
+        || model_lower.starts_with("o3")
+        || model_lower.starts_with("o4");
+
+    if is_openai_reasoning {
+        if body.get("reasoning_effort").and_then(Value::as_str) == Some("max") {
+            body["reasoning_effort"] = Value::String("xhigh".to_string());
+        }
+        if let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut)
+            && reasoning.get("effort").and_then(Value::as_str) == Some("max")
+        {
+            reasoning.insert("effort".to_string(), Value::String("xhigh".to_string()));
+        }
+    }
+
+    if let Some(oc) = body.get_mut("output_config").and_then(Value::as_object_mut) {
+        if let Some(effort) = oc.get("effort").and_then(Value::as_str)
+            && matches!(effort.to_ascii_lowercase().as_str(), "none" | "off")
+        {
+            oc.remove("effort");
+        }
+        if oc.is_empty()
+            && let Some(root) = body.as_object_mut()
+        {
+            root.remove("output_config");
+        }
+    }
+}
+
+/// Shared check matching `ai-toolbox` `request_has_tools`:
+/// true when top-level `tools` is a non-empty array or any `input[]` item carries
+/// non-empty `additional_tools` / `type == "tool_search_output"`.
+pub fn request_has_tools(body: &Value) -> bool {
+    if body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return true;
+    }
+    if let Some(input) = body.get("input").and_then(Value::as_array) {
+        for item in input {
+            if item.get("type").and_then(Value::as_str) == Some("tool_search_output") {
+                return true;
+            }
+            if item
+                .get("additional_tools")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strip orphan `tool_choice` when a request carries no tools (prevents upstream HTTP 400).
+pub fn strip_orphan_tool_choice(body: &mut Value) -> bool {
+    if !request_has_tools(body) && body.get("tool_choice").is_some() {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("tool_choice");
+            return true;
+        }
+    }
+    false
+}
+
+/// Redact sensitive HTTP header values before writing gateway request audit logs.
+pub fn redact_sensitive_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            let lower = k.to_ascii_lowercase();
+            let redacted = match lower.as_str() {
+                "authorization" | "proxy-authorization" => {
+                    if let Some((scheme, _)) = v.split_once(' ')
+                        && !scheme.trim().is_empty()
+                    {
+                        format!("{scheme} [REDACTED]")
+                    } else {
+                        "[REDACTED]".to_string()
+                    }
+                }
+                "x-api-key" | "x-goog-api-key" | "cookie" | "set-cookie" => {
+                    "[REDACTED]".to_string()
+                }
+                _ => v.clone(),
+            };
+            (k.clone(), redacted)
+        })
+        .collect()
+}
+
 pub struct GatewayForwarder {
     client: reqwest::Client,
     circuit_breaker: Arc<CircuitBreakerRegistry>,
@@ -225,7 +370,7 @@ pub struct GatewayForwarder {
 impl GatewayForwarder {
     pub fn new(circuit_breaker: Arc<CircuitBreakerRegistry>) -> Self {
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
+            .connect_timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_default();
         Self {
@@ -240,7 +385,7 @@ impl GatewayForwarder {
         status >= 400
     }
 
-    /// Forward a request through the failover candidate queue.
+    /// Forward a request through the failover candidate queue using default options.
     pub async fn forward_with_failover(
         &self,
         cli_key: GatewayCliKey,
@@ -250,9 +395,153 @@ impl GatewayForwarder {
         candidates: &[GatewayRouteTarget],
         failover_enabled: bool,
     ) -> Result<ForwardResponse, String> {
+        self.forward_with_failover_with_options(
+            cli_key,
+            path_and_query,
+            inbound_headers,
+            inbound_body,
+            candidates,
+            failover_enabled,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Forward a request with optional self-loop port guard and configurable retryable status set,
+    /// draining streaming responses into a buffered `ForwardResponse`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_with_failover_with_options(
+        &self,
+        cli_key: GatewayCliKey,
+        path_and_query: &str,
+        inbound_headers: &[(String, String)],
+        inbound_body: &[u8],
+        candidates: &[GatewayRouteTarget],
+        failover_enabled: bool,
+        listen_port: Option<u16>,
+        retryable_codes: Option<&BTreeSet<u16>>,
+    ) -> Result<ForwardResponse, String> {
+        let outcome = self
+            .forward_streaming_with_options(
+                cli_key,
+                path_and_query,
+                inbound_headers,
+                inbound_body,
+                candidates,
+                failover_enabled,
+                ForwardOptions {
+                    listen_port,
+                    retryable_codes,
+                    non_streaming_timeout_secs: 120,
+                    streaming_idle_timeout_secs: 120,
+                },
+            )
+            .await?;
+
+        match outcome {
+            ForwardOutcome::Buffered(r) => Ok(r),
+            ForwardOutcome::Streaming(mut sf) => {
+                let mut out_bytes = Vec::new();
+                let mut line_buf = Vec::new();
+                let mut anthropic_state = AnthropicSseState::default();
+                let mut responses_state = ResponsesSseState::default();
+                let mut first_token_ms = None;
+
+                while let Some(chunk) = tokio::time::timeout(sf.idle_timeout, sf.response.chunk())
+                    .await
+                    .map_err(|_| "Upstream stream idle timeout".to_string())?
+                    .map_err(|e| format!("Failed to read upstream stream chunk: {e}"))?
+                {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if first_token_ms.is_none() {
+                        first_token_ms = Some(sf.started_at.elapsed().as_millis() as u64);
+                    }
+                    match sf.kind {
+                        UpstreamStreamKind::Passthrough => out_bytes.extend_from_slice(&chunk),
+                        UpstreamStreamKind::OpenAiToAnthropic => {
+                            line_buf.extend_from_slice(&chunk);
+                            while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+                                let line = String::from_utf8_lossy(&line_buf[..nl]).into_owned();
+                                line_buf.drain(..=nl);
+                                for ev in transform_openai_chunk_to_anthropic_sse(&line, &mut anthropic_state) {
+                                    out_bytes.extend_from_slice(ev.as_bytes());
+                                }
+                            }
+                        }
+                        UpstreamStreamKind::OpenAiChatToResponses => {
+                            line_buf.extend_from_slice(&chunk);
+                            while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+                                let line = String::from_utf8_lossy(&line_buf[..nl]).into_owned();
+                                line_buf.drain(..=nl);
+                                for ev in transform_chat_chunk_to_responses_sse(&line, &mut responses_state) {
+                                    out_bytes.extend_from_slice(ev.as_bytes());
+                                }
+                            }
+                        }
+                    }
+                }
+                if !line_buf.is_empty() {
+                    let tail = String::from_utf8_lossy(&line_buf).into_owned();
+                    match sf.kind {
+                        UpstreamStreamKind::Passthrough => {}
+                        UpstreamStreamKind::OpenAiToAnthropic => {
+                            for ev in transform_openai_chunk_to_anthropic_sse(&tail, &mut anthropic_state) {
+                                out_bytes.extend_from_slice(ev.as_bytes());
+                            }
+                        }
+                        UpstreamStreamKind::OpenAiChatToResponses => {
+                            for ev in transform_chat_chunk_to_responses_sse(&tail, &mut responses_state) {
+                                out_bytes.extend_from_slice(ev.as_bytes());
+                            }
+                        }
+                    }
+                }
+
+                Ok(ForwardResponse {
+                    status: sf.status,
+                    headers: sf.headers,
+                    body: Bytes::from(out_bytes),
+                    is_streaming: true,
+                    upstream_url: sf.upstream_url,
+                    upstream_body: sf.upstream_body,
+                    first_token_ms,
+                    provider_id: sf.provider_id,
+                    provider_name: sf.provider_name,
+                    model: sf.model,
+                    failover_occurred: sf.failover_occurred,
+                    duration_ms: sf.started_at.elapsed().as_millis() as u64,
+                    attempts: sf.attempts,
+                })
+            }
+        }
+    }
+
+    /// Forward a request through the failover candidate queue, returning an unbuffered
+    /// `StreamingForward` for SSE responses so chunks reach the client immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_streaming_with_options(
+        &self,
+        cli_key: GatewayCliKey,
+        path_and_query: &str,
+        inbound_headers: &[(String, String)],
+        inbound_body: &[u8],
+        candidates: &[GatewayRouteTarget],
+        failover_enabled: bool,
+        opts: ForwardOptions<'_>,
+    ) -> Result<ForwardOutcome, String> {
         if candidates.is_empty() {
             return Err("No healthy upstream providers available in Gateway queue".to_string());
         }
+
+        let default_codes: BTreeSet<u16> = if opts.retryable_codes.is_none() {
+            default_retryable_status_codes().into_iter().collect()
+        } else {
+            BTreeSet::new()
+        };
+        let active_retryable = opts.retryable_codes.unwrap_or(&default_codes);
 
         let start_time = Instant::now();
         let mut last_error = String::from("No candidates attempted");
@@ -263,7 +552,6 @@ impl GatewayForwarder {
         let bypass_circuit_breaker = !failover_enabled || candidates.len() == 1 || all_candidates_open;
 
         for (idx, target) in candidates.iter().enumerate() {
-            // When failover is disabled, only attempt the primary provider (idx == 0)
             if !failover_enabled && idx > 0 {
                 break;
             }
@@ -271,6 +559,28 @@ impl GatewayForwarder {
             let attempt_start = Instant::now();
             if idx > 0 {
                 failover_occurred = true;
+            }
+
+            if let Some(port) = opts.listen_port
+                && let Err(loop_err) = ensure_url_not_self_loopback(&target.base_url, port)
+            {
+                tracing::warn!(
+                    "Gateway refused self-loop upstream {} ({loop_err})",
+                    target.provider_name
+                );
+                attempts.push(crate::gateway::types::GatewayAttemptTrace {
+                    provider_id: target.provider_id.clone(),
+                    provider_name: target.provider_name.clone(),
+                    model: target.default_model.clone().unwrap_or_else(|| "default".into()),
+                    status_code: None,
+                    duration_ms: 0,
+                    error: Some(loop_err.clone()),
+                });
+                if !failover_enabled {
+                    return Err(format!("主提供商 {} 配置异常：{loop_err}", target.provider_name));
+                }
+                last_error = loop_err;
+                continue;
             }
 
             if !self.circuit_breaker.can_request(cli_key.as_str(), &target.provider_id) && !bypass_circuit_breaker {
@@ -292,10 +602,23 @@ impl GatewayForwarder {
                 continue;
             }
 
-            match self.dispatch_to_target(cli_key, path_and_query, inbound_headers, inbound_body, target).await {
-                Ok(resp) => {
+            match self
+                .dispatch_to_target(
+                    cli_key,
+                    path_and_query,
+                    inbound_headers,
+                    inbound_body,
+                    target,
+                    active_retryable,
+                    &opts,
+                    start_time,
+                )
+                .await
+            {
+                Ok(ForwardOutcome::Buffered(mut resp)) => {
                     let attempt_dur = attempt_start.elapsed().as_millis() as u64;
-                    if Self::is_retryable_status(resp.status) {
+                    let is_retryable = active_retryable.contains(&resp.status);
+                    if is_retryable {
                         self.circuit_breaker.record_failure(cli_key.as_str(), &target.provider_id);
                         let err_msg = format!("HTTP {}", resp.status);
                         attempts.push(crate::gateway::types::GatewayAttemptTrace {
@@ -304,11 +627,11 @@ impl GatewayForwarder {
                             model: resp.model.clone(),
                             status_code: Some(resp.status),
                             duration_ms: attempt_dur,
-                            error: Some(err_msg.clone()),
+                            error: Some(err_msg),
                         });
                         if failover_enabled && idx + 1 < candidates.len() {
                             tracing::warn!(
-                                "Gateway upstream {} returned error status {}, failing over to next candidate (candidate {}/{})",
+                                "Gateway upstream {} returned retryable status {}, failing over to next candidate (candidate {}/{})",
                                 target.provider_name,
                                 resp.status,
                                 idx + 1,
@@ -318,29 +641,42 @@ impl GatewayForwarder {
                             continue;
                         }
                     } else {
-                        self.circuit_breaker.record_success(cli_key.as_str(), &target.provider_id);
+                        if resp.status < 400 {
+                            self.circuit_breaker.record_success(cli_key.as_str(), &target.provider_id);
+                        }
                         attempts.push(crate::gateway::types::GatewayAttemptTrace {
                             provider_id: target.provider_id.clone(),
                             provider_name: target.provider_name.clone(),
                             model: resp.model.clone(),
                             status_code: Some(resp.status),
                             duration_ms: attempt_dur,
-                            error: None,
+                            error: if resp.status >= 400 {
+                                Some(format!("HTTP {} (non-retryable)", resp.status))
+                            } else {
+                                None
+                            },
                         });
                     }
 
-                    return Ok(ForwardResponse {
-                        status: resp.status,
-                        headers: resp.headers,
-                        body: resp.body,
-                        is_streaming: resp.is_streaming,
+                    resp.failover_occurred = failover_occurred;
+                    resp.duration_ms = start_time.elapsed().as_millis() as u64;
+                    resp.attempts = attempts;
+                    return Ok(ForwardOutcome::Buffered(resp));
+                }
+                Ok(ForwardOutcome::Streaming(mut sf)) => {
+                    let attempt_dur = attempt_start.elapsed().as_millis() as u64;
+                    self.circuit_breaker.record_success(cli_key.as_str(), &target.provider_id);
+                    attempts.push(crate::gateway::types::GatewayAttemptTrace {
                         provider_id: target.provider_id.clone(),
                         provider_name: target.provider_name.clone(),
-                        model: resp.model,
-                        failover_occurred,
-                        duration_ms: start_time.elapsed().as_millis() as u64,
-                        attempts,
+                        model: sf.model.clone(),
+                        status_code: Some(sf.status),
+                        duration_ms: attempt_dur,
+                        error: None,
                     });
+                    sf.failover_occurred = failover_occurred;
+                    sf.attempts = attempts;
+                    return Ok(ForwardOutcome::Streaming(sf));
                 }
                 Err(err) => {
                     let attempt_dur = attempt_start.elapsed().as_millis() as u64;
@@ -475,6 +811,7 @@ impl GatewayForwarder {
             .map(|s| strip_one_m_marker(s).to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_to_target(
         &self,
         cli_key: GatewayCliKey,
@@ -482,8 +819,10 @@ impl GatewayForwarder {
         inbound_headers: &[(String, String)],
         body_bytes: &[u8],
         target: &GatewayRouteTarget,
-    ) -> Result<ForwardResponse, String> {
-        let start_time = Instant::now();
+        active_retryable: &BTreeSet<u16>,
+        opts: &ForwardOptions<'_>,
+        started_at: Instant,
+    ) -> Result<ForwardOutcome, String> {
         let mut client_json: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
 
         // Filter private parameters starting with `_` (matching cc-switch body_filter.rs)
@@ -507,27 +846,73 @@ impl GatewayForwarder {
             }
         }
 
+        if client_json.is_object() {
+            let eff_name = effective_model
+                .as_deref()
+                .or(original_model.as_deref())
+                .unwrap_or("");
+            normalize_reasoning_effort_for_model(&mut client_json, eff_name);
+            strip_orphan_tool_choice(&mut client_json);
+        }
+
+        let non_streaming_timeout = std::time::Duration::from_secs(
+            if target.timeout_seconds > 0 {
+                target.timeout_seconds
+            } else {
+                opts.non_streaming_timeout_secs
+            }
+            .max(5),
+        );
+        let idle_timeout =
+            std::time::Duration::from_secs(opts.streaming_idle_timeout_secs.max(30));
+
         // Protocol transformation:
         // Claude client -> OpenAI Chat upstream
         if cli_key == GatewayCliKey::Claude && target.target_protocol == AiProtocol::OpenAiChat {
-            return self.dispatch_claude_to_openai(client_json, target, effective_model).await;
+            return self
+                .dispatch_claude_to_openai(
+                    client_json,
+                    target,
+                    effective_model,
+                    non_streaming_timeout,
+                    idle_timeout,
+                    started_at,
+                )
+                .await;
         }
 
         // Codex client -> OpenAI Chat upstream
         if cli_key == GatewayCliKey::Codex && target.target_protocol == AiProtocol::OpenAiChat {
-            return self.dispatch_codex_to_openai_chat(client_json, target, effective_model).await;
+            return self
+                .dispatch_codex_to_openai_chat(
+                    client_json,
+                    target,
+                    effective_model,
+                    non_streaming_timeout,
+                    idle_timeout,
+                    started_at,
+                )
+                .await;
         }
 
         // Native / pass-through forwarding:
+        let is_stream_requested = client_json
+            .get("stream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let is_rewritten = effective_model.is_some() && effective_model != original_model;
         let outbound_body = if is_rewritten || client_json.is_object() {
             serde_json::to_vec(&client_json).unwrap_or_else(|_| body_bytes.to_vec())
         } else {
             body_bytes.to_vec()
         };
+        let upstream_body_str = Some(String::from_utf8_lossy(&outbound_body).to_string());
 
         let url = build_target_url(&target.base_url, path);
         let mut req_builder = self.client.post(&url);
+        if !is_stream_requested {
+            req_builder = req_builder.timeout(non_streaming_timeout);
+        }
 
         // Copy inbound headers (updating content-length if model was rewritten)
         let new_content_len = outbound_body.len().to_string();
@@ -584,11 +969,17 @@ impl GatewayForwarder {
             }
         }
 
-        let resp = req_builder
-            .body(outbound_body)
-            .send()
-            .await
-            .map_err(|e| format!("Request to upstream failed: {e}"))?;
+        let send_fut = req_builder.body(outbound_body).send();
+        let resp = if is_stream_requested {
+            tokio::time::timeout(idle_timeout, send_fut)
+                .await
+                .map_err(|_| "Request to upstream timed out waiting for headers".to_string())?
+                .map_err(|e| format!("Request to upstream failed: {e}"))?
+        } else {
+            send_fut
+                .await
+                .map_err(|e| format!("Request to upstream failed: {e}"))?
+        };
 
         let status = resp.status().as_u16();
         let mut out_headers = Vec::new();
@@ -600,6 +991,29 @@ impl GatewayForwarder {
         let is_streaming = out_headers
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("text/event-stream"));
+
+        let model_label = effective_model
+            .clone()
+            .unwrap_or_else(|| target.default_model.clone().unwrap_or_else(|| "default".into()));
+
+        // Stream directly without buffering when upstream returned a healthy SSE stream
+        if is_streaming && status < 400 && !active_retryable.contains(&status) {
+            return Ok(ForwardOutcome::Streaming(StreamingForward {
+                status,
+                headers: out_headers,
+                response: resp,
+                kind: UpstreamStreamKind::Passthrough,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                provider_id: target.provider_id.clone(),
+                provider_name: target.provider_name.clone(),
+                model: model_label,
+                failover_occurred: false,
+                started_at,
+                idle_timeout,
+                attempts: vec![],
+            }));
+        }
 
         let bytes = resp.bytes().await.map_err(|e| format!("Failed to read upstream response body: {e}"))?;
 
@@ -614,7 +1028,11 @@ impl GatewayForwarder {
                         target.provider_name
                     );
                     if let Ok(retry_bytes) = serde_json::to_vec(&retry_json) {
+                        let retry_body_str = Some(String::from_utf8_lossy(&retry_bytes).to_string());
                         let mut retry_builder = self.client.post(&url);
+                        if !is_stream_requested {
+                            retry_builder = retry_builder.timeout(non_streaming_timeout);
+                        }
                         let retry_len = retry_bytes.len().to_string();
                         for (k, v) in inbound_headers {
                             let lower = k.to_ascii_lowercase();
@@ -641,9 +1059,15 @@ impl GatewayForwarder {
                         }
                         retry_builder = retry_builder.header("accept-encoding", "identity");
                         if !target.api_key.is_empty() {
-                            retry_builder = retry_builder
-                                .header("x-api-key", &target.api_key)
-                                .header("Authorization", format!("Bearer {}", target.api_key));
+                            match target.auth_type {
+                                UpstreamAuthType::AnthropicApiKey => {
+                                    retry_builder = retry_builder.header("x-api-key", &target.api_key);
+                                }
+                                UpstreamAuthType::Bearer => {
+                                    retry_builder = retry_builder
+                                        .header("Authorization", format!("Bearer {}", target.api_key));
+                                }
+                            }
                         }
                         for (k, v) in &target.custom_headers {
                             if let (Ok(h_name), Ok(h_val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
@@ -659,21 +1083,41 @@ impl GatewayForwarder {
                                 }
                             }
                             let r_streaming = r_headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("text/event-stream"));
-                            if let Ok(r_bytes) = retry_resp.bytes().await {
-                                if r_status < 400 {
-                                    return Ok(ForwardResponse {
-                                        status: r_status,
-                                        headers: r_headers,
-                                        body: r_bytes,
-                                        is_streaming: r_streaming,
-                                        provider_id: target.provider_id.clone(),
-                                        provider_name: target.provider_name.clone(),
-                                        model: effective_model.unwrap_or_else(|| target.default_model.clone().unwrap_or_else(|| "default".into())),
-                                        failover_occurred: false,
-                                        duration_ms: start_time.elapsed().as_millis() as u64,
-                                        attempts: vec![],
-                                    });
-                                }
+                            if r_streaming && r_status < 400 {
+                                return Ok(ForwardOutcome::Streaming(StreamingForward {
+                                    status: r_status,
+                                    headers: r_headers,
+                                    response: retry_resp,
+                                    kind: UpstreamStreamKind::Passthrough,
+                                    upstream_url: url,
+                                    upstream_body: retry_body_str,
+                                    provider_id: target.provider_id.clone(),
+                                    provider_name: target.provider_name.clone(),
+                                    model: model_label,
+                                    failover_occurred: false,
+                                    started_at,
+                                    idle_timeout,
+                                    attempts: vec![],
+                                }));
+                            }
+                            if let Ok(r_bytes) = retry_resp.bytes().await
+                                && r_status < 400
+                            {
+                                return Ok(ForwardOutcome::Buffered(ForwardResponse {
+                                    status: r_status,
+                                    headers: r_headers,
+                                    body: r_bytes,
+                                    is_streaming: r_streaming,
+                                    upstream_url: url,
+                                    upstream_body: retry_body_str,
+                                    first_token_ms: None,
+                                    provider_id: target.provider_id.clone(),
+                                    provider_name: target.provider_name.clone(),
+                                    model: model_label,
+                                    failover_occurred: false,
+                                    duration_ms: started_at.elapsed().as_millis() as u64,
+                                    attempts: vec![],
+                                }));
                             }
                         }
                     }
@@ -681,18 +1125,21 @@ impl GatewayForwarder {
             }
         }
 
-        Ok(ForwardResponse {
+        Ok(ForwardOutcome::Buffered(ForwardResponse {
             status,
             headers: out_headers,
             body: bytes,
             is_streaming,
+            upstream_url: url,
+            upstream_body: upstream_body_str,
+            first_token_ms: None,
             provider_id: target.provider_id.clone(),
             provider_name: target.provider_name.clone(),
-            model: effective_model.unwrap_or_else(|| target.default_model.clone().unwrap_or_else(|| "default".into())),
+            model: model_label,
             failover_occurred: false,
-            duration_ms: start_time.elapsed().as_millis() as u64,
+            duration_ms: started_at.elapsed().as_millis() as u64,
             attempts: vec![],
-        })
+        }))
     }
 
     async fn dispatch_claude_to_openai(
@@ -700,18 +1147,25 @@ impl GatewayForwarder {
         claude_req: Value,
         target: &GatewayRouteTarget,
         effective_model: Option<String>,
-    ) -> Result<ForwardResponse, String> {
-        let start_time = Instant::now();
+        non_streaming_timeout: std::time::Duration,
+        idle_timeout: std::time::Duration,
+        started_at: Instant,
+    ) -> Result<ForwardOutcome, String> {
         let openai_req = anthropic_to_openai_request(&claude_req)?;
         let is_stream = openai_req.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
         let base = target.base_url.trim_end_matches('/');
         let url = format!("{base}/chat/completions");
+        let upstream_body_str = serde_json::to_string(&openai_req).ok();
 
         let mut req_builder = self.client.post(&url)
             .header(CONTENT_TYPE, "application/json")
             .header("accept-encoding", "identity")
             .header(AUTHORIZATION, format!("Bearer {}", target.api_key));
+
+        if !is_stream {
+            req_builder = req_builder.timeout(non_streaming_timeout);
+        }
 
         for (k, v) in &target.custom_headers {
             if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
@@ -719,11 +1173,17 @@ impl GatewayForwarder {
             }
         }
 
-        let resp = req_builder
-            .json(&openai_req)
-            .send()
-            .await
-            .map_err(|e| format!("Upstream OpenAI request error: {e}"))?;
+        let send_fut = req_builder.json(&openai_req).send();
+        let resp = if is_stream {
+            tokio::time::timeout(idle_timeout, send_fut)
+                .await
+                .map_err(|_| "Upstream OpenAI stream timed out waiting for headers".to_string())?
+                .map_err(|e| format!("Upstream OpenAI request error: {e}"))?
+        } else {
+            send_fut
+                .await
+                .map_err(|e| format!("Upstream OpenAI request error: {e}"))?
+        };
 
         let status = resp.status().as_u16();
         let model_name = effective_model
@@ -732,64 +1192,62 @@ impl GatewayForwarder {
 
         if !resp.status().is_success() {
             let err_bytes = resp.bytes().await.unwrap_or_default();
-            return Ok(ForwardResponse {
+            return Ok(ForwardOutcome::Buffered(ForwardResponse {
                 status,
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
                 body: err_bytes,
                 is_streaming: false,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                first_token_ms: None,
                 provider_id: target.provider_id.clone(),
                 provider_name: target.provider_name.clone(),
                 model: model_name,
                 failover_occurred: false,
-                duration_ms: start_time.elapsed().as_millis() as u64,
+                duration_ms: started_at.elapsed().as_millis() as u64,
                 attempts: vec![],
-            });
+            }));
         }
 
         if is_stream {
-            let text = resp.text().await.map_err(|e| format!("Failed to read stream text: {e}"))?;
-            let mut state = AnthropicSseState::default();
-            let mut out_sse = String::new();
-
-            for line in text.lines() {
-                let events = transform_openai_chunk_to_anthropic_sse(line, &mut state);
-                for event in events {
-                    out_sse.push_str(&event);
-                }
-            }
-
-            Ok(ForwardResponse {
+            Ok(ForwardOutcome::Streaming(StreamingForward {
                 status: 200,
                 headers: vec![
                     ("content-type".to_string(), "text/event-stream; charset=utf-8".to_string()),
                     ("cache-control".to_string(), "no-cache".to_string()),
                 ],
-                body: Bytes::from(out_sse),
-                is_streaming: true,
+                response: resp,
+                kind: UpstreamStreamKind::OpenAiToAnthropic,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
                 provider_id: target.provider_id.clone(),
                 provider_name: target.provider_name.clone(),
                 model: model_name,
                 failover_occurred: false,
-                duration_ms: start_time.elapsed().as_millis() as u64,
+                started_at,
+                idle_timeout,
                 attempts: vec![],
-            })
+            }))
         } else {
             let resp_json: Value = resp.json().await.map_err(|e| format!("Failed to parse OpenAI json: {e}"))?;
             let anthropic_json = openai_response_to_anthropic(&resp_json);
             let body_bytes = serde_json::to_vec(&anthropic_json).unwrap_or_default();
 
-            Ok(ForwardResponse {
+            Ok(ForwardOutcome::Buffered(ForwardResponse {
                 status: 200,
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
                 body: Bytes::from(body_bytes),
                 is_streaming: false,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                first_token_ms: None,
                 provider_id: target.provider_id.clone(),
                 provider_name: target.provider_name.clone(),
                 model: model_name,
                 failover_occurred: false,
-                duration_ms: start_time.elapsed().as_millis() as u64,
+                duration_ms: started_at.elapsed().as_millis() as u64,
                 attempts: vec![],
-            })
+            }))
         }
     }
 
@@ -798,16 +1256,24 @@ impl GatewayForwarder {
         codex_req: Value,
         target: &GatewayRouteTarget,
         effective_model: Option<String>,
-    ) -> Result<ForwardResponse, String> {
-        let start_time = Instant::now();
+        non_streaming_timeout: std::time::Duration,
+        idle_timeout: std::time::Duration,
+        started_at: Instant,
+    ) -> Result<ForwardOutcome, String> {
         let chat_req = responses_to_chat_request(&codex_req)?;
+        let is_stream = chat_req.get("stream").and_then(Value::as_bool).unwrap_or(false);
         let base = target.base_url.trim_end_matches('/');
         let url = format!("{base}/chat/completions");
+        let upstream_body_str = serde_json::to_string(&chat_req).ok();
 
         let mut req_builder = self.client.post(&url)
             .header(CONTENT_TYPE, "application/json")
             .header("accept-encoding", "identity")
             .header(AUTHORIZATION, format!("Bearer {}", target.api_key));
+
+        if !is_stream {
+            req_builder = req_builder.timeout(non_streaming_timeout);
+        }
 
         for (k, v) in &target.custom_headers {
             if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
@@ -815,11 +1281,17 @@ impl GatewayForwarder {
             }
         }
 
-        let resp = req_builder
-            .json(&chat_req)
-            .send()
-            .await
-            .map_err(|e| format!("Upstream OpenAI request error: {e}"))?;
+        let send_fut = req_builder.json(&chat_req).send();
+        let resp = if is_stream {
+            tokio::time::timeout(idle_timeout, send_fut)
+                .await
+                .map_err(|_| "Upstream OpenAI stream timed out waiting for headers".to_string())?
+                .map_err(|e| format!("Upstream OpenAI request error: {e}"))?
+        } else {
+            send_fut
+                .await
+                .map_err(|e| format!("Upstream OpenAI request error: {e}"))?
+        };
 
         let status = resp.status().as_u16();
         let model_name = effective_model
@@ -828,36 +1300,63 @@ impl GatewayForwarder {
 
         if !resp.status().is_success() {
             let err_bytes = resp.bytes().await.unwrap_or_default();
-            return Ok(ForwardResponse {
+            return Ok(ForwardOutcome::Buffered(ForwardResponse {
                 status,
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
                 body: err_bytes,
                 is_streaming: false,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                first_token_ms: None,
                 provider_id: target.provider_id.clone(),
                 provider_name: target.provider_name.clone(),
                 model: model_name,
                 failover_occurred: false,
-                duration_ms: start_time.elapsed().as_millis() as u64,
+                duration_ms: started_at.elapsed().as_millis() as u64,
                 attempts: vec![],
-            });
+            }));
         }
 
-        let chat_resp: Value = resp.json().await.map_err(|e| format!("Failed to parse OpenAI json: {e}"))?;
-        let responses_json = chat_response_to_responses(&chat_resp);
-        let body_bytes = serde_json::to_vec(&responses_json).unwrap_or_default();
+        if is_stream {
+            Ok(ForwardOutcome::Streaming(StreamingForward {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_string(), "text/event-stream; charset=utf-8".to_string()),
+                    ("cache-control".to_string(), "no-cache".to_string()),
+                ],
+                response: resp,
+                kind: UpstreamStreamKind::OpenAiChatToResponses,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                provider_id: target.provider_id.clone(),
+                provider_name: target.provider_name.clone(),
+                model: model_name,
+                failover_occurred: false,
+                started_at,
+                idle_timeout,
+                attempts: vec![],
+            }))
+        } else {
+            let chat_resp: Value = resp.json().await.map_err(|e| format!("Failed to parse OpenAI json: {e}"))?;
+            let responses_json = chat_response_to_responses(&chat_resp);
+            let body_bytes = serde_json::to_vec(&responses_json).unwrap_or_default();
 
-        Ok(ForwardResponse {
-            status: 200,
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
-            body: Bytes::from(body_bytes),
-            is_streaming: false,
-            provider_id: target.provider_id.clone(),
-            provider_name: target.provider_name.clone(),
-            model: model_name,
-            failover_occurred: false,
-            duration_ms: start_time.elapsed().as_millis() as u64,
-            attempts: vec![],
-        })
+            Ok(ForwardOutcome::Buffered(ForwardResponse {
+                status: 200,
+                headers: vec![("content-type".to_string(), "application/json".to_string())],
+                body: Bytes::from(body_bytes),
+                is_streaming: false,
+                upstream_url: url,
+                upstream_body: upstream_body_str,
+                first_token_ms: None,
+                provider_id: target.provider_id.clone(),
+                provider_name: target.provider_name.clone(),
+                model: model_name,
+                failover_occurred: false,
+                duration_ms: started_at.elapsed().as_millis() as u64,
+                attempts: vec![],
+            }))
+        }
     }
 }
 
@@ -1160,5 +1659,158 @@ mod tests {
         // Opus tier with [1M] -> maps to deepseek-flash
         let resolved_1m = forwarder.resolve_target_model(GatewayCliKey::Claude, Some("claude-opus-5-5[1M]"), &target);
         assert_eq!(resolved_1m, Some("deepseek-flash".to_string()));
+    }
+
+    #[test]
+    fn test_normalize_reasoning_effort_preserves_non_gpt_max() {
+        let mut gpt_body = serde_json::json!({
+            "reasoning_effort": "max",
+            "reasoning": { "effort": "max" }
+        });
+        normalize_reasoning_effort_for_model(&mut gpt_body, "gpt-5.4");
+        assert_eq!(gpt_body["reasoning_effort"], "xhigh");
+        assert_eq!(gpt_body["reasoning"]["effort"], "xhigh");
+
+        for model in ["deepseek-v4-pro", "kimi-k2.5", "qwen3-coder", "step-5"] {
+            let mut body = serde_json::json!({
+                "reasoning_effort": "max",
+                "reasoning": { "effort": "max" }
+            });
+            normalize_reasoning_effort_for_model(&mut body, model);
+            assert_eq!(body["reasoning_effort"], "max", "must preserve max for {model}");
+            assert_eq!(body["reasoning"]["effort"], "max", "must preserve max for {model}");
+        }
+
+        let mut ant_body = serde_json::json!({
+            "output_config": { "effort": "none" }
+        });
+        normalize_reasoning_effort_for_model(&mut ant_body, "claude-opus-4-6");
+        assert!(ant_body.get("output_config").is_none());
+    }
+
+    #[test]
+    fn test_strip_orphan_tool_choice_respects_input_additional_tools() {
+        let mut empty = serde_json::json!({ "tools": [], "tool_choice": "auto" });
+        assert!(strip_orphan_tool_choice(&mut empty));
+        assert!(empty.get("tool_choice").is_none());
+
+        let mut with_tools = serde_json::json!({
+            "tools": [{ "type": "function", "name": "ls" }],
+            "tool_choice": "auto"
+        });
+        assert!(!strip_orphan_tool_choice(&mut with_tools));
+        assert_eq!(with_tools["tool_choice"], "auto");
+
+        let mut with_carrier = serde_json::json!({
+            "input": [{ "type": "message", "additional_tools": [{ "name": "search" }] }],
+            "tool_choice": "auto"
+        });
+        assert!(!strip_orphan_tool_choice(&mut with_carrier));
+        assert_eq!(with_carrier["tool_choice"], "auto");
+    }
+
+    #[test]
+    fn test_redact_sensitive_headers() {
+        let raw = vec![
+            ("Authorization".to_string(), "Bearer sk-secret-123".to_string()),
+            ("X-API-Key".to_string(), "sk-ant-999".to_string()),
+            ("Cookie".to_string(), "session=abc".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        let out = redact_sensitive_headers(&raw);
+        assert_eq!(out[0].1, "Bearer [REDACTED]");
+        assert_eq!(out[1].1, "[REDACTED]");
+        assert_eq!(out[2].1, "[REDACTED]");
+        assert_eq!(out[3].1, "application/json");
+    }
+
+    #[tokio::test]
+    async fn test_non_retryable_422_and_self_loop_guard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"error\":\"422!\"}";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let cb = Arc::new(CircuitBreakerRegistry::default());
+        let forwarder = GatewayForwarder::new(Arc::clone(&cb));
+        let candidates = vec![
+            GatewayRouteTarget {
+                provider_id: "self-loop".into(),
+                provider_name: "Self Loop".into(),
+                base_url: "http://127.0.0.1:15721/v1".into(),
+                api_key: "sk-loop".into(),
+                auth_type: UpstreamAuthType::Bearer,
+                default_model: Some("m".into()),
+                opus_model: None,
+                sonnet_model: None,
+                haiku_model: None,
+                fable_model: None,
+                target_protocol: AiProtocol::OpenAiResponses,
+                custom_headers: vec![],
+                model_rewrites: vec![],
+                timeout_seconds: 5,
+            },
+            GatewayRouteTarget {
+                provider_id: "real-422".into(),
+                provider_name: "Mock 422".into(),
+                base_url: format!("http://127.0.0.1:{}/v1", addr.port()),
+                api_key: "sk-422".into(),
+                auth_type: UpstreamAuthType::Bearer,
+                default_model: Some("m".into()),
+                opus_model: None,
+                sonnet_model: None,
+                haiku_model: None,
+                fable_model: None,
+                target_protocol: AiProtocol::OpenAiResponses,
+                custom_headers: vec![],
+                model_rewrites: vec![],
+                timeout_seconds: 5,
+            },
+            GatewayRouteTarget {
+                provider_id: "never-called".into(),
+                provider_name: "Never".into(),
+                base_url: "http://127.0.0.1:59997/v1".into(),
+                api_key: "sk-never".into(),
+                auth_type: UpstreamAuthType::Bearer,
+                default_model: Some("m".into()),
+                opus_model: None,
+                sonnet_model: None,
+                haiku_model: None,
+                fable_model: None,
+                target_protocol: AiProtocol::OpenAiResponses,
+                custom_headers: vec![],
+                model_rewrites: vec![],
+                timeout_seconds: 5,
+            },
+        ];
+
+        let resp = forwarder
+            .forward_with_failover_with_options(
+                GatewayCliKey::Codex,
+                "/v1/responses",
+                &[],
+                br#"{"model":"gpt-5","input":[]}"#,
+                &candidates,
+                true,
+                Some(15721),
+                None,
+            )
+            .await
+            .expect("should fail over past self-loop and return 422 directly");
+        assert_eq!(resp.provider_id, "real-422");
+        assert_eq!(resp.status, 422);
+        assert_eq!(resp.attempts.len(), 2);
+        assert!(resp.attempts[0].error.as_deref().unwrap_or("").contains("self-loop"));
+        assert!(cb.can_request("codex", "real-422"));
+
+        let _ = server_task.await;
     }
 }

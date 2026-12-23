@@ -6,7 +6,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store::AppStore;
-use crate::ui::{self, ButtonSize, ButtonVariant, icons, theme as ut};
+use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
 const RUNTIME_PREVIEW_MAX_BYTES: u64 = 65_536;
 const RUNTIME_PREVIEW_MAX_CHARS: usize = 4000;
@@ -354,60 +354,121 @@ pub fn runtime_edit_overlay(app: AppStore) -> impl IntoElement {
     when(
         move || app.runtime_edit.with(Option::is_some),
         move || {
-            let title = move || {
-                app.runtime_edit
-                    .with(|d| d.as_ref().map(|x| SharedString::from(x.label.clone())).unwrap_or_default())
+            let on_close = move || app.runtime_edit.set(None);
+            let Some(init) = app.runtime_edit.get_untracked() else {
+                return ui::modal_dialog(
+                    "runtime-edit-dialog",
+                    SharedString::from(""),
+                    720.0,
+                    620.0,
+                    on_close,
+                    view(),
+                    view(),
+                )
+                .into_element();
             };
-            let path_display = move || {
-                app.runtime_edit
-                    .with(|d| d.as_ref().map(|x| x.path.display().to_string()).unwrap_or_default())
-            };
+            let title = SharedString::from(init.label.clone());
+            let path_display = init.path.display().to_string();
+            let path_ext_bar = init.path.clone();
+            let path_ext_btn = init.path.clone();
+            let too_large = init.too_large;
+            let file_kb = (init.file_size_bytes / 1024).max(1);
+            let content_buf = std::rc::Rc::new(std::cell::RefCell::new(init.content.clone()));
+            let content_buf_change = content_buf.clone();
+            let content_buf_save = content_buf;
+
+            let body = view()
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(move || theme().sidebar)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icons::icon(icons::FILE_TEXT_SVG, 13.0, || theme().muted_foreground))
+                                .child(
+                                    text(path_display)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.5))
+                                        .text_color(move || theme().secondary)
+                                        .number_of_lines(1),
+                                ),
+                        )
+                        .child(ui::app_compact_action_pill(
+                            icons::EXTERNAL_LINK_SVG,
+                            move || app.raw("外部打开", "Open Externally"),
+                            false,
+                            move || {
+                                let _ = opener::open(&path_ext_bar);
+                            },
+                        )),
+                )
+                .child(if too_large {
+                    view()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(
+                            ui::callout_banner(
+                                BadgeTone::Warning,
+                                icons::ALERT_SVG,
+                                move || {
+                                    app.raw(
+                                        &format!("文件较大（{file_kb} KB），为避免界面卡顿已跳过内置编辑器，请使用系统外部编辑器打开"),
+                                        &format!("File is large ({file_kb} KB). Inline editor skipped to keep the UI responsive; open it externally."),
+                                    )
+                                },
+                            )
+                            .test_id("runtime-edit-too-large-banner"),
+                        )
+                        .child(
+                            view().flex_row().justify_start().child(ui::app_button_icon(
+                                icons::EXTERNAL_LINK_SVG,
+                                move || app.raw("用外部编辑器打开", "Open in External Editor"),
+                                ButtonVariant::Primary,
+                                ButtonSize::Md,
+                                move || {
+                                    let _ = opener::open(&path_ext_btn);
+                                },
+                            )),
+                        )
+                } else {
+                    view().w_full().child(
+                        ui::app_uncontrolled_textarea(
+                            init.content,
+                            "",
+                            380.0,
+                            move |val| {
+                                *content_buf_change.borrow_mut() = val.to_owned();
+                            },
+                        )
+                        .font_family("Consolas")
+                        .w_full(),
+                    )
+                });
+
             ui::modal_dialog(
                 "runtime-edit-dialog",
                 title,
                 720.0,
                 620.0,
-                move || app.runtime_edit.set(None),
-                view()
-                    .w_full()
-                    .gap(px(10.0))
-                    .child(
-                        view()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(move || theme().sidebar)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .child(icons::icon(icons::FILE_TEXT_SVG, 13.0, || theme().muted_foreground))
-                            .child(
-                                text(path_display)
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(11.5))
-                                    .text_color(move || theme().secondary)
-                                    .number_of_lines(1),
-                            ),
-                    )
-                    .child(ui::app_textarea(
-                        move || {
-                            app.runtime_edit
-                                .with(|d| d.as_ref().map(|x| x.content.clone()).unwrap_or_default())
-                        },
-                        "",
-                        380.0,
-                        move |val| {
-                            app.runtime_edit.update(|d| {
-                                if let Some(x) = d.as_mut() {
-                                    x.content = val.to_owned();
-                                }
-                            });
-                        },
-                    )),
+                on_close,
+                body,
                 view()
                     .flex_row()
                     .items_center()
@@ -416,15 +477,30 @@ pub fn runtime_edit_overlay(app: AppStore) -> impl IntoElement {
                         move || app.raw("取消", "Cancel"),
                         ButtonVariant::Secondary,
                         ButtonSize::Md,
-                        move || app.runtime_edit.set(None),
+                        on_close,
                     ))
-                    .child(ui::app_button(
-                        move || app.raw("保存", "Save"),
-                        ButtonVariant::Primary,
-                        ButtonSize::Md,
-                        move || app.save_runtime_edit(),
-                    )),
+                    .child(
+                        ui::app_button(
+                            move || app.raw("保存", "Save"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Md,
+                            move || {
+                                if too_large {
+                                    return;
+                                }
+                                let next_content = content_buf_save.borrow().clone();
+                                app.runtime_edit.update(|d| {
+                                    if let Some(x) = d.as_mut() {
+                                        x.content = next_content;
+                                    }
+                                });
+                                app.save_runtime_edit();
+                            },
+                        )
+                        .disabled(too_large),
+                    ),
             )
+            .into_element()
         },
     )
 }

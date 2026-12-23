@@ -40,6 +40,7 @@ pub fn engage_cli_proxy(
     primary_provider_name: Option<String>,
 ) -> Result<GatewayCliTakeoverStatus, String> {
     let backup_dir = CliProxyManifest::backup_dir(paths, cli_key);
+    let prev_manifest = CliProxyManifest::read(paths, cli_key);
     let target_files = get_cli_target_files(paths, cli_key);
     let mut manifest_files = Vec::new();
 
@@ -52,9 +53,22 @@ pub fn engage_cli_proxy(
         };
         let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
         let backup_dest = backup_dir.join(file_name);
-        // Do not backup if target is already taken over (avoids poisoning backup slot with proxy stubs, parity with cc-switch)
+        // Do not backup if target is already taken over (avoids poisoning backup slot with proxy stubs, parity with cc-switch).
+        // Preserve existing manifest file entries so mode/primary switches never wipe backup metadata.
         if !is_taken_over {
             let original_size = backup_file(target, &backup_dest)?;
+            manifest_files.push(CliProxyManifestFile {
+                target_path: target.to_string_lossy().to_string(),
+                backup_rel_path: file_name.to_string(),
+                original_size,
+            });
+        } else if let Some(existing) = prev_manifest
+            .as_ref()
+            .and_then(|m| m.files.iter().find(|f| f.backup_rel_path == file_name))
+        {
+            manifest_files.push(existing.clone());
+        } else if backup_dest.exists() {
+            let original_size = std::fs::metadata(&backup_dest).map(|m| m.len()).unwrap_or(0);
             manifest_files.push(CliProxyManifestFile {
                 target_path: target.to_string_lossy().to_string(),
                 backup_rel_path: file_name.to_string(),
@@ -456,12 +470,32 @@ pub fn get_cli_takeover_status(paths: &Paths, cli_key: GatewayCliKey) -> Gateway
     };
 
     if let Some(m) = manifest {
+        let primary_provider_id = if m.primary_provider_id.is_empty() {
+            None
+        } else {
+            Some(m.primary_provider_id)
+        };
+        let primary_provider_name = primary_provider_id.as_deref().and_then(|pid| {
+            let tool = match cli_key {
+                GatewayCliKey::Claude => Some(ToolId::ClaudeCode),
+                GatewayCliKey::Codex => Some(ToolId::Codex),
+                _ => None,
+            }?;
+            let store = crate::store::StoreHandle::open(paths).ok()?;
+            store
+                .store()
+                .tool(tool)
+                .providers
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.name.clone())
+        });
         GatewayCliTakeoverStatus {
             cli_key,
             enabled: m.enabled && is_on_disk_taken_over,
             mode: m.mode,
-            primary_provider_id: if m.primary_provider_id.is_empty() { None } else { Some(m.primary_provider_id) },
-            primary_provider_name: None,
+            primary_provider_id,
+            primary_provider_name,
             provider_priorities: vec![],
             error: None,
         }

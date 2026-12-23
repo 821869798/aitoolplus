@@ -54,6 +54,9 @@ pub struct GatewaySettings {
     /// Master toggle for automatic failover across candidate providers.
     #[serde(default = "default_false")]
     pub failover_enabled: bool,
+    /// Compact status-code expression controlling which HTTP errors retry/fail over.
+    #[serde(default = "default_retryable_status_codes")]
+    pub retryable_status_codes: String,
     #[serde(default)]
     pub app_configs: HashMap<String, GatewayAppConfig>,
     /// Priority lists of provider IDs for failover mode per CLI.
@@ -91,6 +94,10 @@ fn default_false() -> bool {
     false
 }
 
+fn default_retryable_status_codes() -> String {
+    crate::gateway::retryable_status::default_retryable_status_codes_compact()
+}
+
 impl Default for GatewaySettings {
     fn default() -> Self {
         Self {
@@ -103,6 +110,7 @@ impl Default for GatewaySettings {
             streaming_idle_timeout_secs: DEFAULT_STREAMING_IDLE_TIMEOUT_SECS,
             non_streaming_timeout_secs: DEFAULT_NON_STREAMING_TIMEOUT_SECS,
             failover_enabled: false,
+            retryable_status_codes: default_retryable_status_codes(),
             app_configs: HashMap::new(),
             failover_priorities: HashMap::new(),
             takeover_apps: HashMap::new(),

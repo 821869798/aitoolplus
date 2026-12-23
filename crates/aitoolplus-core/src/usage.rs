@@ -315,8 +315,8 @@ impl UsageDb {
         .map_err(|e| format!("打开使用统计数据库失败: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        let _ = conn.pragma_update(None, "cache_size", -32000);
-        let _ = conn.pragma_update(None, "mmap_size", 268_435_456_i64);
+        let _ = conn.pragma_update(None, "cache_size", -4000);
+        let _ = conn.pragma_update(None, "mmap_size", 33_554_432_i64);
         Ok(conn)
     }
 

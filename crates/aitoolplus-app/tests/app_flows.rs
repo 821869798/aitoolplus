@@ -2238,6 +2238,13 @@ fn mcp_full_lifecycle_crud_drawer_import_and_real_tool_sync() {
         docs_matches[0]["server_config"]["url"],
         "https://mcp.example.com/v2/sse"
     );
+    let claude_after_json_import: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
+    assert_eq!(
+        claude_after_json_import["mcpServers"]["remote-docs"]["url"],
+        "https://mcp.example.com/v2/sse",
+        "JSON-imported server should sync to default selected Claude Code tool"
+    );
 
     // 3. Add stdio server via modal & verify real ~/.claude.json write
     app.press("id:mcp-add").unwrap();
@@ -2345,4 +2352,413 @@ fn mcp_full_lifecycle_crud_drawer_import_and_real_tool_sync() {
         claude_after_delete["mcpServers"].get("git-tools").is_none(),
         "deleting managed MCP server must remove it from ~/.claude.json: {claude_after_delete}"
     );
+}
+
+#[test]
+fn gateway_settings_retryable_status_and_failover_reorder() {
+    let env = TempEnv::new("gw-settings-retryable");
+    let appdata = env.dir.join("appdata");
+    std::fs::create_dir_all(&appdata).unwrap();
+    let iso = "2026-12-23T00:00:00Z";
+    std::fs::write(
+        appdata.join("store.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "tools": {
+                "claude_code": {
+                    "providers": [
+                        {
+                            "id": "prov-a",
+                            "name": "Alpha",
+                            "category": "custom",
+                            "settings_config": "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://a.example.com\",\"ANTHROPIC_AUTH_TOKEN\":\"sk-a\"}}",
+                            "is_applied": true,
+                            "is_disabled": false,
+                            "sort_index": 0,
+                            "created_at": iso,
+                            "updated_at": iso
+                        },
+                        {
+                            "id": "prov-b",
+                            "name": "Beta",
+                            "category": "custom",
+                            "settings_config": "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://b.example.com\",\"ANTHROPIC_AUTH_TOKEN\":\"sk-b\"}}",
+                            "is_applied": false,
+                            "is_disabled": false,
+                            "sort_index": 1,
+                            "created_at": iso,
+                            "updated_at": iso
+                        }
+                    ]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Seed a gateway request log entry with TTFT & failover to verify audit table + detail modal
+    let paths = aitoolplus_core::Paths::new(env.dir.join("home"), appdata.clone());
+    aitoolplus_core::gateway::RequestLogStore::record(
+        &paths,
+        &aitoolplus_core::gateway::GatewayRequestLogDetail {
+            id: "req-ui-1".into(),
+            summary: aitoolplus_core::gateway::GatewayRequestLogSummary {
+                id: "req-ui-1".into(),
+                timestamp: 1_766_448_000,
+                cli_key: "claude".into(),
+                route_name: "/anthropic/v1/messages".into(),
+                provider_id: "prov-b".into(),
+                provider_name: "Beta".into(),
+                model: "claude-sonnet-5-very-long-model-name-check".into(),
+                status_code: 200,
+                duration_ms: 420,
+                first_token_ms: Some(35),
+                input_tokens: 100,
+                output_tokens: 50,
+                total_tokens: 150,
+                cost: 0.0,
+                is_streaming: true,
+                failover: true,
+                error_category: None,
+            },
+            inbound_headers: vec![],
+            inbound_body: Some("{\"model\":\"claude-sonnet-5\"}".into()),
+            upstream_url: "https://b.example.com/v1/messages".into(),
+            upstream_headers: vec![],
+            upstream_body: Some("{\"model\":\"claude-sonnet-5\"}".into()),
+            upstream_status_code: Some(200),
+            upstream_response_body: Some("{\"ok\":true}".into()),
+            client_response_body: Some("{\"ok\":true}".into()),
+            attempts: vec![],
+        },
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-gateway").unwrap();
+    app.wait_for("id:gw-tab-3").unwrap();
+    app.press("id:gw-tab-3").unwrap();
+    app.wait_for("id:gw-port-input").unwrap();
+    app.wait_for("id:gw-port-save").unwrap();
+    app.wait_for("id:gw-retryable-status-input").unwrap();
+    app.wait_for("id:gw-retryable-status-save").unwrap();
+    app.wait_for("id:gw-retryable-status-reset").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "gw-settings-retryable");
+
+    // 0. Port validation & save
+    app.clear("id:gw-port-input").unwrap();
+    app.type_text("id:gw-port-input", "80").unwrap();
+    app.press("id:gw-port-save").unwrap();
+    let mut saw_port_err = false;
+    for _ in 0..40 {
+        if app.screen().texts().iter().any(|t| t.contains("监听端口无效")) {
+            saw_port_err = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(saw_port_err, "expected invalid port toast, got: {:?}", app.screen().texts());
+    app.clear("id:gw-port-input").unwrap();
+    app.type_text("id:gw-port-input", "15888").unwrap();
+    app.press("id:gw-port-save").unwrap();
+    let gw_settings_path = appdata.join("gateway").join("settings.json");
+    let mut saved_port = 0u64;
+    for _ in 0..40 {
+        if let Ok(raw) = std::fs::read_to_string(&gw_settings_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(p) = val["port"].as_u64()
+        {
+            saved_port = p;
+            if saved_port == 15888 {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(saved_port, 15888);
+
+    // 1. Invalid format shows error toast and does not corrupt gateway.json
+    app.clear("id:gw-retryable-status-input").unwrap();
+    app.type_text("id:gw-retryable-status-input", "abc").unwrap();
+    app.press("id:gw-retryable-status-save").unwrap();
+    let mut saw_err = false;
+    for _ in 0..40 {
+        if app.screen().texts().iter().any(|t| t.contains("可重试状态码格式无效")) {
+            saw_err = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(saw_err, "expected invalid retryable status toast, got: {:?}", app.screen().texts());
+
+    // 2. Valid range saves via explicit Save button and persists to gateway.json
+    app.clear("id:gw-retryable-status-input").unwrap();
+    app.type_text("id:gw-retryable-status-input", "429, 500-503, 502").unwrap();
+    app.press("id:gw-retryable-status-save").unwrap();
+    let gw_settings_path = appdata.join("gateway").join("settings.json");
+    let mut saved_codes = String::new();
+    for _ in 0..40 {
+        if let Ok(raw) = std::fs::read_to_string(&gw_settings_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(codes) = val["retryable_status_codes"].as_str()
+        {
+            saved_codes = codes.to_owned();
+            if saved_codes == "429,500-503" {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(saved_codes, "429,500-503");
+
+    // 3. Reset restores default compact expression
+    app.press("id:gw-retryable-status-reset").unwrap();
+    let mut reset_codes = String::new();
+    for _ in 0..40 {
+        if let Ok(raw) = std::fs::read_to_string(&gw_settings_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(codes) = val["retryable_status_codes"].as_str()
+        {
+            reset_codes = codes.to_owned();
+            if reset_codes == "400-404,408,429,500-599" {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(reset_codes, "400-404,408,429,500-599");
+
+    // 4. Failover tab shows Alpha (P0) and Beta (P1), promoting Beta updates failover_priorities
+    app.press("id:gw-tab-1").unwrap();
+    app.wait_for("id:gw-failover-row-claude-prov-a").unwrap();
+    app.wait_for("id:gw-failover-row-claude-prov-b").unwrap();
+    app.press("id:gw-failover-row-claude-prov-b >> text:设为 P0").unwrap();
+    let mut first_id = String::new();
+    for _ in 0..40 {
+        if let Ok(raw) = std::fs::read_to_string(&gw_settings_path)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(id) = val["failover_priorities"]["claude"][0].as_str()
+        {
+            first_id = id.to_owned();
+            if first_id == "prov-b" {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(first_id, "prov-b");
+
+    // 5. Requests tab renders all columns cleanly and detail modal shows TTFT + Failover badges
+    app.press("id:gw-tab-2").unwrap();
+    app.wait_for("text:查看详情").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "gw-requests-table");
+    app.press("text:查看详情").unwrap();
+    app.wait_for("id:gw-request-detail-dialog").unwrap();
+    app.wait_for("text:首字 35 ms").unwrap();
+    app.wait_for("text:已故障转移").unwrap();
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:gw-request-detail-dialog", Duration::from_secs(3))
+        .unwrap();
+}
+
+#[test]
+fn mcp_sync_error_surfacing_quoted_args_and_10_tool_card() {
+    let env = TempEnv::new("mcp-errors-and-args");
+    let appdata = env.dir.join("appdata");
+    std::fs::create_dir_all(&appdata).unwrap();
+    let all_tools = vec![
+        "claude_code",
+        "claude_desktop",
+        "codex",
+        "opencode",
+        "openclaw",
+        "pi",
+        "grok",
+        "kimi",
+        "mcode",
+        "hermes",
+    ];
+    std::fs::write(
+        appdata.join("store.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "mcp": {
+                "servers": [
+                    {
+                        "id": "ten-tools-srv",
+                        "name": "TenTools",
+                        "type": "stdio",
+                        "server_config": {
+                            "command": "node",
+                            "args": ["C:\\Program Files\\My App\\index.js", "--flag"]
+                        },
+                        "enabled_tools": all_tools,
+                        "management_enabled": true,
+                        "created_at": 1700000000000i64,
+                        "updated_at": 1700000000000i64
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-mcp").unwrap();
+    app.wait_for("id:mcp-card-ten-tools-srv").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "mcp-10-tool-card");
+
+    // 1. Add SSE server with Pi enabled via modal -> must surface sync error toast + drawer error!
+    app.press("id:mcp-add").unwrap();
+    app.wait_for("id:mcp-edit-dialog").unwrap();
+    app.type_text("id:mcp-input-name", "sse-pi-test").unwrap();
+    app.press("id:mcp-type-tab-2").unwrap();
+    app.wait_for("id:mcp-input-url").unwrap();
+    app.type_text("id:mcp-input-url", "https://mcp.example.com/sse").unwrap();
+    app.press("id:mcp-edit-dialog >> text:Pi").unwrap();
+    app.press("id:mcp-dlg-save").unwrap();
+    app.wait_for_gone("id:mcp-edit-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    let mut saw_sync_err_toast = false;
+    for _ in 0..40 {
+        if app.screen().texts().iter().any(|t| t.contains("同步失败") && t.contains("Pi")) {
+            saw_sync_err_toast = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_sync_err_toast,
+        "expected Pi SSE sync error toast, got: {:?}",
+        app.screen().texts()
+    );
+
+    // Open drawer for sse-pi-test and confirm the per-tool error text is visible
+    app.press("text:sse-pi-test").unwrap();
+    app.wait_for("id:mcp-drawer").unwrap();
+    app.wait_for("id:mcp-drawer-err-pi").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "mcp-drawer-pi-err");
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:mcp-drawer", Duration::from_secs(3))
+        .unwrap();
+
+    // 2. Edit TenTools -> quoted Windows path arg round-trips intact without splitting on spaces
+    app.press("id:mcp-card-ten-tools-srv >> label:Edit MCP server").unwrap();
+    app.wait_for("id:mcp-edit-dialog").unwrap();
+    app.press("id:mcp-dlg-save").unwrap();
+    app.wait_for_gone("id:mcp-edit-dialog", Duration::from_secs(3))
+        .unwrap();
+    let store_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(appdata.join("store.json")).unwrap()).unwrap();
+    let ten = store_val["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "ten-tools-srv")
+        .unwrap();
+    let args: Vec<&str> = ten["server_config"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(args, vec![r"C:\Program Files\My App\index.js", "--flag"]);
+
+    // 3. Paused management shows warning banner inside drawer and JSON code view never overflows
+    app.press("id:mcp-mgmt-switch-ten-tools-srv").unwrap();
+    app.press("text:TenTools").unwrap();
+    app.wait_for("id:mcp-drawer").unwrap();
+    app.wait_for("id:mcp-drawer-paused-banner").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "mcp-drawer-paused");
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:mcp-drawer", Duration::from_secs(3))
+        .unwrap();
+}
+
+#[test]
+fn large_text_skill_drawer_preview_and_runtime_file_guard() {
+    let env = TempEnv::new("large-text-guards");
+    let home = env.dir.join("home");
+    let appdata = env.dir.join("appdata");
+    let skill_dir = appdata.join("skills").join("huge-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+
+    // Seed a ~32 KB SKILL.md document
+    let mut huge_md = String::from("---\nname: huge-skill\ndescription: Large markdown doc\n---\n\n# Huge Skill\n\n");
+    for i in 0..400 {
+        huge_md.push_str(&format!("- Line {i}: The quick brown fox jumps over the lazy dog 0123456789.\n"));
+    }
+    huge_md.push_str("\nEND_OF_HUGE_SKILL_MARKER\n");
+    std::fs::write(skill_dir.join("SKILL.md"), &huge_md).unwrap();
+
+    // Seed a >260 KB runtime config file (~/.claude/settings.json)
+    let huge_settings = format!("{{\"blob\":\"{}\"}}", "x".repeat(270 * 1024));
+    std::fs::write(claude_dir.join("settings.json"), huge_settings).unwrap();
+
+    let store_json = serde_json::json!({
+        "schema_version": 1,
+        "skills": {
+            "settings": { "central_repo_path": appdata.join("skills").display().to_string() },
+            "skills": [
+                {
+                    "id": "huge-skill",
+                    "name": "Huge Skill",
+                    "description": "Large markdown preview test",
+                    "sourceType": "local",
+                    "centralPath": "huge-skill",
+                    "sortIndex": 0,
+                    "managementEnabled": true,
+                    "enabledTools": ["claude_code"],
+                    "createdAt": 1700000000000i64,
+                    "updatedAt": 1700000000000i64
+                }
+            ]
+        }
+    });
+    std::fs::write(
+        appdata.join("store.json"),
+        serde_json::to_string_pretty(&store_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+
+    // 1. Skills detail drawer previews first 20 KB, keeps tool toggle snappy, and expands on demand
+    app.press("id:nav-skills").unwrap();
+    app.wait_for("id:skill-card-huge-skill").unwrap();
+    app.press("id:skill-card-huge-skill").unwrap();
+    app.wait_for("id:skill-detail-dialog").unwrap();
+    app.wait_for("id:skill-drawer-show-full-doc").unwrap();
+    assert!(
+        !app.screen().texts().iter().any(|t| t.contains("END_OF_HUGE_SKILL_MARKER")),
+        "large SKILL.md should start in 20 KB preview mode"
+    );
+    app.press("id:skill-drawer-tool-claude_code").unwrap();
+    app.press("id:skill-drawer-show-full-doc").unwrap();
+    app.wait_for("text:收起为预览").unwrap();
+    assert!(
+        app.screen().texts().iter().any(|t| t.contains("END_OF_HUGE_SKILL_MARKER")),
+        "expected full SKILL.md marker after expanding preview"
+    );
+    assert_no_horizontal_overflow(&app, 1180.0, "huge-skill-drawer");
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:skill-detail-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    // 2. Runtime config file > 256 KB shows warning banner instead of freezing multiline textarea
+    app.press("id:nav-claude_code").unwrap();
+    app.wait_for("id:tool-tab-2").unwrap();
+    app.press("id:tool-tab-2").unwrap();
+    app.wait_for("text:编辑").unwrap();
+    app.press("text:编辑").unwrap();
+    app.wait_for("id:runtime-edit-dialog").unwrap();
+    app.wait_for("id:runtime-edit-too-large-banner").unwrap();
+    app.press("text:取消").unwrap();
+    app.wait_for_gone("id:runtime-edit-dialog", Duration::from_secs(3))
+        .unwrap();
 }
