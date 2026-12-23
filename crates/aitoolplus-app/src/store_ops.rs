@@ -1484,7 +1484,8 @@ impl AppStore {
                     db_store.replace(Some(db));
                     app.usage_last_sync_epoch.set(Some(chrono::Local::now().timestamp()));
                     let on_usage = untracked(|| app.page()) == Page::Usage;
-                    let missing_summary = app.usage_summary.with_untracked(Option::is_none);
+                    let missing_summary = app.usage_summary.with_untracked(Option::is_none)
+                        && !app.usage_refreshing.get_untracked();
                     if notify_toast || (on_usage && (r.imported > 0 || missing_summary)) {
                         app.refresh_usage();
                     } else if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty)

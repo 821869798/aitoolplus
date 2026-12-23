@@ -2492,29 +2492,40 @@ mod tests {
         assert_eq!(info.current_version, "0.0.1");
         assert!(compare_versions(&info.latest_version, "0.0.1").is_gt());
 
-        let asset = best_asset(&info).expect("asset found");
-        if cfg!(windows) {
-            assert_eq!(asset.name, "aitoolplus-windows-x86_64.zip");
-        }
-
-        // Now test forcing installer mode
-        unsafe {
-            std::env::remove_var("AITOOLPLUS_FORCE_PORTABLE");
-            std::env::set_var("AITOOLPLUS_FORCE_INSTALLER", "1");
-        }
-        let installer_asset = best_asset(&info).expect("installer asset found");
-        if cfg!(windows) {
+        if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            let mac_asset = best_asset_for_target(&info, false, "macos", "aarch64")
+                .expect("macos arm64 asset found");
             assert!(
-                installer_asset.name == "aitoolplus-windows-x64-setup.exe"
-                    || installer_asset.name == "aitoolplus-setup.exe",
-                "unexpected installer asset name: {}",
-                installer_asset.name
+                mac_asset.name.contains("arm64") || mac_asset.name.contains("aarch64"),
+                "unexpected macOS arm64 asset name: {}",
+                mac_asset.name
             );
+        } else {
+            let asset = best_asset(&info).expect("asset found");
+            if cfg!(windows) {
+                assert_eq!(asset.name, "aitoolplus-windows-x86_64.zip");
+            }
+
+            // Now test forcing installer mode
+            unsafe {
+                std::env::remove_var("AITOOLPLUS_FORCE_PORTABLE");
+                std::env::set_var("AITOOLPLUS_FORCE_INSTALLER", "1");
+            }
+            let installer_asset = best_asset(&info).expect("installer asset found");
+            if cfg!(windows) {
+                assert!(
+                    installer_asset.name == "aitoolplus-windows-x64-setup.exe"
+                        || installer_asset.name == "aitoolplus-setup.exe",
+                    "unexpected installer asset name: {}",
+                    installer_asset.name
+                );
+            }
         }
 
         // Clean up environment variables
         unsafe {
             std::env::remove_var("AITOOLPLUS_CURRENT_VERSION");
+            std::env::remove_var("AITOOLPLUS_FORCE_PORTABLE");
             std::env::remove_var("AITOOLPLUS_FORCE_INSTALLER");
         }
     }

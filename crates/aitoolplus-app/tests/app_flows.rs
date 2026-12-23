@@ -38,6 +38,7 @@ impl TempEnv {
         let _ = std::fs::create_dir_all(&appdata);
         let mut settings = aitoolplus_core::settings::AppSettings::default();
         settings.language = aitoolplus_core::settings::Language::Zh;
+        settings.usage_models_dev_auto_sync = false;
         settings.save(&appdata.join("settings.json")).unwrap();
         // SAFETY: guarded by `ENV_LOCK` so tests run sequentially when mutating env.
         unsafe {
@@ -663,6 +664,7 @@ fn usage_page_seeded_plot_ranges_and_subtabs() {
     let mut app = start_desktop(1180.0, 760.0);
     app.press("id:nav-usage").unwrap();
     app.wait_for("id:usage-chart-card").unwrap();
+    let _ = app.wait_for_gone("text:同步中…", Duration::from_secs(5));
     app.wait_for("id:usage-provider-filter").unwrap();
     app.wait_for("id:usage-model-filter").unwrap();
     assert!(
@@ -1944,6 +1946,7 @@ fn usage_sidebar_today_widget_and_drawer_toggle() {
     app.wait_for("id:sidebar-today-usage").unwrap();
     app.press("id:sidebar-today-usage").unwrap();
     app.wait_for("id:usage-chart-card").unwrap();
+    let _ = app.wait_for_gone("text:同步中…", Duration::from_secs(5));
 
     // Open request detail drawer and verify reasoning_effort + pricing marks surface
     app.wait_for("id:usage-log-row-0").unwrap();
