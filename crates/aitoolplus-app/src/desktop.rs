@@ -31,7 +31,7 @@ pub fn start_background_loops(app: AppStore) {
 
     // Reopen listener (macOS Dock/Finder reopen or second launch on Windows/Linux).
     on_reopen(move || {
-        app.set_window_open(true);
+        app.show_main_window();
     });
 
     // Cold-start deep link arguments (e.g. `aitoolplus://`, `aitoolbox://`, `ccswitch://`).
@@ -66,7 +66,7 @@ pub fn start_background_loops(app: AppStore) {
                     app.handle_deep_link(arg);
                 }
             }
-            app.set_window_open(true);
+            app.show_main_window();
         }
     });
 
@@ -194,12 +194,12 @@ pub type TrayKey = (
     Vec<(ToolId, Vec<(String, String, bool)>)>,
 );
 
-/// Rebuild and install the native system tray menu only when its effective
-/// `(language, enabled providers)` state actually changed.
-pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
-    if !os().is_desktop() {
-        return;
-    }
+/// Compute the effective tray state key `(language, enabled providers)`.
+/// Use inside `computed(...)` so the tray `effect` only re-runs when the key
+/// actually changes — `nsh_core::element::desktop::set_tray` registers a
+/// cleanup on its owning effect that wipes all tray handlers when re-run, so
+/// an early-return inside the effect would leave a dead tray icon!
+pub fn compute_tray_key(app: AppStore) -> TrayKey {
     let snapshot = app.with_store(|store| {
         let mut groups = Vec::new();
         for tool in ToolId::ALL {
@@ -215,16 +215,20 @@ pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
         }
         groups
     });
-    let key: TrayKey = (app.language(), snapshot.clone());
-    if prev_key.with(|k| k.as_ref() == Some(&key)) {
+    (app.language(), snapshot)
+}
+
+/// Unconditionally build and install the native system tray menu for `key`.
+pub fn install_tray(app: AppStore, key: TrayKey) {
+    if !os().is_desktop() {
         return;
     }
-    prev_key.replace(Some(key));
+    let (_lang, snapshot) = key;
 
     let mut items = vec![
         MenuItem::new(app.raw("打开 AI ToolPlus", "Open AI ToolPlus").to_string()).on_select(
             move || {
-                app.set_window_open(true);
+                app.show_main_window();
             },
         ),
     ];
@@ -239,7 +243,7 @@ pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
                         .checked(applied)
                         .on_select(move || {
                             app.apply_provider(tool, &id);
-                            app.set_window_open(true);
+                            app.show_main_window();
                         })
                 })
                 .collect();
@@ -268,7 +272,7 @@ pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
     #[cfg(not(target_os = "macos"))]
     {
         set_tray(tray_item.on_click(move |_| {
-            app.set_window_open(true);
+            app.show_main_window();
         }));
     }
 }

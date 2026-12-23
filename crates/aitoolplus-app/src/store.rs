@@ -1767,6 +1767,7 @@ pub struct AppStore {
     tool_tab: Signal<ToolTab>,
     settings_tab: Signal<SettingsTab>,
     window_open: Signal<bool>,
+    main_window_ref: Stored<Option<nsh_core::element::desktop::WindowRef>>,
     toast: Signal<Option<ToastMessage>>,
     toast_seq: Stored<u64>,
     toast_task: Stored<Option<Spawned<()>>>,
@@ -2038,6 +2039,7 @@ impl AppStore {
             tool_tab: signal(ToolTab::Providers),
             settings_tab: signal(SettingsTab::General),
             window_open: signal(true),
+            main_window_ref: stored(None),
             toast: signal(None),
             toast_seq: stored(0),
             toast_task: stored(None),
@@ -2242,6 +2244,22 @@ impl AppStore {
 
     pub fn set_window_open(&self, open: bool) {
         self.window_open.set(open);
+    }
+
+    pub fn set_main_window_ref(&self, wr: Option<nsh_core::element::desktop::WindowRef>) {
+        self.main_window_ref.replace(wr);
+    }
+
+    /// Reopen the main window and bring it to the front even if it was already
+    /// open (e.g. minimized or behind another window).
+    pub fn show_main_window(&self) {
+        self.window_open.set(true);
+        self.main_window_ref.with(|slot| {
+            if let Some(wr) = slot.as_ref() {
+                wr.show();
+                wr.focus();
+            }
+        });
     }
 
     pub fn page(&self) -> Page {
@@ -2569,7 +2587,7 @@ impl AppStore {
             Ok((tool, name)) => {
                 self.persist_store();
                 self.navigate(Page::Tool(tool));
-                self.set_window_open(true);
+                self.show_main_window();
                 self.show_toast(
                     self.raw(
                         &format!("已导入供应商 {name}"),
@@ -2579,7 +2597,7 @@ impl AppStore {
                 );
             }
             Err(err) => {
-                self.set_window_open(true);
+                self.show_main_window();
                 self.show_toast(err, true);
             }
         }

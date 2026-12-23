@@ -1834,6 +1834,84 @@ fn derived_settings_signals_sync_without_spurious_notifications() {
 }
 
 #[test]
+fn tray_key_memo_skips_unrelated_store_writes_and_window_reopens() {
+    use nsh_core::prelude::*;
+
+    let _env = TempEnv::new("tray-key-memo");
+
+    #[component]
+    fn TrayMemoProbe() -> impl IntoElement {
+        let store = aitoolplus_app::store::AppStore::load();
+        let tray_runs = signal(0u32);
+        let tray_key = nsh_core::element::computed(move || {
+            aitoolplus_app::desktop::compute_tray_key(store)
+        });
+        effect(move || {
+            let _ = tray_key.get();
+            tray_runs.update(|n| *n += 1);
+        });
+        view()
+            .child(
+                text(move || {
+                    let prompts = store.with_store(|s| {
+                        s.tool(aitoolplus_core::ToolId::ClaudeCode).prompts.len()
+                    });
+                    format!(
+                        "TRAY:{}:OPEN:{}:PROMPTS:{prompts}",
+                        tray_runs.get(),
+                        store.window_open().get()
+                    )
+                })
+                .test_id("state"),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-unrelated")
+                    .on_press(move || {
+                        store.prompt_dialog.set(Some(aitoolplus_app::store::PromptDialogDraft {
+                            editing_id: None,
+                            tool: aitoolplus_core::ToolId::ClaudeCode,
+                            name: "Unrelated Prompt".into(),
+                            content: "hello".into(),
+                        }));
+                        store.save_prompt_draft();
+                    })
+                    .child(text("UNRELATED")),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-hide")
+                    .on_press(move || {
+                        store.update_settings(|s| s.minimize_to_tray_on_close = true);
+                        store.handle_window_close_press();
+                    })
+                    .child(text("HIDE")),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-reopen")
+                    .on_press(move || store.show_main_window())
+                    .child(text("REOPEN")),
+            )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<TrayMemoProbe>());
+    cfg.viewport = Size::new(Points(400.0), Points(300.0));
+    let mut app = Headless::start(cfg).expect("headless start failed");
+    app.wait_for("TRAY:1:OPEN:true:PROMPTS:0").unwrap();
+
+    // Unrelated store write must NOT re-run the tray effect (which would run set_tray cleanup).
+    app.press("id:btn-unrelated").unwrap();
+    app.wait_for("TRAY:1:OPEN:true:PROMPTS:1").unwrap();
+
+    // Closing to tray hides window, and show_main_window() reopens it cleanly.
+    app.press("id:btn-hide").unwrap();
+    app.wait_for("TRAY:1:OPEN:false:PROMPTS:1").unwrap();
+    app.press("id:btn-reopen").unwrap();
+    app.wait_for("TRAY:1:OPEN:true:PROMPTS:1").unwrap();
+}
+
+#[test]
 fn usage_sidebar_today_widget_and_drawer_toggle() {
     let env = TempEnv::new("usage-sidebar-today");
     let paths = aitoolplus_core::Paths::new(env.dir.join("home"), env.dir.join("appdata"));

@@ -4,7 +4,7 @@
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod config_watch;
-mod desktop;
+pub mod desktop;
 mod i18n;
 pub mod nsh_update;
 mod pages;
@@ -34,9 +34,10 @@ pub fn App() -> impl IntoElement {
     set_color_scheme(mode_to_appearance(initial_mode));
     provide_context(app);
 
-    let last_tray_key = stored(None);
+    let tray_key = nsh_core::element::computed(move || desktop::compute_tray_key(app));
     effect(move || {
-        desktop::sync_tray(app, last_tray_key);
+        let key = tray_key.get();
+        desktop::install_tray(app, key);
     });
     effect(move || {
         desktop::sync_app_menu(app);
@@ -66,6 +67,9 @@ pub fn App() -> impl IntoElement {
         .attributes(attrs)
         .on_close_press(move |_| app.handle_window_close_press())
         .content(move || {
+            let wr = nsh_core::element::desktop::current_window();
+            app.set_main_window_ref(Some(wr));
+            cleanup(move || app.set_main_window_ref(None));
             view()
                 .flex_1()
                 .bg(move || theme().background)
