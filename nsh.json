@@ -1,0 +1,26 @@
+{
+  "name": "AI ToolPlus",
+  "id": "com.unifan.aitoolplus",
+  "version": "0.3.0",
+  "rust": "crates/aitoolplus-app",
+  "root": "App",
+  "theme": "theme.json",
+  "icon": "assets/aitoolplus_icon.png",
+  "appearance": "system",
+  "singleInstance": true,
+  "schemes": ["aitoolplus", "aitoolbox", "ccswitch"],
+  "window": {
+    "defaultSize": {
+      "width": 1180,
+      "height": 760
+    }
+  },
+  "capabilities": {
+    "application": true,
+    "windows": true,
+    "clipboard": true,
+    "openUrl": {
+      "schemes": ["https", "http"]
+    }
+  }
+}

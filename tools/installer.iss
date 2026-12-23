@@ -12,7 +12,7 @@
 #endif
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.2.14"
+#define MyAppVersion "0.3.0"
 #endif
 
 #ifndef MyAppPublisher
@@ -54,7 +54,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\dist
 OutputBaseFilename={#MyOutputFilename}
-SetupIconFile=..\crates\aitoolplus\assets\{#MyAppIcoName}
+SetupIconFile=..\assets\aitoolplus_icon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -70,7 +70,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\crates\aitoolplus\assets\{#MyAppIcoName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\aitoolplus_icon.ico"; DestDir: "{app}"; DestName: "{#MyAppIcoName}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppFullName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppIcoName}"
@@ -97,6 +97,12 @@ Root: HKA; Subkey: "Software\Classes\aitoolbox"; ValueType: string; ValueName: "
 Root: HKA; Subkey: "Software\Classes\aitoolbox"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\aitoolbox\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppIcoName},0"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\aitoolbox\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
+
+; 5. 注册 URL Protocol: ccswitch:// (兼容 cc-switch 深链协议)
+Root: HKA; Subkey: "Software\Classes\ccswitch"; ValueType: string; ValueName: ""; ValueData: "URL:AI ToolPlus Protocol"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ccswitch"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ccswitch\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppIcoName},0"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ccswitch\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppFullName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

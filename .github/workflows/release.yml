@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (e.g. v0.1.24)'
+        description: 'Release Tag (e.g. v0.3.0)'
         required: true
-        default: 'v0.1.24'
+        default: 'v0.3.0'
 
 permissions:
   contents: write
@@ -100,7 +100,7 @@ jobs:
 
       - name: Compile Release Binary
         shell: pwsh
-        run: cargo build --release -p aitoolplus
+        run: cargo build --release -p aitoolplus-app
 
       - name: Package Inno Setup Installer and Portable Archive
         shell: pwsh
@@ -149,7 +149,7 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Compile Release Binary
-        run: cargo build --release -p aitoolplus --target aarch64-apple-darwin
+        run: cargo build --release -p aitoolplus-app --target aarch64-apple-darwin
 
       - name: Package macOS .app & .dmg
         env:
@@ -203,7 +203,7 @@ jobs:
             libzstd-dev libvulkan1 rpm
 
       - name: Compile Release Binary
-        run: cargo build --release -p aitoolplus --target ${{ matrix.target }}
+        run: cargo build --release -p aitoolplus-app --target ${{ matrix.target }}
 
       - name: Package Linux .tar.gz, .deb & .rpm
         env:

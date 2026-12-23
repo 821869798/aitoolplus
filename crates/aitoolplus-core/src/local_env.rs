@@ -251,7 +251,13 @@ pub fn tool_ids() -> Vec<&'static str> {
 }
 
 pub fn check_all() -> Vec<ToolStatus> {
-    TOOLS.iter().map(check_one).collect()
+    std::thread::scope(|s| {
+        let handles: Vec<_> = TOOLS
+            .iter()
+            .map(|tool| s.spawn(move || check_one(tool)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }
 
 pub fn check_one_id(id: &str) -> Option<ToolStatus> {
@@ -323,6 +329,68 @@ fn check_one(tool: &ToolSpec) -> ToolStatus {
     }
 }
 
+pub(crate) fn locate_cli_binary(id: &str) -> Option<PathBuf> {
+    let env_key = format!("AITOOLPLUS_CLI_{}", id.to_ascii_uppercase());
+    if let Ok(raw) = std::env::var(&env_key) {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(p) = resolve_on_path(id) {
+        return Some(p);
+    }
+    if let Some(p) = find_fallback(id) {
+        return Some(p);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home = PathBuf::from(home);
+        let extra: Vec<PathBuf> = match id {
+            "claude" => vec![
+                home.join(".claude").join("local").join("claude.exe"),
+                home.join(".claude").join("local").join("claude"),
+                home.join(".local").join("bin").join("claude.exe"),
+                home.join(".local").join("bin").join("claude"),
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("claude")
+                    .join("claude.exe"),
+            ],
+            "grok" => vec![
+                home.join(".grok").join("bin").join("grok.exe"),
+                home.join(".grok").join("bin").join("grok"),
+                home.join(".local").join("bin").join("grok.exe"),
+            ],
+            "agy" => vec![
+                home.join(".local").join("bin").join("agy.exe"),
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("antigravity")
+                    .join("agy.exe"),
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("antigravity-cli")
+                    .join("agy.exe"),
+            ],
+            _ => Vec::new(),
+        };
+        for cand in extra {
+            if cand.is_file() && !is_windows_apps_alias(&cand) {
+                #[cfg(windows)]
+                let preferred =
+                    windows_runnable_sibling_for_extensionless_tool(&cand).unwrap_or(cand);
+                #[cfg(not(windows))]
+                let preferred = cand;
+                return Some(preferred);
+            }
+        }
+    }
+    None
+}
+
 fn find_fallback(id: &str) -> Option<PathBuf> {
     for dir in fallback_dirs() {
         for candidate in executable_candidates(id, &dir) {
@@ -383,15 +451,20 @@ fn resolve_on_path(id: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn is_windows_command_script(path: &Path) -> bool {
+pub(crate) fn is_windows_command_script(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
         .unwrap_or(false)
 }
 
+#[cfg(not(windows))]
+pub(crate) fn is_windows_command_script(_path: &Path) -> bool {
+    false
+}
+
 #[cfg(windows)]
-fn windows_shell_compatible_path(path: &Path) -> PathBuf {
+pub(crate) fn windows_shell_compatible_path(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{unc}"))
@@ -403,7 +476,7 @@ fn windows_shell_compatible_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn windows_shell_compatible_path(path: &Path) -> PathBuf {
+pub(crate) fn windows_shell_compatible_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
@@ -531,8 +604,24 @@ fn fallback_dirs() -> Vec<PathBuf> {
     if let Ok(appdata) = std::env::var("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("npm"));
     }
+    if let Ok(pnpm_home) = std::env::var("PNPM_HOME")
+        && !pnpm_home.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(pnpm_home.trim()));
+    }
+    if let Ok(volta_home) = std::env::var("VOLTA_HOME")
+        && !volta_home.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(volta_home.trim()).join("bin"));
+    }
+    if let Ok(bun_install) = std::env::var("BUN_INSTALL")
+        && !bun_install.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(bun_install.trim()).join("bin"));
+    }
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let local = PathBuf::from(local);
+        dirs.push(local.join("mise").join("shims"));
         dirs.push(local.join("pnpm"));
         dirs.push(local.join("Volta").join("bin"));
         dirs.push(local.join("Programs").join("claude"));
@@ -544,8 +633,14 @@ fn fallback_dirs() -> Vec<PathBuf> {
                 .join("bin"),
         );
     }
+    if let Ok(scoop) = std::env::var("SCOOP")
+        && !scoop.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(scoop.trim()).join("shims"));
+    }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = Path::new(&home);
+        dirs.push(home.join("scoop").join("shims"));
         dirs.push(home.join(".local").join("bin"));
         dirs.push(home.join(".bun").join("bin"));
         dirs.push(home.join(".minimax-code"));

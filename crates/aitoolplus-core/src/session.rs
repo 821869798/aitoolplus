@@ -1550,15 +1550,77 @@ fn parse_claude_desktop_session(meta_path: &Path) -> Option<SessionMeta> {
 fn scan_jsonl_generic(root: &Path, tool: ToolId, limit: usize) -> Vec<SessionMeta> {
     let mut files = vec![];
     collect_jsonl(root, &mut files);
-    files.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
+    // Cache mtime once per file to avoid O(N log N) metadata syscalls during sort.
+    let mut stamped: Vec<(i64, PathBuf)> = files
+        .into_iter()
+        .map(|p| (modified_ms(&p), p))
+        .collect();
+    stamped.sort_unstable_by_key(|(ts, _)| std::cmp::Reverse(*ts));
     if limit != usize::MAX {
-        files.truncate(limit.saturating_mul(3));
+        stamped.truncate(limit.saturating_mul(3));
     }
     let provider = tool.key().to_string();
-    files
-        .into_iter()
-        .filter_map(|path| parse_jsonl_meta(&path, &provider, tool))
-        .collect()
+    let max_threads = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4);
+
+    let mut out = Vec::with_capacity(if limit == usize::MAX {
+        stamped.len()
+    } else {
+        limit.min(stamped.len())
+    });
+    let mut offset = 0usize;
+    while offset < stamped.len() && out.len() < limit {
+        let remaining = if limit == usize::MAX {
+            stamped.len() - offset
+        } else {
+            (limit - out.len()).saturating_add(16)
+        };
+        let end = (offset + remaining).min(stamped.len());
+        let slice = &stamped[offset..end];
+        offset = end;
+
+        if slice.len() > 16 && max_threads > 1 {
+            let chunk_size = slice.len().div_ceil(max_threads);
+            let parsed: Vec<Option<SessionMeta>> = std::thread::scope(|s| {
+                let handles: Vec<_> = slice
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        let prov = provider.as_str();
+                        s.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|(_, path)| parse_jsonl_meta(path, prov, tool))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                let mut merged = Vec::with_capacity(slice.len());
+                for h in handles {
+                    if let Ok(mut part) = h.join() {
+                        merged.append(&mut part);
+                    }
+                }
+                merged
+            });
+            for meta in parsed.into_iter().flatten() {
+                out.push(meta);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        } else {
+            for (_, path) in slice {
+                if let Some(meta) = parse_jsonl_meta(path, &provider, tool) {
+                    out.push(meta);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1858,9 +1920,12 @@ fn read_head_tail_lines(
     tail_n: usize,
 ) -> std::io::Result<(Vec<String>, Vec<String>)> {
     use std::fs::File;
-    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
-    let file = File::open(path)?;
+    const HEAD_MAX_BYTES: u64 = 131_072;
+    const TAIL_MAX_BYTES: u64 = 24_576;
+
+    let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
 
     if file_len < 32_768 {
@@ -1872,13 +1937,19 @@ fn read_head_tail_lines(
         return Ok((head, tail));
     }
 
-    let reader = BufReader::new(file);
-    let head: Vec<String> = reader.lines().take(head_n).map_while(Result::ok).collect();
+    let mut head_bytes = Vec::with_capacity(HEAD_MAX_BYTES.min(file_len) as usize);
+    (&mut file).take(HEAD_MAX_BYTES).read_to_end(&mut head_bytes)?;
+    let head_str = String::from_utf8_lossy(&head_bytes);
+    let head: Vec<String> = head_str
+        .lines()
+        .take(head_n)
+        .map(str::to_owned)
+        .collect();
 
-    let seek_pos = file_len.saturating_sub(32_768);
-    let mut tail_file = File::open(path)?;
-    tail_file.seek(SeekFrom::Start(seek_pos))?;
-    let tail_reader = BufReader::new(tail_file);
+    // Reuse the open file handle for the tail read instead of opening the file twice.
+    let seek_pos = file_len.saturating_sub(TAIL_MAX_BYTES);
+    file.seek(SeekFrom::Start(seek_pos))?;
+    let tail_reader = BufReader::new(file);
     let all_tail: Vec<String> = tail_reader.lines().map_while(Result::ok).collect();
 
     let skip_first = if seek_pos > 0 { 1 } else { 0 };
@@ -1890,7 +1961,7 @@ fn read_head_tail_lines(
 }
 
 fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<SessionMeta> {
-    let (head, tail) = read_head_tail_lines(path, 80, 80).ok()?;
+    let (head, tail) = read_head_tail_lines(path, 40, 40).ok()?;
 
     let mut first_user: Option<String> = None;
     let mut latest_session_name: Option<String> = None;
@@ -1902,7 +1973,10 @@ fn parse_jsonl_meta(path: &Path, provider: &str, tool: ToolId) -> Option<Session
 
     for line in head.iter().chain(tail.iter()) {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.len() > 131_072 {
+            continue;
+        }
+        if first_user.is_some() && trimmed.len() > 65_536 {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {

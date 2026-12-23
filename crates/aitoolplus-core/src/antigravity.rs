@@ -4767,7 +4767,7 @@ pub fn scan_antigravity_sessions(home: &Path, limit: usize) -> Vec<AntigravitySe
     // 1. Scan Antigravity CLI sessions
     let cli_dir = gemini_dir.join("antigravity-cli");
     if cli_dir.is_dir() {
-        scan_cli_sessions(&cli_dir, &mut sessions);
+        scan_cli_sessions(&cli_dir, limit, &mut sessions);
     }
 
     // 2. Scan Antigravity App (~/.gemini/antigravity) and legacy IDE (~/.gemini/antigravity-ide) sessions
@@ -4915,14 +4915,14 @@ fn first_user_snippet_from_log(path: &Path) -> (String, Option<i64>, Option<Stri
     let Ok(file) = std::fs::File::open(path) else {
         return (title, ts, ws);
     };
-    use std::io::BufRead;
-    let reader = std::io::BufReader::new(file);
+    use std::io::{BufRead, Read};
+    let reader = std::io::BufReader::new(file.take(65_536));
     for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
         if idx >= 40 {
             break;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.len() > 32_768 {
             continue;
         }
         let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
@@ -4954,7 +4954,7 @@ fn first_user_snippet_from_log(path: &Path) -> (String, Option<i64>, Option<Stri
     (title, ts, ws)
 }
 
-fn scan_cli_sessions(cli_dir: &Path, out: &mut Vec<AntigravitySessionMeta>) {
+fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySessionMeta>) {
     use std::collections::HashMap;
     use std::io::BufRead;
 
@@ -4992,8 +4992,10 @@ fn scan_cli_sessions(cli_dir: &Path, out: &mut Vec<AntigravitySessionMeta>) {
 
     let mut summaries = read_antigravity_summaries(cli_dir);
 
-    // Scan brain directory
+    // Pass 1: collect cheap metadata only and keep top-K newest brain dirs.
     let brain_dir = cli_dir.join("brain");
+    let mut candidates: Vec<(i64, String, PathBuf, Option<i64>, Option<String>, String, Option<AntigravitySummaryRow>)> =
+        Vec::new();
     if let Ok(entries) = std::fs::read_dir(&brain_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -5004,30 +5006,10 @@ fn scan_cli_sessions(cli_dir: &Path, out: &mut Vec<AntigravitySessionMeta>) {
             if !valid_antigravity_session_id(&cid) {
                 continue;
             }
-            let source_path = resolve_brain_source_path(&path).unwrap_or_else(|| path.clone());
-
             let (mut ts, mut ws, prompt) = history_map
                 .remove(&cid)
                 .unwrap_or_else(|| (None, None, String::new()));
             let summary_row = summaries.remove(&cid);
-
-            let mut title = summary_row
-                .as_ref()
-                .map(|r| r.title.clone())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| {
-                    if !prompt.is_empty() {
-                        clean_antigravity_snippet(&prompt)
-                    } else {
-                        String::new()
-                    }
-                });
-            let mut preview = summary_row
-                .as_ref()
-                .map(|r| r.preview.clone())
-                .filter(|p| !p.is_empty())
-                .unwrap_or_default();
-
             if let Some(row) = &summary_row {
                 if ws.is_none() {
                     ws = row.project_dir.clone();
@@ -5036,53 +5018,81 @@ fn scan_cli_sessions(cli_dir: &Path, out: &mut Vec<AntigravitySessionMeta>) {
                     ts = row.last_active_at;
                 }
             }
-
-            // If title/ts missing, inspect transcript log header
-            if (title.is_empty() || ts.is_none()) && source_path.is_file() {
-                let (log_title, log_ts, log_ws) = first_user_snippet_from_log(&source_path);
-                if title.is_empty() {
-                    title = log_title;
-                }
-                if ts.is_none() {
-                    ts = log_ts;
-                }
-                if ws.is_none() {
-                    ws = log_ws;
-                }
-            }
-
-            // Fallback timestamp: source/directory mtime
-            if ts.is_none() {
-                let meta_res = source_path.metadata().or_else(|_| entry.metadata());
-                if let Ok(meta) = meta_res {
-                    if let Ok(mtime) = meta.modified() {
-                        let duration = mtime
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default();
-                        ts = Some(duration.as_millis() as i64);
-                    }
-                }
-            }
-
-            if title.is_empty() {
-                title = format!("CLI Session {}", if cid.len() >= 8 { &cid[..8] } else { &cid });
-            }
-            if preview.is_empty() {
-                preview = title.clone();
-            }
-
-            out.push(AntigravitySessionMeta {
-                session_id: cid.clone(),
-                source: "cli".into(),
-                title,
-                preview,
-                project_dir: ws,
-                last_active_at: ts,
-                step_count: 0,
-                source_path: source_path.to_string_lossy().to_string(),
-                resume_command: Some(format!("agy --conversation={cid}")),
+            let ts_hint = ts.unwrap_or_else(|| {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
             });
+            candidates.push((ts_hint, cid, path, ts, ws, prompt, summary_row));
         }
+    }
+
+    candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+    if limit != usize::MAX {
+        candidates.truncate(limit.saturating_add(32));
+    }
+
+    // Pass 2: resolve transcript source path & read headers only for top-K candidates.
+    for (ts_hint, cid, path, mut ts, mut ws, prompt, summary_row) in candidates {
+        let source_path = resolve_brain_source_path(&path).unwrap_or_else(|| path.clone());
+
+        let mut title = summary_row
+            .as_ref()
+            .map(|r| r.title.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                if !prompt.is_empty() {
+                    clean_antigravity_snippet(&prompt)
+                } else {
+                    String::new()
+                }
+            });
+        let mut preview = summary_row
+            .as_ref()
+            .map(|r| r.preview.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_default();
+
+        // If title/ts missing, inspect bounded transcript log header.
+        if (title.is_empty() || ts.is_none()) && source_path.is_file() {
+            let (log_title, log_ts, log_ws) = first_user_snippet_from_log(&source_path);
+            if title.is_empty() {
+                title = log_title;
+            }
+            if ts.is_none() {
+                ts = log_ts;
+            }
+            if ws.is_none() {
+                ws = log_ws;
+            }
+        }
+
+        if ts.is_none() && ts_hint > 0 {
+            ts = Some(ts_hint);
+        }
+
+        if title.is_empty() {
+            title = format!("CLI Session {}", if cid.len() >= 8 { &cid[..8] } else { &cid });
+        }
+        if preview.is_empty() {
+            preview = title.clone();
+        }
+
+        out.push(AntigravitySessionMeta {
+            session_id: cid.clone(),
+            source: "cli".into(),
+            title,
+            preview,
+            project_dir: ws,
+            last_active_at: ts,
+            step_count: 0,
+            source_path: source_path.to_string_lossy().to_string(),
+            resume_command: Some(format!("agy --conversation={cid}")),
+        });
     }
 
     // Any remaining items in history_map without brain folder

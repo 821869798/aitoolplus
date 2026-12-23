@@ -486,6 +486,16 @@ impl UsageDb {
             [],
         );
 
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_zero_cost ON proxy_request_logs(model, request_model, pricing_model) WHERE COALESCE(CAST(total_cost_usd AS REAL), 0) <= 0",
+            [],
+        );
+
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_status_created_at ON proxy_request_logs(status_code, created_at DESC)",
+            [],
+        );
+
         let _ = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS usage_daily_cache (
                 day TEXT NOT NULL,

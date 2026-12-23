@@ -1,0 +1,366 @@
+//! Native system tray wiring through NSH's built-in desktop tray API.
+
+use std::time::Duration;
+
+use aitoolplus_core::ToolId;
+use aitoolplus_core::antigravity;
+use aitoolplus_core::providers;
+use nsh_core::desktop::MenuRole;
+use nsh_core::element::desktop::{
+    MenuItem, launch, launch_at_login, on_reopen, set_application_menu, set_tray, tray,
+};
+use nsh_core::platform::Os;
+use nsh_core::prelude::*;
+
+use crate::store::{AppStore, Page};
+
+/// Start decoupled background timers, OS reopen/deep-link listeners, login-item sync,
+/// external config watcher, and startup auto-update check.
+/// No-op on headless/non-desktop targets so automated tests exit immediately.
+pub fn start_background_loops(app: AppStore) {
+    if !os().is_desktop() {
+        return;
+    }
+
+    nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::Explicit);
+
+    // Reopen listener (macOS Dock/Finder reopen or second launch on Windows/Linux).
+    on_reopen(move || {
+        app.set_window_open(true);
+    });
+
+    // Cold-start deep link arguments (e.g. `aitoolplus://`, `aitoolbox://`, `ccswitch://`).
+    let launch_args = launch().args;
+    let initial_args: Vec<String> = if launch_args.is_empty() {
+        std::env::args().skip(1).collect()
+    } else {
+        launch_args
+    };
+    for arg in initial_args {
+        if AppStore::is_supported_deep_link(&arg) {
+            app.handle_deep_link(&arg);
+            break;
+        }
+    }
+
+    // Live URL-scheme deep link listener.
+    app.spawn_app(async move {
+        loop {
+            let url = nsh_core::element::next_url_scheme_open().await;
+            app.handle_deep_link(&url);
+        }
+    });
+
+    // Single-instance second-launch listener (Windows/Linux).
+    #[cfg(not(target_os = "macos"))]
+    app.spawn_app(async move {
+        loop {
+            let inst = nsh_core::element::next_second_instance().await;
+            for arg in &inst.args {
+                if AppStore::is_supported_deep_link(arg) {
+                    app.handle_deep_link(arg);
+                }
+            }
+            app.set_window_open(true);
+        }
+    });
+
+    // One-shot login-item state sync (reflects system Settings when enabled in OS).
+    app.spawn_app(async move {
+        let os_enabled = launch_at_login().await;
+        if os_enabled {
+            let cur = app.with_settings(|s| s.start_with_system);
+            if !cur {
+                app.update_settings(|s| s.start_with_system = true);
+            }
+        }
+    });
+
+    // External CLI runtime config file watcher (throttled when hidden, instant catch-up on reopen).
+    let watch = crate::config_watch::start(app);
+
+    // Zero-side-effect visibility transition hook: release only already-closed buffers and
+    // ask the OS to reclaim idle working-set / heap pages after hiding to the tray.
+    let prev_open = stored(true);
+    effect(move || {
+        let open = app.window_open().get();
+        let was_open = prev_open.replace(open);
+        if was_open == open {
+            return;
+        }
+        if !open {
+            app.release_hidden_transient_buffers();
+            app.spawn_app(async move {
+                timer(Duration::from_millis(150)).await;
+                if !app.window_open().get_untracked() {
+                    let _ = blocking(trim_process_memory).await;
+                }
+            });
+        } else {
+            watch.check_now(app);
+        }
+    });
+
+    // Silent startup auto-update check (delayed 5s so initial paint stays instant).
+    app.spawn_app(async move {
+        timer(Duration::from_secs(5)).await;
+        let (enabled, last_check) = app.with_settings(|s| {
+            (
+                s.auto_update_check_enabled,
+                s.last_update_check_time.clone(),
+            )
+        });
+        if enabled
+            && aitoolplus_core::updater::is_auto_update_check_due_duration(
+                last_check.as_deref(),
+                chrono::Utc::now(),
+                aitoolplus_core::updater::AutoUpdateSchedule::production().check_interval,
+            )
+        {
+            app.check_updates();
+        }
+    });
+
+    // 10s Antigravity CLI-lock enforcement loop (silent zero-network keyring guard)
+    spawn(async move {
+        loop {
+            timer(Duration::from_secs(10)).await;
+            let (locked, locked_id) = app.with_settings(|s| {
+                (
+                    s.antigravity_lock_cli,
+                    s.antigravity_locked_cli_account_id.clone(),
+                )
+            });
+            if !locked {
+                continue;
+            }
+            let Some(target_id) = locked_id.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let paths = app.paths();
+            let _ = blocking(move || {
+                let st = antigravity::load_store(&paths.app_data);
+                let _ = antigravity::enforce_locked_cli_keyring(&paths.home, &st, &target_id);
+            })
+            .await;
+        }
+    });
+
+    // 60s periodic maintenance loop (Antigravity auto-refresh tick)
+    spawn(async move {
+        let mut elapsed_mins: u32 = 0;
+        loop {
+            timer(Duration::from_secs(60)).await;
+            elapsed_mins = elapsed_mins.saturating_add(1);
+            let (auto_refresh, interval_mins) = app.with_settings(|s| {
+                (
+                    s.antigravity_auto_refresh,
+                    s.antigravity_refresh_interval_minutes.max(1),
+                )
+            });
+            if auto_refresh && elapsed_mins >= interval_mins {
+                elapsed_mins = 0;
+                if app.ag_loaded.get_untracked() && !app.ag_refreshing_all.get_untracked() {
+                    app.refresh_all_antigravity();
+                }
+            }
+        }
+    });
+}
+
+pub type TrayKey = (
+    aitoolplus_core::settings::Language,
+    Vec<(ToolId, Vec<(String, String, bool)>)>,
+);
+
+/// Rebuild and install the native system tray menu only when its effective
+/// `(language, enabled providers)` state actually changed.
+pub fn sync_tray(app: AppStore, prev_key: Stored<Option<TrayKey>>) {
+    if !os().is_desktop() {
+        return;
+    }
+    let snapshot = app.with_store(|store| {
+        let mut groups = Vec::new();
+        for tool in ToolId::ALL {
+            let list = providers::list(&store.tool(tool).providers);
+            let active_items: Vec<(String, String, bool)> = list
+                .into_iter()
+                .filter(|p| !p.is_disabled)
+                .map(|p| (p.id, p.name, p.is_applied))
+                .collect();
+            if !active_items.is_empty() {
+                groups.push((tool, active_items));
+            }
+        }
+        groups
+    });
+    let key: TrayKey = (app.language(), snapshot.clone());
+    if prev_key.with(|k| k.as_ref() == Some(&key)) {
+        return;
+    }
+    prev_key.replace(Some(key));
+
+    let mut items = vec![
+        MenuItem::new(app.raw("打开 AI ToolPlus", "Open AI ToolPlus").to_string()).on_select(
+            move || {
+                app.set_window_open(true);
+            },
+        ),
+    ];
+
+    if !snapshot.is_empty() {
+        items.push(MenuItem::separator());
+        for (tool, providers_list) in snapshot {
+            let submenu_items: Vec<MenuItem> = providers_list
+                .into_iter()
+                .map(|(id, name, applied)| {
+                    MenuItem::new(name)
+                        .checked(applied)
+                        .on_select(move || {
+                            app.apply_provider(tool, &id);
+                            app.set_window_open(true);
+                        })
+                })
+                .collect();
+            let label = app.tool_name(tool).to_string();
+            items.push(MenuItem::submenu(label, submenu_items));
+        }
+    }
+
+    items.push(MenuItem::separator());
+    items.push(
+        MenuItem::new(app.raw("退出 AI ToolPlus", "Quit AI ToolPlus").to_string()).on_select(
+            move || {
+                app.cleanup_and_quit();
+            },
+        ),
+    );
+
+    let tray_item = tray()
+        .icon(crate::ui::icons::tray_icon())
+        .tooltip("AI ToolPlus")
+        .menu(items);
+    #[cfg(target_os = "macos")]
+    {
+        set_tray(tray_item);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        set_tray(tray_item.on_click(move |_| {
+            app.set_window_open(true);
+        }));
+    }
+}
+
+/// Install or refresh the native desktop application menu with standard HIG shortcuts.
+pub fn sync_app_menu(app: AppStore) {
+    if !os().is_desktop() {
+        return;
+    }
+    let _lang = app.language();
+
+    let mut app_items = vec![
+        MenuItem::new(app.raw("设置…", "Settings…").to_string())
+            .shortcut("mod+,")
+            .on_select(move || app.navigate(Page::Settings)),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Hide),
+    ];
+    if os() == Os::MacOs {
+        app_items.push(MenuItem::role(MenuRole::HideOthers));
+        app_items.push(MenuItem::role(MenuRole::ShowAll));
+    }
+    app_items.push(MenuItem::separator());
+    app_items.push(
+        MenuItem::new(app.raw("退出 AI ToolPlus", "Quit AI ToolPlus").to_string())
+            .shortcut("mod+q")
+            .on_select(move || app.cleanup_and_quit()),
+    );
+
+    let edit_items = vec![
+        MenuItem::role(MenuRole::Undo),
+        MenuItem::role(MenuRole::Redo),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Cut),
+        MenuItem::role(MenuRole::Copy),
+        MenuItem::role(MenuRole::Paste),
+        MenuItem::role(MenuRole::SelectAll),
+    ];
+
+    let view_items = vec![
+        MenuItem::new(app.raw("切换侧边栏", "Toggle Sidebar").to_string())
+            .shortcut("mod+b")
+            .on_select(move || app.toggle_sidebar()),
+        MenuItem::new(app.raw("刷新当前页", "Refresh").to_string())
+            .shortcut("mod+r")
+            .on_select(move || app.refresh_current_page()),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::ToggleFullScreen),
+    ];
+
+    let window_items = vec![
+        MenuItem::role(MenuRole::Minimize),
+        MenuItem::role(MenuRole::Zoom),
+        MenuItem::separator(),
+        MenuItem::role(MenuRole::Close),
+    ];
+
+    set_application_menu(vec![
+        MenuItem::submenu("AI ToolPlus", app_items),
+        MenuItem::submenu(app.raw("编辑", "Edit").to_string(), edit_items),
+        MenuItem::submenu(app.raw("视图", "View").to_string(), view_items),
+        MenuItem::submenu(app.raw("窗口", "Window").to_string(), window_items),
+    ]);
+}
+
+/// Hint the OS allocator / virtual memory manager to reclaim unused idle pages
+/// after hiding to the system tray. Zero extra crate dependencies and zero state loss.
+pub fn trim_process_memory() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn SetProcessWorkingSetSize(
+                h_process: *mut core::ffi::c_void,
+                dw_minimum_working_set_size: usize,
+                dw_maximum_working_set_size: usize,
+            ) -> i32;
+        }
+        // SAFETY: passing the current-process pseudo-handle with (usize::MAX, usize::MAX)
+        // asks Windows to empty the process working set without altering hard quotas.
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: passing NULL relieves idle pages across all registered malloc zones.
+        unsafe {
+            let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> core::ffi::c_int;
+        }
+        // SAFETY: releases free top-of-heap memory back to the kernel.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_process_memory_is_safe() {
+        trim_process_memory();
+    }
+}

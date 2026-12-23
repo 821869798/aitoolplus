@@ -26,6 +26,7 @@ pub mod mcp;
 pub mod opencode_addons;
 pub mod paths;
 pub mod pi_extensions;
+pub mod plugin_manager;
 pub mod pi_pages;
 pub mod pi_runtime;
 pub mod presets;

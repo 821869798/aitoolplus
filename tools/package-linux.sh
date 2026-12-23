@@ -106,7 +106,7 @@ Architecture: $DEB_ARCH
 Maintainer: aitoolplus contributors <https://github.com/821869798/aitoolplus>
 Depends: libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libzstd1, libssl3 | libssl3t64
 Homepage: https://github.com/821869798/aitoolplus
-Description: Native GPU-accelerated AI coding assistant workbench on GPUI
+Description: Native desktop AI coding assistant workbench
  Manage Claude Code, Codex, Gemini CLI, Pi, Grok, OpenCode, MCP servers,
  skills, sessions, and Antigravity multi-account quotas in a pure Rust app.
 EOF
@@ -146,7 +146,7 @@ if command -v rpmbuild >/dev/null 2>&1; then
 Name:           aitoolplus
 Version:        $RPM_VERSION
 Release:        1%{?dist}
-Summary:        Native GPU-accelerated AI coding assistant workbench on GPUI
+Summary:        Native desktop AI coding assistant workbench
 License:        GPL-3.0-or-later
 URL:            https://github.com/821869798/aitoolplus
 AutoReqProv:    no

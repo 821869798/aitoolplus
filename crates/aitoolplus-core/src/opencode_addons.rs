@@ -349,6 +349,235 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     std::fs::rename(temp, path).map_err(|e| e.to_string())
 }
 
+const OMO_CANONICAL_PLUGIN: &str = "oh-my-openagent";
+const OMO_LEGACY_PLUGIN: &str = "oh-my-opencode";
+const OMO_SLIM_PLUGIN: &str = "oh-my-opencode-slim";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodePluginItem {
+    pub name: String,
+    pub has_options: bool,
+}
+
+pub fn opencode_config_json_path(paths: &Paths) -> PathBuf {
+    paths.tool_root(ToolId::OpenCode).join("opencode.json")
+}
+
+pub fn opencode_plugins_dir(paths: &Paths) -> PathBuf {
+    paths.tool_root(ToolId::OpenCode).join("plugins")
+}
+
+fn opencode_version_sep_index(name: &str) -> Option<usize> {
+    let idx = name.rfind('@')?;
+    if idx == 0 {
+        return None;
+    }
+    let suffix = &name[idx + 1..];
+    let lower = suffix.to_ascii_lowercase();
+    let is_tag = matches!(
+        lower.as_str(),
+        "latest" | "next" | "beta" | "alpha" | "rc" | "canary"
+    );
+    let is_ver = lower.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '^' | '~' | '*' | '>' | '<' | '='));
+    (is_tag || is_ver).then_some(idx)
+}
+
+pub fn opencode_plugin_package_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(scope_sep) = trimmed.starts_with('@').then(|| trimmed.find('/')).flatten() {
+        if let Some(ver_idx) = opencode_version_sep_index(trimmed)
+            && ver_idx > scope_sep
+        {
+            return trimmed[..ver_idx].to_string();
+        }
+        return trimmed.to_string();
+    }
+    if let Some(ver_idx) = opencode_version_sep_index(trimmed) {
+        return trimmed[..ver_idx].to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn canonicalize_opencode_plugin_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let pkg = opencode_plugin_package_name(trimmed);
+    if pkg == OMO_LEGACY_PLUGIN {
+        format!("{OMO_CANONICAL_PLUGIN}{}", &trimmed[pkg.len()..])
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn canonical_omo_family(name: &str) -> Option<&'static str> {
+    let pkg = opencode_plugin_package_name(name);
+    if pkg == OMO_CANONICAL_PLUGIN || pkg == OMO_LEGACY_PLUGIN {
+        Some(OMO_CANONICAL_PLUGIN)
+    } else if pkg == OMO_SLIM_PLUGIN {
+        Some(OMO_SLIM_PLUGIN)
+    } else {
+        None
+    }
+}
+
+pub fn is_opencode_plugin_equivalent(left: &str, right: &str) -> bool {
+    let l = canonicalize_opencode_plugin_name(left);
+    let r = canonicalize_opencode_plugin_name(right);
+    match (canonical_omo_family(&l), canonical_omo_family(&r)) {
+        (Some(lf), Some(rf)) => lf == rf,
+        _ => l == r,
+    }
+}
+
+pub fn is_opencode_plugin_mutually_exclusive(a: &str, b: &str) -> bool {
+    matches!(
+        (canonical_omo_family(a), canonical_omo_family(b)),
+        (Some(OMO_CANONICAL_PLUGIN), Some(OMO_SLIM_PLUGIN))
+            | (Some(OMO_SLIM_PLUGIN), Some(OMO_CANONICAL_PLUGIN))
+    )
+}
+
+fn entry_plugin_name(entry: &Value) -> Option<&str> {
+    match entry {
+        Value::String(s) => Some(s.as_str()),
+        Value::Array(arr) => arr.first().and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn read_opencode_json(path: &Path) -> Result<Value, String> {
+    if !path.is_file() {
+        return Ok(serde_json::json!({}));
+    }
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    serde_json::from_str::<Value>(&raw)
+        .or_else(|_| json5::from_str::<Value>(&raw))
+        .map_err(|e| format!("解析 {} 失败: {e}", path.display()))
+}
+
+fn extract_opencode_plugin_items(doc: &Value) -> Vec<OpenCodePluginItem> {
+    let Some(arr) = doc.get("plugin").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|entry| match entry {
+            Value::String(s) if !s.trim().is_empty() => Some(OpenCodePluginItem {
+                name: s.trim().to_string(),
+                has_options: false,
+            }),
+            Value::Array(items) => {
+                let name = items.first().and_then(Value::as_str)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(OpenCodePluginItem {
+                    name: name.to_string(),
+                    has_options: items.len() > 1 && !items[1].is_null(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn list_opencode_plugins(paths: &Paths) -> Result<Vec<OpenCodePluginItem>, String> {
+    let path = opencode_config_json_path(paths);
+    let doc = read_opencode_json(&path)?;
+    Ok(extract_opencode_plugin_items(&doc))
+}
+
+pub fn add_opencode_plugin(paths: &Paths, raw_name: &str) -> Result<Vec<OpenCodePluginItem>, String> {
+    let target = canonicalize_opencode_plugin_name(raw_name);
+    if target.is_empty() {
+        return list_opencode_plugins(paths);
+    }
+    let path = opencode_config_json_path(paths);
+    let mut doc = read_opencode_json(&path)?;
+    let Some(root) = doc.as_object_mut() else {
+        return Err("opencode.json 根节点必须是对象".into());
+    };
+    let mut list = root
+        .get("plugin")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    // Remove mutually exclusive counterpart (oh-my-openagent vs oh-my-opencode-slim)
+    list.retain(|entry| {
+        entry_plugin_name(entry)
+            .is_none_or(|n| !is_opencode_plugin_mutually_exclusive(n, &target))
+    });
+
+    let target_has_ver = opencode_plugin_package_name(&target) != target;
+    let mut merged = false;
+    for entry in &mut list {
+        let Some(existing_name) = entry_plugin_name(entry).map(String::from) else {
+            continue;
+        };
+        if is_opencode_plugin_equivalent(&existing_name, &target) {
+            let existing_has_ver = opencode_plugin_package_name(&existing_name) != existing_name;
+            let next_name = if target_has_ver || !existing_has_ver {
+                target.clone()
+            } else {
+                canonicalize_opencode_plugin_name(&existing_name)
+            };
+            match entry {
+                Value::Array(items) if !items.is_empty() => {
+                    items[0] = Value::String(next_name);
+                }
+                _ => {
+                    *entry = Value::String(next_name);
+                }
+            }
+            merged = true;
+            break;
+        }
+    }
+    if !merged {
+        list.push(Value::String(target));
+    }
+
+    root.insert("plugin".into(), Value::Array(list));
+    write_json_atomic(&path, &doc)?;
+    Ok(extract_opencode_plugin_items(&doc))
+}
+
+pub fn remove_opencode_plugin(paths: &Paths, name: &str) -> Result<Vec<OpenCodePluginItem>, String> {
+    let target = name.trim();
+    if target.is_empty() {
+        return list_opencode_plugins(paths);
+    }
+    let path = opencode_config_json_path(paths);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let mut doc = read_opencode_json(&path)?;
+    let Some(root) = doc.as_object_mut() else {
+        return Err("opencode.json 根节点必须是对象".into());
+    };
+    let Some(mut list) = root.get("plugin").and_then(Value::as_array).cloned() else {
+        return Ok(Vec::new());
+    };
+    let before = list.len();
+    list.retain(|entry| {
+        entry_plugin_name(entry).is_none_or(|n| !is_opencode_plugin_equivalent(n, target))
+    });
+    if list.len() != before {
+        if list.is_empty() {
+            root.remove("plugin");
+        } else {
+            root.insert("plugin".into(), Value::Array(list));
+        }
+        write_json_atomic(&path, &doc)?;
+    }
+    Ok(extract_opencode_plugin_items(&doc))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +627,61 @@ mod tests {
         assert!(config["council"].get("master").is_none());
         assert_eq!(config["council"]["unknown"], true);
         assert_eq!(config["agents"]["coder"]["model"][1], "m2");
+    }
+
+    #[test]
+    fn opencode_plugin_array_handles_tuples_canonicalization_and_exclusivity() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("data"));
+        let cfg = opencode_config_json_path(&paths);
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cfg,
+            serde_json::json!({
+                "theme": "dark",
+                "plugin": [
+                    ["oh-my-opencode", {"agents": {"coder": "fast"}}],
+                    "@scope/helper@1.0.0"
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            canonicalize_opencode_plugin_name("oh-my-opencode@latest"),
+            "oh-my-openagent@latest"
+        );
+        assert_eq!(
+            opencode_plugin_package_name("@scope/helper@1.0.0"),
+            "@scope/helper"
+        );
+
+        let initial = list_opencode_plugins(&paths).unwrap();
+        assert_eq!(initial.len(), 2);
+        assert!(initial[0].has_options);
+
+        // Adding oh-my-openagent@latest upgrades the legacy tuple in place and keeps options
+        let after_upgrade = add_opencode_plugin(&paths, "oh-my-openagent@latest").unwrap();
+        assert_eq!(after_upgrade.len(), 2);
+        assert_eq!(after_upgrade[0].name, "oh-my-openagent@latest");
+        assert!(after_upgrade[0].has_options);
+        let raw_doc: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(raw_doc["plugin"][0][1]["agents"]["coder"], "fast");
+        assert_eq!(raw_doc["theme"], "dark");
+
+        // Adding oh-my-opencode-slim@latest removes mutually exclusive oh-my-openagent
+        let after_slim = add_opencode_plugin(&paths, "oh-my-opencode-slim@latest").unwrap();
+        assert_eq!(after_slim.len(), 2);
+        assert!(after_slim.iter().any(|p| p.name == "oh-my-opencode-slim@latest"));
+        assert!(!after_slim.iter().any(|p| p.name.contains("oh-my-openagent")));
+
+        // Removing all plugins removes the `plugin` key while preserving unrelated config
+        remove_opencode_plugin(&paths, "@scope/helper@1.0.0").unwrap();
+        let after_rm = remove_opencode_plugin(&paths, "oh-my-opencode-slim").unwrap();
+        assert!(after_rm.is_empty());
+        let final_doc: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(final_doc.get("plugin").is_none());
+        assert_eq!(final_doc["theme"], "dark");
     }
 }
