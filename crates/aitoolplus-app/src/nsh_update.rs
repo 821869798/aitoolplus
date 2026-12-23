@@ -29,6 +29,7 @@ pub struct NshSignedAsset {
 pub struct CheckedUpdate {
     pub info: UpdateInfo,
     pub nsh_signed: Option<NshSignedAsset>,
+    pub source: Option<String>,
 }
 
 /// Match Inno Setup uninstaller files (`unins000.exe`, `.dat`, `.msg`) that
@@ -151,26 +152,21 @@ pub fn can_install_via_nsh() -> bool {
     }
 }
 
+/// Return ordered `(route_label, url)` candidates for `nsh-latest.json`.
+pub fn ordered_manifest_routes(
+    mirror: UpdateMirror,
+    custom_prefix: &str,
+) -> Vec<(String, String)> {
+    mirror.ordered_routes(GITHUB_NSH_MANIFEST_URL, custom_prefix)
+}
+
 /// Return ordered candidate URLs for `nsh-latest.json` according to mirror preference.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ordered_manifest_urls(mirror: UpdateMirror, custom_prefix: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    let custom = custom_prefix.trim().trim_end_matches('/');
-    if custom.starts_with("https://") {
-        urls.push(format!("{custom}/{GITHUB_NSH_MANIFEST_URL}"));
-    }
-    let gh_com = format!("{MIRROR_GH_PROXY_COM}{GITHUB_NSH_MANIFEST_URL}");
-    let gh_org = format!("{MIRROR_GH_PROXY_ORG}{GITHUB_NSH_MANIFEST_URL}");
-    let official = GITHUB_NSH_MANIFEST_URL.to_owned();
-    let ordered = match mirror {
-        UpdateMirror::GhProxy => [gh_com, gh_org, official],
-        UpdateMirror::Official => [official, gh_com, gh_org],
-    };
-    for u in ordered {
-        if !urls.contains(&u) {
-            urls.push(u);
-        }
-    }
-    urls
+    ordered_manifest_routes(mirror, custom_prefix)
+        .into_iter()
+        .map(|(_, url)| url)
+        .collect()
 }
 
 fn strip_known_mirror_prefix(url: &str, custom_prefix: &str) -> String {
@@ -226,10 +222,12 @@ pub fn check_latest_with_nsh_or_fallback(
     // Downloads, Scoop, or debug builds) must receive their native elevated/single-file
     // asset from `latest.json` instead of a `-nsh` archive.
     if !can_install_via_nsh() {
-        let info = updater::check_latest_with_mirror(current_version, mirror, custom_prefix)?;
+        let (info, source) =
+            updater::check_latest_with_mirror_and_source(current_version, mirror, custom_prefix)?;
         return Ok(CheckedUpdate {
             info,
             nsh_signed: None,
+            source: Some(source),
         });
     }
 
@@ -242,7 +240,7 @@ pub fn check_latest_with_nsh_or_fallback(
     let mut saw_sig_or_manifest_err: Option<String> = None;
     let mut last_err: Option<String> = None;
 
-    for manifest_url in ordered_manifest_urls(mirror, custom_prefix) {
+    for (route_label, manifest_url) in ordered_manifest_routes(mirror, custom_prefix) {
         let manifest_bytes = match updater::fetch_url_bytes(&manifest_url, MAX_MANIFEST_BYTES) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
@@ -310,6 +308,7 @@ pub fn check_latest_with_nsh_or_fallback(
                         size: avail.size,
                         filename,
                     }),
+                    source: Some(route_label),
                 });
             }
             Ok(None) => {
@@ -324,6 +323,7 @@ pub fn check_latest_with_nsh_or_fallback(
                         assets: Vec::new(),
                     },
                     nsh_signed: None,
+                    source: Some(route_label),
                 });
             }
             Err(e) => {
@@ -338,10 +338,12 @@ pub fn check_latest_with_nsh_or_fallback(
         return Err(err);
     }
     if saw_404 {
-        let info = updater::check_latest_with_mirror(current_version, mirror, custom_prefix)?;
+        let (info, source) =
+            updater::check_latest_with_mirror_and_source(current_version, mirror, custom_prefix)?;
         return Ok(CheckedUpdate {
             info,
             nsh_signed: None,
+            source: Some(source),
         });
     }
     Err(last_err.unwrap_or_else(|| "update check failed".to_owned()))

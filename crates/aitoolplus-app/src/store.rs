@@ -1791,6 +1791,7 @@ pub struct AppStore {
     pub local_env_busy: Signal<Option<String>>,
     pub update_checking: Signal<bool>,
     pub update_status: Signal<Option<String>>,
+    pub update_source: Signal<Option<String>>,
     pub update_info: Signal<Option<aitoolplus_core::updater::UpdateInfo>>,
     pub update_phase: Signal<UpdatePhase>,
     pub update_progress: Signal<Option<(u64, Option<u64>)>>,
@@ -2064,6 +2065,7 @@ impl AppStore {
             local_env_busy: signal(None),
             update_checking: signal(false),
             update_status: signal(None),
+            update_source: signal(None),
             update_info: signal_with(None, SignalEquals::Never),
             update_phase: signal(UpdatePhase::Idle),
             update_progress: signal(None),
@@ -3885,6 +3887,7 @@ impl AppStore {
                     )
                 {
                     let v = checked.info.latest_version.clone();
+                    self.update_source.set(checked.source);
                     self.update_nsh_asset.replace(checked.nsh_signed);
                     self.update_info.set(Some(checked.info));
                     self.update_phase.set(UpdatePhase::Available);
@@ -3911,6 +3914,7 @@ impl AppStore {
         self.update_checking.set(true);
         self.update_phase.set(UpdatePhase::Checking);
         self.update_error.set(None);
+        self.update_source.set(None);
         self.update_progress.set(None);
         self.update_downloaded_path.set(None);
         self.update_nsh_asset.replace(None);
@@ -3918,6 +3922,7 @@ impl AppStore {
         let phase_sig = self.update_phase;
         let error_sig = self.update_error;
         let status_sig = self.update_status;
+        let source_sig = self.update_source;
         let info_sig = self.update_info;
         let nsh_asset_slot = self.update_nsh_asset;
         let (mirror, custom_mirror) = self.with_settings(|s| {
@@ -3946,6 +3951,7 @@ impl AppStore {
                         s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
                     });
                     let v = checked.info.latest_version.clone();
+                    source_sig.set(checked.source);
                     nsh_asset_slot.replace(checked.nsh_signed);
                     info_sig.set(Some(checked.info));
                     phase_sig.set(UpdatePhase::Available);
@@ -3958,6 +3964,7 @@ impl AppStore {
                     app.update_settings(|s| {
                         s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
                     });
+                    source_sig.set(checked.source);
                     nsh_asset_slot.replace(None);
                     info_sig.set(Some(checked.info));
                     phase_sig.set(UpdatePhase::Current);
@@ -4005,13 +4012,12 @@ impl AppStore {
         let (mirror, custom_mirror) = self.with_settings(|s| {
             (s.update_mirror, s.custom_update_mirror_url.clone())
         });
-        let (asset_name, asset_size, download_url, mandatory_sha256) =
+        let (asset_name, asset_size, canonical_url, mandatory_sha256) =
             if let Some(signed) = signed_asset {
-                let url = mirror.apply_url(&signed.canonical_url, &custom_mirror);
                 (
                     signed.filename,
                     signed.size.unwrap_or(0),
-                    url,
+                    signed.canonical_url,
                     Some(signed.sha256),
                 )
             } else {
@@ -4024,8 +4030,7 @@ impl AppStore {
                     self.show_toast(msg, true);
                     return;
                 };
-                let url = mirror.apply_url(&asset.download_url, &custom_mirror);
-                (asset.name, asset.size, url, None)
+                (asset.name, asset.size, asset.download_url, None)
             };
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -4053,6 +4058,8 @@ impl AppStore {
 
         let app = *self;
         let phase_sig = self.update_phase;
+        let status_sig = self.update_status;
+        let source_sig = self.update_source;
         let error_sig = self.update_error;
         let path_sig = self.update_downloaded_path;
         let cancel_slot = self.update_cancel;
@@ -4062,11 +4069,13 @@ impl AppStore {
         let done_worker = Arc::clone(&done_flag);
         self.spawn_app(async move {
             #[cfg(not(target_arch = "wasm32"))]
-            let res: Result<Result<PathBuf, String>, _> = blocking(move || {
+            let res: Result<Result<(PathBuf, String), String>, _> = blocking(move || {
                 let target_dir = std::env::temp_dir().join("aitoolplus-updates");
                 let output = target_dir.join(&asset_name);
-                let downloaded = aitoolplus_core::updater::download_with_progress(
-                    &download_url,
+                let (downloaded, route_label) = aitoolplus_core::updater::download_with_fallback(
+                    &canonical_url,
+                    mirror,
+                    &custom_mirror,
                     asset_size,
                     &output,
                     |p| {
@@ -4093,7 +4102,7 @@ impl AppStore {
                 } else {
                     let legacy_asset = aitoolplus_core::updater::UpdateAsset {
                         name: asset_name,
-                        download_url,
+                        download_url: canonical_url,
                         size: asset_size,
                     };
                     if let Some(expected_sha) = aitoolplus_core::updater::fetch_expected_sha256(
@@ -4112,18 +4121,26 @@ impl AppStore {
                         }
                     }
                 }
-                Ok(downloaded)
+                Ok((downloaded, route_label))
             })
             .await;
             #[cfg(target_arch = "wasm32")]
-            let res: Result<Result<PathBuf, String>, _> = Err("unsupported".to_owned());
+            let res: Result<Result<(PathBuf, String), String>, _> = Err("unsupported".to_owned());
 
             done_worker.store(true, Ordering::Release);
             cancel_slot.replace(None);
             match res {
-                Ok(Ok(path)) => {
+                Ok(Ok((path, route_label))) => {
                     prog_sig.set(None);
+                    source_sig.set(Some(route_label));
                     path_sig.set(Some(path));
+                    status_sig.set(Some(
+                        app.raw(
+                            "更新已验证，重启后生效",
+                            "Verified and ready to install",
+                        )
+                        .to_string(),
+                    ));
                     phase_sig.set(UpdatePhase::Ready);
                     app.show_toast(
                         app.raw(

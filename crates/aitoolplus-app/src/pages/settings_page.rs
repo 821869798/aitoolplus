@@ -1120,13 +1120,16 @@ fn about_tab(app: AppStore) -> View {
                         ))
                         .child(view().w_full().h(px(1.0)).bg(move || theme().border))
                         .child(ui::settings_row(
-                            app.raw("下载镜像源", "Download Mirror Source"),
-                            app.raw("国内网络推荐使用 GhProxy 镜像加速下载", "Select mirror acceleration or GitHub Official"),
+                            app.raw("更新来源", "Update Source"),
+                            app.raw(
+                                "自动在加速镜像与 GitHub 直连之间按优先级切换兜底",
+                                "Automatically fails over between mirrors and GitHub direct",
+                            ),
                             ui::segmented_tabs(
                                 "update-mirror",
                                 vec![
-                                    (UpdateMirror::GhProxy, SharedString::from("GhProxy")),
-                                    (UpdateMirror::Official, app.raw("GitHub 官方", "GitHub Official")),
+                                    (UpdateMirror::GhProxy, app.raw("加速镜像优先", "Mirrors first")),
+                                    (UpdateMirror::Official, app.raw("GitHub 直连优先", "GitHub first")),
                                 ],
                                 move || app.with_settings(|s| s.update_mirror),
                                 move |m| app.update_settings(|s| s.update_mirror = m),
@@ -1135,6 +1138,7 @@ fn about_tab(app: AppStore) -> View {
                         .child(view().w_full().h(px(1.0)).bg(move || theme().border))
                         .child(view().w_full().px(px(16.0)).py(px(14.0)).child(dynamic(move || {
                     let phase = app.update_phase.get();
+                    let source = app.update_source.get();
                     let info = app.update_info.get();
                     let err = app.update_error.get();
                     let is_scoop = aitoolplus_core::updater::is_scoop_install();
@@ -1175,7 +1179,7 @@ fn about_tab(app: AppStore) -> View {
                                 )
                             })
                         });
-                        let subtitle = match phase {
+                        let raw_sub = match phase {
                             UpdatePhase::Idle => last_check_sub.unwrap_or_else(|| {
                                 app.raw("点击右侧按钮从 GitHub Releases 检查更新", "Click to check latest release on GitHub")
                                     .to_string()
@@ -1184,6 +1188,23 @@ fn about_tab(app: AppStore) -> View {
                                 format!("v{}", env!("CARGO_PKG_VERSION"))
                             }),
                             _ => app.update_status.get_untracked().unwrap_or_default(),
+                        };
+                        let subtitle = match (source.as_deref().filter(|s| !s.is_empty()), phase) {
+                            (
+                                Some(src),
+                                UpdatePhase::Idle
+                                | UpdatePhase::Current
+                                | UpdatePhase::Available
+                                | UpdatePhase::Ready,
+                            ) if !raw_sub.is_empty() => format!("{src} · {raw_sub}"),
+                            (
+                                Some(src),
+                                UpdatePhase::Idle
+                                | UpdatePhase::Current
+                                | UpdatePhase::Available
+                                | UpdatePhase::Ready,
+                            ) => src.to_owned(),
+                            _ => raw_sub,
                         };
 
                         let show_check = matches!(

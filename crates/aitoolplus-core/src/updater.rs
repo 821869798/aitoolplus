@@ -18,6 +18,7 @@ pub const DEFAULT_RELEASES_API: &str =
 pub enum UpdateMirror {
     #[default]
     #[serde(
+        alias = "mirror",
         alias = "gh_proxy",
         alias = "ghproxy",
         alias = "ghproxy_com",
@@ -51,19 +52,87 @@ impl UpdateMirror {
         match self {
             Self::GhProxy => {
                 if is_zh {
-                    "GhProxy 镜像加速 (gh-proxy.com)"
+                    "加速镜像优先"
                 } else {
-                    "GhProxy Mirror (gh-proxy.com)"
+                    "Mirrors first"
                 }
             }
             Self::Official => {
                 if is_zh {
-                    "GitHub 官方 (直连)"
+                    "GitHub 直连优先"
                 } else {
-                    "GitHub Official (Direct)"
+                    "GitHub first"
                 }
             }
         }
+    }
+
+    pub fn ordered_routes(&self, original_url: &str, custom_prefix: &str) -> Vec<(String, String)> {
+        let trimmed = original_url.trim();
+        let custom = custom_prefix.trim().trim_end_matches('/');
+        let has_custom = custom.starts_with("https://");
+
+        let mut canonical = trimmed;
+        if has_custom {
+            let with_slash = format!("{custom}/");
+            if let Some(rest) = canonical.strip_prefix(&with_slash) {
+                canonical = rest;
+            }
+        }
+        for prefix in ["https://gh-proxy.com/", "https://gh-proxy.org/"] {
+            if let Some(rest) = canonical.strip_prefix(prefix) {
+                canonical = rest;
+                break;
+            }
+        }
+        if canonical.is_empty() {
+            return Vec::new();
+        }
+        if !canonical.starts_with("https://github.com/") {
+            return vec![(route_label_for_url(canonical), canonical.to_owned())];
+        }
+
+        let mut routes: Vec<(String, String)> = Vec::new();
+        let mut push_unique = |label: String, url: String| {
+            if !url.is_empty() && !routes.iter().any(|(_, existing)| existing == &url) {
+                routes.push((label, url));
+            }
+        };
+
+        let custom_route = has_custom.then(|| {
+            let url = format!("{custom}/{canonical}");
+            (route_label_for_url(&url), url)
+        });
+        let gh_com = (
+            "gh-proxy.com".to_owned(),
+            format!("https://gh-proxy.com/{canonical}"),
+        );
+        let gh_org = (
+            "gh-proxy.org".to_owned(),
+            format!("https://gh-proxy.org/{canonical}"),
+        );
+        let official = ("GitHub".to_owned(), canonical.to_owned());
+
+        match self {
+            Self::GhProxy => {
+                if let Some((label, url)) = custom_route {
+                    push_unique(label, url);
+                }
+                push_unique(gh_com.0, gh_com.1);
+                push_unique(gh_org.0, gh_org.1);
+                push_unique(official.0, official.1);
+            }
+            Self::Official => {
+                push_unique(official.0, official.1);
+                if let Some((label, url)) = custom_route {
+                    push_unique(label, url);
+                }
+                push_unique(gh_com.0, gh_com.1);
+                push_unique(gh_org.0, gh_org.1);
+            }
+        }
+
+        routes
     }
 
     pub fn apply_url(&self, original_url: &str, _custom_prefix: &str) -> String {
@@ -383,11 +452,40 @@ pub fn check_latest(current_version: &str) -> Result<UpdateInfo, String> {
     check_latest_with_mirror(current_version, UpdateMirror::Official, "")
 }
 
+pub fn route_label_for_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://gh-proxy.com/") {
+        return "gh-proxy.com".to_owned();
+    }
+    if trimmed.starts_with("https://gh-proxy.org/") {
+        return "gh-proxy.org".to_owned();
+    }
+    if trimmed.starts_with("https://github.com/") || trimmed.starts_with("https://api.github.com/") {
+        return "GitHub".to_owned();
+    }
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        let host = rest.split('/').next().unwrap_or(rest).trim();
+        if !host.is_empty() {
+            return host.to_owned();
+        }
+    }
+    "Direct".to_owned()
+}
+
 pub fn check_latest_with_mirror(
     current_version: &str,
     mirror: UpdateMirror,
     custom_prefix: &str,
 ) -> Result<UpdateInfo, String> {
+    check_latest_with_mirror_and_source(current_version, mirror, custom_prefix)
+        .map(|(info, _)| info)
+}
+
+pub fn check_latest_with_mirror_and_source(
+    current_version: &str,
+    mirror: UpdateMirror,
+    custom_prefix: &str,
+) -> Result<(UpdateInfo, String), String> {
     let version = std::env::var("AITOOLPLUS_CURRENT_VERSION")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -400,7 +498,7 @@ pub fn check_latest_with_mirror(
     let mut last_err = None;
     for candidate in build_check_candidates(&api, mirror, custom_prefix) {
         match check_latest_at_single(&candidate, &version) {
-            Ok(info) => return Ok(info),
+            Ok(info) => return Ok((info, route_label_for_url(&candidate))),
             Err(SingleCheckError::RateLimited403) => {
                 last_err = Some(
                     "GitHub API rate limit exceeded (HTTP 403), please try again later".to_string(),
@@ -1005,20 +1103,11 @@ pub fn fetch_expected_sha256(
 ) -> Option<String> {
     let sha_asset_name = format!("{}.sha256", asset.name);
     let sha_asset = info.assets.iter().find(|a| a.name == sha_asset_name)?;
-    let mut urls = Vec::new();
-    let primary = mirror.apply_url(&sha_asset.download_url, custom_prefix);
-    if !primary.is_empty() {
-        urls.push(primary);
-    }
-    if *mirror == UpdateMirror::GhProxy && sha_asset.download_url.starts_with("https://github.com/") {
-        let secondary = format!("https://gh-proxy.org/{}", sha_asset.download_url);
-        if !urls.contains(&secondary) {
-            urls.push(secondary);
-        }
-    }
-    if !urls.contains(&sha_asset.download_url) {
-        urls.push(sha_asset.download_url.clone());
-    }
+    let urls: Vec<String> = mirror
+        .ordered_routes(&sha_asset.download_url, custom_prefix)
+        .into_iter()
+        .map(|(_, url)| url)
+        .collect();
 
     for url in urls {
         let Ok(resp) = build_updater_agent(&url, 8, 10)
@@ -1057,6 +1146,65 @@ pub fn download_with_progress<F>(
 where
     F: FnMut(DownloadProgress) -> bool,
 {
+    download_single_url(download_url, expected_size, output, &mut on_progress, true)
+}
+
+/// Download an update asset trying mirror/direct routes in priority order.
+/// Immediately stops if `on_progress` returns `false` (user cancellation).
+pub fn download_with_fallback<F>(
+    canonical_url: &str,
+    mirror: UpdateMirror,
+    custom_prefix: &str,
+    expected_size: u64,
+    output: &Path,
+    mut on_progress: F,
+) -> Result<(PathBuf, String), String>
+where
+    F: FnMut(DownloadProgress) -> bool,
+{
+    let routes = mirror.ordered_routes(canonical_url, custom_prefix);
+    if routes.is_empty() {
+        return Err("update asset URL must use http or https".into());
+    }
+
+    let mut last_err = None;
+    for (route_label, url) in routes {
+        let mut aborted = false;
+        let res = download_single_url(
+            &url,
+            expected_size,
+            output,
+            &mut |p| {
+                let cont = on_progress(p);
+                if !cont {
+                    aborted = true;
+                }
+                cont
+            },
+            false,
+        );
+        match res {
+            Ok(path) => return Ok((path, route_label)),
+            Err(e) if aborted => return Err(e),
+            Err(e) => {
+                let _ = std::fs::remove_file(output.with_extension("download.tmp"));
+                last_err = Some(format!("{route_label}: {e}"));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "update download failed".into()))
+}
+
+fn download_single_url<F>(
+    download_url: &str,
+    expected_size: u64,
+    output: &Path,
+    on_progress: &mut F,
+    inline_gh_org_fallback: bool,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(DownloadProgress) -> bool,
+{
     if !download_url.starts_with("https://") && !download_url.starts_with("http://") {
         return Err("update asset URL must use http or https".into());
     }
@@ -1073,13 +1221,17 @@ where
     {
         Ok(resp) => resp,
         Err(first_err) => {
-            if let Some(rest) = download_url.strip_prefix("https://gh-proxy.com/") {
-                let fallback_url = format!("https://gh-proxy.org/{rest}");
-                build_updater_agent(&fallback_url, 15, 180)
-                    .get(&fallback_url)
-                    .set("User-Agent", "AIToolPlus-Updater")
-                    .call()
-                    .map_err(|_| format!("update download failed: {first_err}"))?
+            if inline_gh_org_fallback {
+                if let Some(rest) = download_url.strip_prefix("https://gh-proxy.com/") {
+                    let fallback_url = format!("https://gh-proxy.org/{rest}");
+                    build_updater_agent(&fallback_url, 15, 180)
+                        .get(&fallback_url)
+                        .set("User-Agent", "AIToolPlus-Updater")
+                        .call()
+                        .map_err(|_| format!("update download failed: {first_err}"))?
+                } else {
+                    return Err(format!("update download failed: {first_err}"));
+                }
             } else {
                 return Err(format!("update download failed: {first_err}"));
             }
@@ -3067,6 +3219,47 @@ mod tests {
 
         assert_eq!(host.checks_executed, 1);
         assert_eq!(host.polls_seen, 2);
+    }
+
+    #[test]
+    fn test_update_mirror_ordered_routes_priority_and_dedup() {
+        let orig = "https://github.com/821869798/aitoolplus/releases/latest/download/latest.json";
+
+        let mirror_routes = UpdateMirror::GhProxy.ordered_routes(orig, "");
+        assert_eq!(
+            mirror_routes.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+            vec!["gh-proxy.com", "gh-proxy.org", "GitHub"]
+        );
+        assert_eq!(mirror_routes[2].1, orig);
+
+        let official_routes = UpdateMirror::Official.ordered_routes(orig, "");
+        assert_eq!(
+            official_routes.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
+            vec!["GitHub", "gh-proxy.com", "gh-proxy.org"]
+        );
+        assert_eq!(official_routes[0].1, orig);
+
+        // Already-proxied input must be normalized without double prefixing.
+        let already_proxied = format!("https://gh-proxy.com/{orig}");
+        let normalized = UpdateMirror::GhProxy.ordered_routes(&already_proxied, "");
+        assert_eq!(normalized[0].1, already_proxied);
+        assert_eq!(normalized[2].1, orig);
+
+        // Custom HTTPS mirror prefix is placed before default mirrors in GhProxy mode
+        // and after GitHub in Official mode.
+        let custom = "https://mirror.example.com/";
+        let custom_mirror = UpdateMirror::GhProxy.ordered_routes(orig, custom);
+        assert_eq!(custom_mirror[0].0, "mirror.example.com");
+        assert_eq!(custom_mirror[0].1, format!("https://mirror.example.com/{orig}"));
+        let custom_official = UpdateMirror::Official.ordered_routes(orig, custom);
+        assert_eq!(custom_official[0].0, "GitHub");
+        assert_eq!(custom_official[1].0, "mirror.example.com");
+
+        // Serde backward compatibility alias "mirror" maps to GhProxy.
+        let parsed: UpdateMirror = serde_json::from_str("\"mirror\"").unwrap();
+        assert_eq!(parsed, UpdateMirror::GhProxy);
+        assert_eq!(serde_json::to_string(&UpdateMirror::GhProxy).unwrap(), "\"ghproxy\"");
+        assert_eq!(serde_json::to_string(&UpdateMirror::Official).unwrap(), "\"official\"");
     }
 
     #[test]
