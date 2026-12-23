@@ -2256,7 +2256,7 @@ impl AppStore {
     /// Reopen the main window and bring it to the front even if it was already
     /// open (e.g. minimized or behind another window).
     pub fn show_main_window(&self) {
-        if os().is_desktop() {
+        if os() == nsh_core::platform::Os::MacOs {
             crate::desktop::set_macos_dock_visible(true);
         }
         self.window_open.set(true);

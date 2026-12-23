@@ -89,7 +89,7 @@ pub fn start_background_loops(app: AppStore) {
 
     // Zero-side-effect visibility transition hook: release only already-closed buffers and
     // ask the OS to reclaim idle working-set / heap pages after hiding to the tray.
-    if !app.window_open().get_untracked() {
+    if os() == Os::MacOs && !app.window_open().get_untracked() {
         set_macos_dock_visible(false);
     }
     let prev_open = stored(true);
@@ -99,7 +99,9 @@ pub fn start_background_loops(app: AppStore) {
         if was_open == open {
             return;
         }
-        set_macos_dock_visible(open);
+        if os() == Os::MacOs {
+            set_macos_dock_visible(open);
+        }
         if !open {
             app.release_hidden_transient_buffers();
             app.spawn_app(async move {
