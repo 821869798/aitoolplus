@@ -98,27 +98,43 @@ pub fn start_background_loops(app: AppStore) {
             });
         } else {
             watch.check_now(app);
+            if app.is_auto_update_due_untracked() {
+                app.spawn_app(async move {
+                    let _ = app.check_updates_silent().await;
+                });
+            }
         }
     });
 
-    // Silent startup auto-update check (delayed 5s so initial paint stays instant).
-    app.spawn_app(async move {
-        timer(Duration::from_secs(5)).await;
-        let (enabled, last_check) = app.with_settings(|s| {
-            (
-                s.auto_update_check_enabled,
-                s.last_update_check_time.clone(),
-            )
-        });
-        if enabled
-            && aitoolplus_core::updater::is_auto_update_check_due_duration(
-                last_check.as_deref(),
-                chrono::Utc::now(),
-                aitoolplus_core::updater::AutoUpdateSchedule::production().check_interval,
-            )
-        {
-            app.check_updates();
+    // Silent auto-update loop:
+    // - 5s initial delay so first paint stays instant
+    // - bounded startup retries (60s, 300s) only on network/check failure
+    // - 30m async OS timer wakeup (2 wakeups/hour, 0 CPU while sleeping)
+    // - completely skipped while hidden in tray (catches up on reopen above)
+    struct DesktopAutoUpdateHost {
+        app: AppStore,
+    }
+    impl aitoolplus_core::updater::AutoUpdateHost for DesktopAutoUpdateHost {
+        async fn sleep(&mut self, duration: Duration) {
+            timer(duration).await;
         }
+        async fn run_check(&mut self) -> aitoolplus_core::updater::AutoUpdateStep {
+            self.app.check_updates_silent().await
+        }
+        async fn should_poll(&mut self, check_interval: chrono::Duration) -> Option<bool> {
+            if !self.app.window_open().get_untracked() {
+                return Some(false);
+            }
+            Some(self.app.is_auto_update_due_for_interval(check_interval))
+        }
+    }
+    app.spawn_app(async move {
+        let mut host = DesktopAutoUpdateHost { app };
+        aitoolplus_core::updater::drive_auto_update_loop(
+            aitoolplus_core::updater::AutoUpdateSchedule::production(),
+            &mut host,
+        )
+        .await;
     });
 
     // 10s Antigravity CLI-lock enforcement loop (silent zero-network keyring guard)

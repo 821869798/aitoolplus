@@ -1796,6 +1796,7 @@ pub struct AppStore {
     pub update_downloaded_path: Signal<Option<PathBuf>>,
     pub update_error: Signal<Option<String>>,
     update_cancel: Stored<Option<Arc<AtomicBool>>>,
+    update_silent_in_flight: Stored<bool>,
     last_runtime_write_ms: Stored<Arc<AtomicU64>>,
     pub(crate) gateway_handle: Stored<Option<Arc<GatewayServerHandle>>>,
 
@@ -2065,6 +2066,7 @@ impl AppStore {
             update_downloaded_path: signal(None),
             update_error: signal(None),
             update_cancel: stored(None),
+            update_silent_in_flight: stored(false),
             last_runtime_write_ms: stored(Arc::new(AtomicU64::new(0))),
             gateway_handle: stored(None),
 
@@ -3789,6 +3791,92 @@ impl AppStore {
 
     // --- Updates ---
 
+    pub fn is_auto_update_due_for_interval(&self, interval: chrono::Duration) -> bool {
+        let (enabled, last_check) = self
+            .settings
+            .with_untracked(|s| (s.auto_update_check_enabled, s.last_update_check_time.clone()));
+        let phase = self.update_phase.get_untracked();
+        let checking = self.update_checking.get_untracked();
+        let silent_in_flight = self.update_silent_in_flight.with(|v| *v);
+        let already_available = self
+            .update_info
+            .with_untracked(|info| info.as_ref().is_some_and(|i| i.update_available));
+        should_run_silent_auto_update(
+            enabled,
+            last_check.as_deref(),
+            chrono::Utc::now(),
+            interval,
+            phase,
+            checking,
+            silent_in_flight,
+            already_available,
+        )
+    }
+
+    pub fn is_auto_update_due_untracked(&self) -> bool {
+        self.is_auto_update_due_for_interval(
+            aitoolplus_core::updater::AutoUpdateSchedule::production().check_interval,
+        )
+    }
+
+    pub async fn check_updates_silent(&self) -> aitoolplus_core::updater::AutoUpdateStep {
+        use aitoolplus_core::updater::AutoUpdateStep;
+
+        if !self.is_auto_update_due_untracked() {
+            return AutoUpdateStep::Handled;
+        }
+        struct SilentCheckGuard(Stored<bool>);
+        impl Drop for SilentCheckGuard {
+            fn drop(&mut self) {
+                self.0.replace(false);
+            }
+        }
+        self.update_silent_in_flight.replace(true);
+        let _guard = SilentCheckGuard(self.update_silent_in_flight);
+
+        let (mirror, custom_mirror, lang) = self.settings.with_untracked(|s| {
+            (s.update_mirror, s.custom_update_mirror_url.clone(), s.language)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let res = blocking(move || {
+            aitoolplus_core::updater::check_latest_with_mirror(
+                env!("CARGO_PKG_VERSION"),
+                mirror,
+                &custom_mirror,
+            )
+        })
+        .await;
+        #[cfg(target_arch = "wasm32")]
+        let res: Result<Result<aitoolplus_core::updater::UpdateInfo, _>, _> = Err(String::new());
+
+        match res {
+            Ok(Ok(info)) => {
+                self.update_settings(|s| {
+                    s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
+                });
+                if info.update_available
+                    && !matches!(
+                        self.update_phase.get_untracked(),
+                        UpdatePhase::Checking
+                            | UpdatePhase::Downloading
+                            | UpdatePhase::Ready
+                            | UpdatePhase::Installing
+                    )
+                {
+                    let v = info.latest_version.clone();
+                    self.update_info.set(Some(info));
+                    self.update_phase.set(UpdatePhase::Available);
+                    self.update_status.set(Some(format!(
+                        "{}: v{v}",
+                        i18n::raw(lang, "发现新版本", "Update available")
+                    )));
+                }
+                AutoUpdateStep::Handled
+            }
+            Ok(Err(_)) | Err(_) => AutoUpdateStep::RetryableFailure,
+        }
+    }
+
     pub fn check_updates(&self) {
         if self.update_checking.get_untracked()
             || matches!(
@@ -3828,11 +3916,11 @@ impl AppStore {
             .await;
             #[cfg(target_arch = "wasm32")]
             let res: Result<Result<aitoolplus_core::updater::UpdateInfo, _>, _> = Err(String::new());
-            app.update_settings(|s| {
-                s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
-            });
             match res {
                 Ok(Ok(info)) if info.update_available => {
+                    app.update_settings(|s| {
+                        s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
+                    });
                     let v = info.latest_version.clone();
                     info_sig.set(Some(info));
                     phase_sig.set(UpdatePhase::Available);
@@ -3842,6 +3930,9 @@ impl AppStore {
                     )));
                 }
                 Ok(Ok(info)) => {
+                    app.update_settings(|s| {
+                        s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
+                    });
                     info_sig.set(Some(info));
                     phase_sig.set(UpdatePhase::Current);
                     status_sig.set(Some(
@@ -4194,6 +4285,33 @@ fn reorder_subset_in_place(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
+fn should_run_silent_auto_update(
+    enabled: bool,
+    last_check_rfc3339: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    interval: chrono::Duration,
+    phase: UpdatePhase,
+    checking: bool,
+    silent_in_flight: bool,
+    already_available: bool,
+) -> bool {
+    if !enabled || checking || silent_in_flight || already_available {
+        return false;
+    }
+    if matches!(
+        phase,
+        UpdatePhase::Checking
+            | UpdatePhase::Available
+            | UpdatePhase::Downloading
+            | UpdatePhase::Ready
+            | UpdatePhase::Installing
+    ) {
+        return false;
+    }
+    aitoolplus_core::updater::is_auto_update_check_due_duration(last_check_rfc3339, now, interval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4271,5 +4389,113 @@ mod tests {
     #[test]
     fn update_phase_defaults_to_idle() {
         assert_eq!(UpdatePhase::default(), UpdatePhase::Idle);
+    }
+
+    #[test]
+    fn silent_auto_update_respects_enabled_flags_and_active_phases() {
+        let now = chrono::Utc::now();
+        let interval = chrono::Duration::hours(4);
+
+        assert!(!should_run_silent_auto_update(
+            false,
+            None,
+            now,
+            interval,
+            UpdatePhase::Idle,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update(
+            true,
+            None,
+            now,
+            interval,
+            UpdatePhase::Idle,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update(
+            true,
+            None,
+            now,
+            interval,
+            UpdatePhase::Idle,
+            false,
+            true,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update(
+            true,
+            None,
+            now,
+            interval,
+            UpdatePhase::Idle,
+            false,
+            false,
+            true,
+        ));
+
+        for active_phase in [
+            UpdatePhase::Checking,
+            UpdatePhase::Available,
+            UpdatePhase::Downloading,
+            UpdatePhase::Ready,
+            UpdatePhase::Installing,
+        ] {
+            assert!(
+                !should_run_silent_auto_update(
+                    true,
+                    None,
+                    now,
+                    interval,
+                    active_phase,
+                    false,
+                    false,
+                    false,
+                ),
+                "expected active phase {active_phase:?} to skip silent check"
+            );
+        }
+    }
+
+    #[test]
+    fn silent_auto_update_respects_cooldown_interval() {
+        let now = chrono::Utc::now();
+        let interval = chrono::Duration::hours(4);
+        let recent = (now - chrono::Duration::hours(3)).to_rfc3339();
+        let stale = (now - chrono::Duration::hours(4)).to_rfc3339();
+
+        assert!(should_run_silent_auto_update(
+            true,
+            None,
+            now,
+            interval,
+            UpdatePhase::Idle,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update(
+            true,
+            Some(&recent),
+            now,
+            interval,
+            UpdatePhase::Current,
+            false,
+            false,
+            false,
+        ));
+        assert!(should_run_silent_auto_update(
+            true,
+            Some(&stale),
+            now,
+            interval,
+            UpdatePhase::Failed,
+            false,
+            false,
+            false,
+        ));
     }
 }

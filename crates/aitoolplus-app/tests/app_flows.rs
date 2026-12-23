@@ -36,6 +36,9 @@ impl TempEnv {
         let appdata = dir.join("appdata");
         let _ = std::fs::create_dir_all(&home);
         let _ = std::fs::create_dir_all(&appdata);
+        let mut settings = aitoolplus_core::settings::AppSettings::default();
+        settings.language = aitoolplus_core::settings::Language::Zh;
+        settings.save(&appdata.join("settings.json")).unwrap();
         // SAFETY: guarded by `ENV_LOCK` so tests run sequentially when mutating env.
         unsafe {
             std::env::set_var("AITOOLPLUS_HOME", &home);
@@ -1128,9 +1131,20 @@ fn mcp_edit_preserves_management_and_rejects_bad_env_json() {
     app.wait_for_gone("id:mcp-edit-dialog", Duration::from_secs(3))
         .unwrap();
 
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(appdata.join("store.json")).unwrap())
-            .unwrap();
+    let mut saved = serde_json::Value::Null;
+    for _ in 0..60 {
+        if let Ok(raw) = std::fs::read_to_string(appdata.join("store.json"))
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && val["mcp"]["servers"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|s| s["id"] == "srv-disabled"))
+                .is_some_and(|s| s["server_config"]["env"]["FOO"] == "bar")
+        {
+            saved = val;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let srv = saved["mcp"]["servers"]
         .as_array()
         .unwrap()
@@ -1838,6 +1852,7 @@ fn usage_pricing_v4_source_search_enter_and_modals() {
 
     // Word-boundary prefix search + Enter opens first matching model edit dialog
     app.wait_for("id:usage-pricing-search").unwrap();
+    app.wait_for("text:Claude Sonnet 4.5").unwrap();
     app.type_text("id:usage-pricing-search", "son").unwrap();
     app.submit("id:usage-pricing-search").unwrap();
     app.wait_for("id:usage-pricing-dialog").unwrap();

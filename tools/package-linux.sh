@@ -104,7 +104,7 @@ Section: utils
 Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: aitoolplus contributors <https://github.com/821869798/aitoolplus>
-Depends: libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libzstd1, libssl3 | libssl3t64
+Depends: libgtk-4-1, libgraphene-1.0-0, libpango-1.0-0, libpangocairo-1.0-0, libcairo2, libfontconfig1, libzstd1, libssl3 | libssl3t64
 Homepage: https://github.com/821869798/aitoolplus
 Description: Native desktop AI coding assistant workbench
  Manage Claude Code, Codex, Gemini CLI, Pi, Grok, OpenCode, MCP servers,
