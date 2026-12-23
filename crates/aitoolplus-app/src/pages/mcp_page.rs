@@ -150,27 +150,36 @@ fn toolbar(app: AppStore) -> View {
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .child(ui::app_button_icon(
-                    icons::SPARKLES_SVG,
-                    move || app.raw("导入现有", "Import Existing"),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Md,
-                    move || app.import_discovered_mcp(),
-                ))
-                .child(ui::app_button_icon(
-                    icons::FILE_TEXT_SVG,
-                    move || app.raw("导入 JSON", "Import JSON"),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Md,
-                    move || app.mcp_import_json_modal.set(Some(String::new())),
-                ))
-                .child(ui::app_button_icon(
-                    icons::REFRESH_SVG,
-                    move || app.raw("同步全部", "Sync All"),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Md,
-                    move || app.sync_all_mcp(),
-                ))
+                .child(
+                    ui::app_button_icon(
+                        icons::SPARKLES_SVG,
+                        move || app.raw("导入现有", "Import Existing"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.import_discovered_mcp(),
+                    )
+                    .test_id("mcp-import-existing"),
+                )
+                .child(
+                    ui::app_button_icon(
+                        icons::FILE_TEXT_SVG,
+                        move || app.raw("导入 JSON", "Import JSON"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.mcp_import_json_modal.set(Some(String::new())),
+                    )
+                    .test_id("mcp-import-json"),
+                )
+                .child(
+                    ui::app_button_icon(
+                        icons::REFRESH_SVG,
+                        move || app.raw("同步全部", "Sync All"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.sync_all_mcp(),
+                    )
+                    .test_id("mcp-sync-all"),
+                )
                 .child(
                     ui::app_button_icon(
                         icons::PLUS_SVG,
@@ -305,11 +314,14 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(3.0))
-                        .child(ui::app_switch_sm(
-                            move || managed,
-                            "Toggle MCP management",
-                            move |next| app.toggle_mcp_management(&id_tog, next),
-                        ))
+                        .child(
+                            ui::app_switch_sm(
+                                move || managed,
+                                "Toggle MCP management",
+                                move |next| app.toggle_mcp_management(&id_tog, next),
+                            )
+                            .test_id(&format!("mcp-mgmt-switch-{id}")),
+                        )
                         .child(ui::app_icon_button(icons::COPY_SVG, "Copy config", false, move || {
                             let c = copy_cfg.clone();
                             app.spawn_app(async move {
@@ -432,11 +444,14 @@ fn mcp_drawer(app: AppStore, drawer_id: Signal<Option<String>>) -> impl IntoElem
                                 .child(icons::icon(icons::tool_icon(tool), 14.0, || theme().secondary))
                                 .child(text(move || app.tool_name(tool)).text_size(px(12.5)).text_color(move || theme().foreground)),
                         )
-                        .child(ui::app_switch_sm(
-                            is_on,
-                            format!("Sync MCP to {}", tool.name_en()),
-                            move |_| app.toggle_mcp_tool(&id_sw, tool),
-                        )),
+                        .child(
+                            ui::app_switch_sm(
+                                is_on,
+                                format!("Sync MCP to {}", tool.name_en()),
+                                move |_| app.toggle_mcp_tool(&id_sw, tool),
+                            )
+                            .test_id(&format!("mcp-drawer-tool-{}", tool.key())),
+                        ),
                 );
             }
 
@@ -676,7 +691,8 @@ fn mcp_edit_modal(app: AppStore) -> impl IntoElement {
                                             "-y @modelcontextprotocol/server-filesystem .",
                                             move |v| app.mcp_dialog.update(|d| { if let Some(x) = d.as_mut() { x.args = v.to_owned(); } }),
                                         )
-                                        .on_submit(move |_: &str| app.save_mcp_draft()),
+                                        .on_submit(move |_: &str| app.save_mcp_draft())
+                                        .test_id("mcp-input-args"),
                                     ))),
                             )
                             .child(ui::field_group(
@@ -699,7 +715,8 @@ fn mcp_edit_modal(app: AppStore) -> impl IntoElement {
                                     "https://mcp.example.com/sse",
                                     move |v| app.mcp_dialog.update(|d| { if let Some(x) = d.as_mut() { x.url = v.to_owned(); } }),
                                 )
-                                .on_submit(move |_: &str| app.save_mcp_draft()),
+                                .on_submit(move |_: &str| app.save_mcp_draft())
+                                .test_id("mcp-input-url"),
                             ))
                             .child(ui::field_group(
                                 move || app.raw("请求头（JSON）", "Headers (JSON)"),
@@ -809,7 +826,8 @@ fn mcp_import_modal(app: AppStore) -> impl IntoElement {
                             "{\n  \"mcpServers\": { ... }\n}",
                             220.0,
                             move |v| app.mcp_import_json_modal.set(Some(v.to_owned())),
-                        ),
+                        )
+                        .test_id("mcp-import-textarea"),
                     ))
                     .child(dynamic(move || {
                         let raw = app.mcp_import_json_modal.get().unwrap_or_default();
@@ -840,12 +858,15 @@ fn mcp_import_modal(app: AppStore) -> impl IntoElement {
                         ButtonSize::Md,
                         move || app.mcp_import_json_modal.set(None),
                     ))
-                    .child(ui::app_button(
-                        move || app.raw("导入", "Import"),
-                        ButtonVariant::Primary,
-                        ButtonSize::Md,
-                        move || app.import_mcp_from_json(),
-                    )),
+                    .child(
+                        ui::app_button(
+                            move || app.raw("导入", "Import"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Md,
+                            move || app.import_mcp_from_json(),
+                        )
+                        .test_id("mcp-import-submit"),
+                    ),
             )
         },
     )

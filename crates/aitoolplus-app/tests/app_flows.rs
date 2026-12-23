@@ -2128,3 +2128,221 @@ fn tool_pages_plugin_tabs_and_marketplace_modals_cover_all_agents() {
     app.press("id:opencode-plugin-remove-0").unwrap();
     assert_no_horizontal_overflow(&app, 1180.0, "nav-opencode-plugins-removed");
 }
+
+#[test]
+fn mcp_full_lifecycle_crud_drawer_import_and_real_tool_sync() {
+    let env = TempEnv::new("mcp-full-e2e");
+    let home = env.dir.join("home");
+    let appdata = env.dir.join("appdata");
+    let codex_dir = home.join(".codex");
+    std::fs::create_dir_all(&codex_dir).unwrap();
+
+    // Seed real Claude Code & Codex configs on disk to verify discovery + merging + sync + cleanup
+    let claude_path = home.join(".claude.json");
+    std::fs::write(
+        &claude_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "preexisting-fs": {
+                    "command": "npx",
+                    "args": ["-y", "@mcp/fs"]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let codex_path = codex_dir.join("config.toml");
+    std::fs::write(
+        &codex_path,
+        "[mcp_servers.preexisting-fs]\ncommand = \"npx\"\nargs = [\"-y\", \"@mcp/fs\"]\n\n[mcp_servers.codex-only]\ncommand = \"uvx\"\nargs = [\"mcp-codex\"]\n",
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-mcp").unwrap();
+    app.wait_for("id:mcp-import-existing").unwrap();
+
+    // 1. Import Existing merges tools for shared server names
+    app.press("id:mcp-import-existing").unwrap();
+    app.wait_for("text:preexisting-fs").unwrap();
+    app.wait_for("text:codex-only").unwrap();
+    let store_path = appdata.join("store.json");
+    let wait_store = || -> serde_json::Value {
+        let raw = std::fs::read_to_string(&store_path).unwrap_or_default();
+        serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null)
+    };
+    let mut store_val = wait_store();
+    for _ in 0..30 {
+        if store_val["mcp"]["servers"]
+            .as_array()
+            .is_some_and(|arr| arr.len() == 2)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        store_val = wait_store();
+    }
+    let pre = store_val["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "preexisting-fs")
+        .expect("preexisting-fs imported");
+    let pre_tools: Vec<&str> = pre["enabled_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        pre_tools.contains(&"claude_code") && pre_tools.contains(&"codex"),
+        "expected preexisting-fs merged across claude_code and codex, got: {pre_tools:?}"
+    );
+
+    // 2. Import JSON + re-import deduplicates & updates URL in place
+    app.press("id:mcp-import-json").unwrap();
+    app.wait_for("id:mcp-import-dialog").unwrap();
+    app.type_text(
+        "id:mcp-import-textarea",
+        r#"{"mcpServers":{"remote-docs":{"url":"https://mcp.example.com/sse","type":"sse"}}}"#,
+    )
+    .unwrap();
+    app.wait_for("text:识别到 1 个服务").unwrap();
+    app.press("id:mcp-import-submit").unwrap();
+    app.wait_for_gone("id:mcp-import-dialog", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for("text:remote-docs").unwrap();
+
+    app.press("id:mcp-import-json").unwrap();
+    app.wait_for("id:mcp-import-dialog").unwrap();
+    app.type_text(
+        "id:mcp-import-textarea",
+        r#"{"mcpServers":{"remote-docs":{"url":"https://mcp.example.com/v2/sse","type":"sse"}}}"#,
+    )
+    .unwrap();
+    app.wait_for("text:识别到 1 个服务").unwrap();
+    app.press("id:mcp-import-submit").unwrap();
+    app.wait_for_gone("id:mcp-import-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    let store_after_reimport = wait_store();
+    let docs_matches: Vec<&serde_json::Value> = store_after_reimport["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "remote-docs")
+        .collect();
+    assert_eq!(docs_matches.len(), 1, "re-importing same MCP name must not duplicate");
+    assert_eq!(
+        docs_matches[0]["server_config"]["url"],
+        "https://mcp.example.com/v2/sse"
+    );
+
+    // 3. Add stdio server via modal & verify real ~/.claude.json write
+    app.press("id:mcp-add").unwrap();
+    app.wait_for("id:mcp-edit-dialog").unwrap();
+    app.type_text("id:mcp-input-name", "git-tools").unwrap();
+    app.type_text("id:mcp-input-command", "npx").unwrap();
+    app.type_text("id:mcp-input-args", "-y @mcp/git").unwrap();
+    app.type_text("id:mcp-input-env", r#"{"DEBUG":"1"}"#).unwrap();
+    app.press("id:mcp-dlg-save").unwrap();
+    app.wait_for_gone("id:mcp-edit-dialog", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for("text:git-tools").unwrap();
+
+    let claude_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
+    let git_entry = &claude_json["mcpServers"]["git-tools"];
+    if cfg!(windows) {
+        assert_eq!(git_entry["command"], "cmd");
+        assert_eq!(git_entry["args"][0], "/c");
+        assert_eq!(git_entry["args"][1], "npx");
+    } else {
+        assert_eq!(git_entry["command"], "npx");
+    }
+    assert_eq!(git_entry["env"]["DEBUG"], "1");
+
+    // 4. Open detail drawer, verify geometry, toggle Codex ON/OFF & check real config.toml
+    app.press("text:git-tools").unwrap();
+    app.wait_for("id:mcp-drawer").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "mcp-drawer");
+    app.press("id:mcp-drawer-tool-codex").unwrap();
+    let codex_after_on = std::fs::read_to_string(&codex_path).unwrap();
+    assert!(
+        codex_after_on.contains("git-tools"),
+        "expected git-tools synced to codex config.toml, got: {codex_after_on}"
+    );
+    app.press("id:mcp-drawer-tool-codex").unwrap();
+    let codex_after_off = std::fs::read_to_string(&codex_path).unwrap();
+    assert!(
+        !codex_after_off.contains("git-tools"),
+        "expected git-tools removed from codex config.toml, got: {codex_after_off}"
+    );
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:mcp-drawer", Duration::from_secs(3))
+        .unwrap();
+
+    // 5. Management toggle OFF removes from Claude config; ON restores it
+    let store_with_git = wait_store();
+    let git_id = store_with_git["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "git-tools")
+        .expect("git-tools saved")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.press(&format!("id:mcp-mgmt-switch-{git_id}")).unwrap();
+    let claude_after_disable: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
+    assert!(
+        claude_after_disable["mcpServers"].get("git-tools").is_none(),
+        "disabling management must remove git-tools from ~/.claude.json: {claude_after_disable}"
+    );
+    app.press(&format!("id:mcp-mgmt-switch-{git_id}")).unwrap();
+    let claude_after_enable: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
+    let expected_cmd = if cfg!(windows) { "cmd" } else { "npx" };
+    assert_eq!(
+        claude_after_enable["mcpServers"]["git-tools"]["command"],
+        expected_cmd
+    );
+
+    // 6. Search counter & Sync All
+    app.type_text("id:mcp-search", "git-tools").unwrap();
+    app.wait_for("text:1/4").unwrap();
+    app.clear("id:mcp-search").unwrap();
+    app.wait_for("text:4/4").unwrap();
+    app.press("id:mcp-sync-all").unwrap();
+    let mut saw_sync_toast = false;
+    for _ in 0..60 {
+        if app.screen().texts().iter().any(|t| t.contains("MCP 同步完成")) {
+            saw_sync_toast = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_sync_toast,
+        "expected MCP sync toast, screen texts: {:?}",
+        app.screen().texts()
+    );
+
+    // 7. Delete server removes zombie entry from ~/.claude.json
+    app.press(&format!("id:mcp-card-{git_id} >> label:Delete MCP server"))
+        .unwrap();
+    app.wait_for("id:confirm-dialog").unwrap();
+    app.press("text:确认删除").unwrap();
+    app.wait_for_gone("id:confirm-dialog", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for_gone(&format!("id:mcp-card-{git_id}"), Duration::from_secs(3))
+        .unwrap();
+    let claude_after_delete: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
+    assert!(
+        claude_after_delete["mcpServers"].get("git-tools").is_none(),
+        "deleting managed MCP server must remove it from ~/.claude.json: {claude_after_delete}"
+    );
+}

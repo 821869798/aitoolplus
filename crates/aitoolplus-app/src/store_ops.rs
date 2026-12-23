@@ -2700,7 +2700,23 @@ impl AppStore {
                 Ok((count, discovered)) => {
                     app.mutate_store(|st| {
                         for srv in discovered.servers {
-                            if !st.mcp.servers.iter().any(|e| e.id == srv.id || e.name == srv.name) {
+                            if let Some(existing) = st
+                                .mcp
+                                .servers
+                                .iter_mut()
+                                .find(|e| e.id == srv.id || e.name == srv.name)
+                            {
+                                let mut merged = false;
+                                for tk in srv.enabled_tools {
+                                    if !existing.enabled_tools.contains(&tk) {
+                                        existing.enabled_tools.push(tk);
+                                        merged = true;
+                                    }
+                                }
+                                if merged {
+                                    existing.touch();
+                                }
+                            } else {
                                 mcp::upsert(&mut st.mcp, srv);
                             }
                         }
@@ -2722,42 +2738,107 @@ impl AppStore {
         let paths = self.paths();
         let mut snap = self.store_snapshot();
         mcp::set_management_enabled(&mut snap.mcp, id, enabled);
-        if let Some(server) = snap.mcp.servers.iter().find(|s| s.id == id).cloned() {
-            for key in &server.enabled_tools {
-                if let Some(tool) = ToolId::from_key(key) {
-                    if enabled {
-                        let _ = mcp::sync_server_to_tool(&paths, &server, tool);
+        let mut first_err: Option<String> = None;
+        if let Some(server) = snap.mcp.servers.iter_mut().find(|s| s.id == id) {
+            let server_name = server.name.clone();
+            let server_snapshot = server.clone();
+            for key in server_snapshot.enabled_tools.clone() {
+                if let Some(tool) = ToolId::from_key(&key) {
+                    let res = if enabled {
+                        mcp::sync_server_to_tool(&paths, &server_snapshot, tool)
                     } else {
-                        let _ = mcp::remove_server_from_tool(&paths, &server.name, tool);
+                        mcp::remove_server_from_tool(&paths, &server_name, tool)
+                    };
+                    match res {
+                        Ok(()) => server.record_sync_pub(tool, true, None),
+                        Err(e) => {
+                            server.record_sync_pub(tool, false, Some(e.clone()));
+                            if first_err.is_none() {
+                                first_err = Some(format!("{}: {e}", tool.name_en()));
+                            }
+                        }
                     }
                 }
             }
         }
         self.mutate_store(|st| st.mcp = snap.mcp);
+        if let Some(err) = first_err {
+            self.show_toast(
+                self.raw(
+                    &format!("部分工具同步失败：{err}"),
+                    &format!("MCP sync failed for some tools: {err}"),
+                ),
+                true,
+            );
+        }
     }
 
     pub fn toggle_mcp_tool(&self, id: &str, tool: ToolId) {
         let paths = self.paths();
         let mut snap = self.store_snapshot();
         mcp::toggle_tool(&mut snap.mcp, id, tool);
-        if let Some(server) = snap.mcp.servers.iter().find(|s| s.id == id).cloned() {
-            if server.management_enabled {
-                if server.is_enabled_in(tool) {
-                    let _ = mcp::sync_server_to_tool(&paths, &server, tool);
-                } else {
-                    let _ = mcp::remove_server_from_tool(&paths, &server.name, tool);
+        let mut sync_err: Option<String> = None;
+        if let Some(server) = snap.mcp.servers.iter_mut().find(|s| s.id == id)
+            && server.management_enabled
+        {
+            let server_snapshot = server.clone();
+            let res = if server_snapshot.is_enabled_in(tool) {
+                mcp::sync_server_to_tool(&paths, &server_snapshot, tool)
+            } else {
+                mcp::remove_server_from_tool(&paths, &server_snapshot.name, tool)
+            };
+            match res {
+                Ok(()) => server.record_sync_pub(tool, true, None),
+                Err(e) => {
+                    server.record_sync_pub(tool, false, Some(e.clone()));
+                    sync_err = Some(e);
                 }
             }
         }
         self.mutate_store(|st| st.mcp = snap.mcp);
+        if let Some(err) = sync_err {
+            self.show_toast(
+                self.raw(
+                    &format!("{} 同步失败：{err}", tool.name_zh()),
+                    &format!("{} sync failed: {err}", tool.name_en()),
+                ),
+                true,
+            );
+        }
     }
 
     pub fn delete_mcp_server(&self, id: &str) {
+        let paths = self.paths();
+        let existing =
+            self.with_store(|st| st.mcp.servers.iter().find(|s| s.id == id).cloned());
+        let mut rm_err: Option<String> = None;
+        if let Some(server) = existing
+            && server.management_enabled
+        {
+            for key in &server.enabled_tools {
+                if let Some(tool) = ToolId::from_key(key)
+                    && let Err(e) = mcp::remove_server_from_tool(&paths, &server.name, tool)
+                    && rm_err.is_none()
+                {
+                    rm_err = Some(format!("{}: {e}", tool.name_en()));
+                }
+            }
+        }
         let id = id.to_owned();
         self.mutate_store(|st| {
             mcp::delete(&mut st.mcp, &id);
         });
-        self.show_toast(self.raw("MCP 服务已删除", "MCP server deleted"), false);
+        if let Some(err) = rm_err {
+            self.show_toast(
+                self.raw(
+                    &format!("已删除，但部分工具配置清理失败：{err}"),
+                    &format!("Deleted, but tool cleanup failed: {err}"),
+                ),
+                true,
+            );
+        } else {
+            self.show_toast(self.raw("MCP 服务已删除", "MCP server deleted"), false);
+        }
     }
 
     pub fn sync_all_mcp(&self) {
@@ -2790,18 +2871,55 @@ impl AppStore {
                 );
             }
             Ok(servers) => {
+                let paths = self.paths();
+                let mut to_resync: Vec<McpServer> = Vec::new();
                 self.mutate_store(|st| {
                     for (name, server_type, cfg) in servers {
-                        let s = McpServer::new(name, server_type, cfg);
-                        mcp::upsert(&mut st.mcp, s);
+                        if let Some(existing) =
+                            st.mcp.servers.iter_mut().find(|e| e.name == name)
+                        {
+                            existing.server_type = server_type;
+                            existing.server_config = cfg;
+                            existing.touch();
+                            if existing.management_enabled {
+                                to_resync.push(existing.clone());
+                            }
+                        } else {
+                            let s = McpServer::new(name, server_type, cfg);
+                            mcp::upsert(&mut st.mcp, s);
+                        }
                         count += 1;
                     }
                 });
+                let mut sync_err: Option<String> = None;
+                for server in &to_resync {
+                    for key in &server.enabled_tools {
+                        if let Some(tool) = ToolId::from_key(key)
+                            && let Err(e) = mcp::sync_server_to_tool(&paths, server, tool)
+                            && sync_err.is_none()
+                        {
+                            sync_err = Some(format!("{}/{}: {e}", server.name, tool.name_en()));
+                        }
+                    }
+                }
                 self.mcp_import_json_modal.set(None);
-                self.show_toast(
-                    self.raw(&format!("已导入 {count} 个 MCP 服务"), &format!("Imported {count} MCP server(s)")),
-                    false,
-                );
+                if let Some(err) = sync_err {
+                    self.show_toast(
+                        self.raw(
+                            &format!("已导入 {count} 个服务，但部分工具同步失败：{err}"),
+                            &format!("Imported {count} server(s), sync failed: {err}"),
+                        ),
+                        true,
+                    );
+                } else {
+                    self.show_toast(
+                        self.raw(
+                            &format!("已导入 {count} 个 MCP 服务"),
+                            &format!("Imported {count} MCP server(s)"),
+                        ),
+                        false,
+                    );
+                }
             }
             Err(e) => self.show_toast(e, true),
         }
