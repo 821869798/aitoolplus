@@ -83,13 +83,11 @@ pub fn shell(app: AppStore) -> impl IntoElement {
             }),
     );
 
-    // Hydrate live gateway takeover status and active startup page data once on mount.
-    app.init_gateway_on_startup();
-    app.ensure_usage_background_worker();
+    // Hydrate active page data on window mount (gateway & usage worker start once in App()).
     if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty) {
         app.refresh_today_usage_summary();
     }
-    match app.page() {
+    match untracked(|| app.page()) {
         Page::Usage => app.catch_up_usage_if_due(true),
         Page::Antigravity => app.catch_up_antigravity_if_due(),
         Page::Apps => app.refresh_local_env(),

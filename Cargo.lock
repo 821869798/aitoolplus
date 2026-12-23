@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "aitoolplus-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aitoolplus-core",
  "base64 0.22.1",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "aitoolplus-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",

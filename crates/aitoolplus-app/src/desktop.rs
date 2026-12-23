@@ -23,6 +23,9 @@ pub fn start_background_loops(app: AppStore) {
     }
 
     nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::Explicit);
+    nsh_core::element::desktop::on_quit_request(move || {
+        app.cleanup_and_quit();
+    });
 
     // Clean up `.nsh-updater-old-*` leftovers from prior in-place updates off the UI thread.
     app.spawn_app(async move {
@@ -287,7 +290,10 @@ pub fn sync_app_menu(app: AppStore) {
     let mut app_items = vec![
         MenuItem::new(app.raw("设置…", "Settings…").to_string())
             .shortcut("mod+,")
-            .on_select(move || app.navigate(Page::Settings)),
+            .on_select(move || {
+                app.navigate(Page::Settings);
+                app.show_main_window();
+            }),
         MenuItem::separator(),
         MenuItem::role(MenuRole::Hide),
     ];

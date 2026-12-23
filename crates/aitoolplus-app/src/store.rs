@@ -1997,6 +1997,7 @@ impl AppStore {
         let webdav_cfg = settings.webdav.clone();
         let s3_cfg = settings.s3.clone();
         let initial_lang = settings.language;
+        let initial_window_open = !(os().is_desktop() && settings.start_minimized);
         let initial_visible_tools = settings.visible_tools.clone();
         let initial_proxy_active =
             settings.proxy_mode == aitoolplus_core::settings::ProxyMode::Custom
@@ -2038,7 +2039,7 @@ impl AppStore {
             page: signal(initial_page),
             tool_tab: signal(ToolTab::Providers),
             settings_tab: signal(SettingsTab::General),
-            window_open: signal(true),
+            window_open: signal(initial_window_open),
             main_window_ref: stored(None),
             toast: signal(None),
             toast_seq: stored(0),

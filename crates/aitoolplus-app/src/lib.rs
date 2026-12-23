@@ -43,6 +43,10 @@ pub fn App() -> impl IntoElement {
         desktop::sync_app_menu(app);
     });
     desktop::start_background_loops(app);
+    // Start gateway and usage background worker once on App mount so they run
+    // even with `start_minimized = true` and don't re-run on tray reopen.
+    app.init_gateway_on_startup();
+    app.ensure_usage_background_worker();
 
     let mut tb = nsh_core::desktop::TitleBarOptions::default();
     tb.style = nsh_core::desktop::TitleBarStyle::Hidden;

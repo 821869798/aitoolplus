@@ -604,13 +604,13 @@ fn solid_tier_badge(tier: &str) -> View {
     let up = tier.to_uppercase();
     let (icon_svg, label, bg, fg): (&'static str, &'static str, fn() -> nsh_core::element::AdaptiveColor, fn() -> nsh_core::element::AdaptiveColor) =
         if up.contains("ULTRA") {
-            (icons::STAR_FILL_SVG, "ULTRA", ut::ag_ultra_subtle, ut::ag_ultra)
+            (icons::STAR_FILL_SVG, "ULTRA", ut::ag_ultra, || theme().primary_foreground)
         } else if up.contains("ENTERPRISE") {
-            (icons::BUILDING_SVG, "ENTERPRISE", ut::ag_enterprise_subtle, ut::ag_enterprise)
+            (icons::BUILDING_SVG, "ENTERPRISE", ut::ag_enterprise, || theme().primary_foreground)
         } else if up.contains("PRO") {
-            (icons::DIAMOND_FILL_SVG, "PRO", ut::ag_pro_subtle, ut::ag_pro)
+            (icons::DIAMOND_FILL_SVG, "PRO", ut::ag_pro, || theme().primary_foreground)
         } else if up.contains("PLUS") {
-            (icons::SPARKLES_SVG, "PLUS", ut::ag_plus_subtle, ut::ag_plus)
+            (icons::SPARKLES_SVG, "PLUS", ut::ag_plus, ut::ag_plus_fg)
         } else {
             (icons::CIRCLE_DOT_SVG, "FREE", ut::row_hover, || theme().secondary)
         };
@@ -629,7 +629,7 @@ fn solid_tier_badge(tier: &str) -> View {
             text(label)
                 .text_size(px(10.0))
                 .line_height(ui::safe_line_height(10.0))
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .number_of_lines(1),
         )

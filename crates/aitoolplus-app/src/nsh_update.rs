@@ -31,8 +31,79 @@ pub struct CheckedUpdate {
     pub nsh_signed: Option<NshSignedAsset>,
 }
 
+/// Match Inno Setup uninstaller files (`unins000.exe`, `.dat`, `.msg`) that
+/// `nsh-updater` preserves when swapping entries in an app directory.
+fn is_inno_uninstaller_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((stem, ext)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext, "exe" | "dat" | "msg")
+        && stem.len() == 8
+        && stem.starts_with("unins")
+        && stem[5..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Ensure a Windows directory contains only the app executable, Inno Setup
+/// uninstaller files, or `.nsh-updater-*` leftovers so directory-level entry
+/// swapping can never disturb unrelated user files (e.g. a portable exe in
+/// `Downloads` or `Desktop`).
+#[cfg(any(target_os = "windows", test))]
+fn is_dedicated_windows_dir(root: &Path, exe_name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut saw_any = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        saw_any = true;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let allowed = name.eq_ignore_ascii_case(exe_name)
+            || is_inno_uninstaller_file(&name)
+            || name.starts_with(".nsh-updater-");
+        if !allowed {
+            return false;
+        }
+    }
+    saw_any
+}
+
+/// Ensure a Linux directory is an app-exclusive directory rather than a shared
+/// bin/user directory (`/usr/bin`, `~/.local/bin`, `Downloads`, etc.).
+#[cfg(any(target_os = "linux", test))]
+fn is_dedicated_linux_dir(root: &Path, exe_name: &str) -> bool {
+    if let Some(dir_name) = root.file_name().and_then(|n| n.to_str())
+        && matches!(
+            dir_name,
+            "bin" | "sbin" | "usr" | "local" | "Desktop" | "Downloads"
+        )
+    {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut saw_any = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        saw_any = true;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name != exe_name && !name.starts_with(".nsh-updater-") {
+            return false;
+        }
+    }
+    saw_any
+}
+
 /// Resolve the running desktop installation handle for `nsh-updater`.
-/// Returns `None` in debug builds, non-desktop targets, or Scoop installs.
+/// Returns `None` in debug builds, non-desktop targets, Scoop installs, or
+/// non-exclusive directories (e.g. portable exe in `Downloads` or `/usr/bin`).
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub fn current_installation() -> Option<nsh_updater::install::Installation> {
     if cfg!(debug_assertions) || updater::is_scoop_install() {
@@ -47,7 +118,17 @@ pub fn current_installation() -> Option<nsh_updater::install::Installation> {
             return None;
         }
     } else {
-        exe.parent()?
+        let parent = exe.parent()?;
+        let exe_name = exe.file_name()?.to_str()?;
+        #[cfg(target_os = "windows")]
+        if !is_dedicated_windows_dir(parent, exe_name) {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        if !is_dedicated_linux_dir(parent, exe_name) {
+            return None;
+        }
+        parent
     };
     nsh_updater::install::Installation::directory(root, &exe)
 }
@@ -141,6 +222,17 @@ pub fn check_latest_with_nsh_or_fallback(
     mirror: UpdateMirror,
     custom_prefix: &str,
 ) -> Result<CheckedUpdate, String> {
+    // Non-nsh installations (read-only `/usr/bin`, Program Files, portable exe in
+    // Downloads, Scoop, or debug builds) must receive their native elevated/single-file
+    // asset from `latest.json` instead of a `-nsh` archive.
+    if !can_install_via_nsh() {
+        let info = updater::check_latest_with_mirror(current_version, mirror, custom_prefix)?;
+        return Ok(CheckedUpdate {
+            info,
+            nsh_signed: None,
+        });
+    }
+
     let version = std::env::var("AITOOLPLUS_CURRENT_VERSION")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -356,5 +448,49 @@ mod tests {
                 .is_err(),
             "tampered manifest must be rejected"
         );
+    }
+
+    #[test]
+    fn dedicated_windows_dir_accepts_inno_and_rejects_shared_downloads() {
+        let base = std::env::temp_dir().join(format!(
+            "aitoolplus-nsh-win-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let inno_dir = base.join("AI ToolPlus");
+        std::fs::create_dir_all(&inno_dir).unwrap();
+        std::fs::write(inno_dir.join("aitoolplus.exe"), b"").unwrap();
+        std::fs::write(inno_dir.join("unins000.exe"), b"").unwrap();
+        std::fs::write(inno_dir.join("unins000.dat"), b"").unwrap();
+        std::fs::write(inno_dir.join(".nsh-updater-old-1-aitoolplus.exe"), b"").unwrap();
+        assert!(is_dedicated_windows_dir(&inno_dir, "aitoolplus.exe"));
+
+        let shared_dir = base.join("Downloads");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::write(shared_dir.join("aitoolplus.exe"), b"").unwrap();
+        std::fs::write(shared_dir.join("important.pdf"), b"").unwrap();
+        assert!(!is_dedicated_windows_dir(&shared_dir, "aitoolplus.exe"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dedicated_linux_dir_accepts_app_dir_and_rejects_local_bin() {
+        let base = std::env::temp_dir().join(format!(
+            "aitoolplus-nsh-linux-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let app_dir = base.join("aitoolplus");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(app_dir.join("aitoolplus"), b"").unwrap();
+        assert!(is_dedicated_linux_dir(&app_dir, "aitoolplus"));
+
+        let bin_dir = base.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("aitoolplus"), b"").unwrap();
+        assert!(!is_dedicated_linux_dir(&bin_dir, "aitoolplus"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
