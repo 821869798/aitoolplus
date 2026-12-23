@@ -169,6 +169,7 @@ pub fn shell(app: AppStore) -> impl IntoElement {
 }
 
 fn sidebar(app: AppStore) -> impl IntoElement {
+    let is_macos = os() == Os::MacOs;
     let sb = view()
         .test_id("sidebar")
         .w(px(200.0))
@@ -179,8 +180,51 @@ fn sidebar(app: AppStore) -> impl IntoElement {
     let sb = sb.bg(move || theme().sidebar.opacity(0.72));
     #[cfg(not(target_os = "macos"))]
     let sb = sb.bg(move || theme().sidebar);
-    sb
+    let sb = if is_macos {
+        sb.child(
+            view()
+                .test_id("sidebar-traffic-bar")
+                .h(px(48.0))
+                .pl(move || px((window_title_bar().left.0 + 8.0).max(78.0)))
+                .pr(px(12.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .window_drag(true)
+                .child(sidebar_toggle_button(app)),
+        )
         .child(
+            view()
+                .test_id("sidebar-brand")
+                .h(px(34.0))
+                .px(px(14.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .border_b_1()
+                .border_color(move || theme().sidebar_border)
+                .window_drag(true)
+                .child(
+                    image(icons::app_icon())
+                        .test_id("sidebar-brand-icon")
+                        .size(px(20.0))
+                        .rounded(px(5.0))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    text("AI ToolPlus")
+                        .test_id("sidebar-brand-text")
+                        .text_size(px(14.5))
+                        .line_height(ui::safe_line_height(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().sidebar_foreground)
+                        .number_of_lines(1),
+                ),
+        )
+    } else {
+        sb.child(
             view()
                 .test_id("sidebar-brand")
                 .h(px(48.0))
@@ -210,6 +254,8 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                         .number_of_lines(1),
                 ),
         )
+    };
+    sb
         .child(
             scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
                 view()
@@ -634,13 +680,15 @@ fn sidebar_toggle_button(app: AppStore) -> impl IntoElement {
 }
 
 fn compact_window_bar(app: AppStore) -> View {
-    view()
+    let is_macos = os() == Os::MacOs;
+    let bar = view()
         .test_id("topbar")
         .h(px(48.0))
         .w_full()
         .pl(move || {
             if app.sidebar_collapsed.get() {
-                px((window_title_bar().left.0 + 12.0).max(16.0))
+                let min_left = if is_macos { 84.0 } else { 16.0 };
+                px((window_title_bar().left.0 + 12.0).max(min_left))
             } else {
                 px(16.0)
             }
@@ -652,11 +700,19 @@ fn compact_window_bar(app: AppStore) -> View {
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().sidebar_border)
-        .window_drag(true)
-        .child(sidebar_toggle_button(app))
+        .window_drag(true);
+    if is_macos {
+        bar.child(when(
+            move || app.sidebar_collapsed.get(),
+            move || sidebar_toggle_button(app),
+        ))
+    } else {
+        bar.child(sidebar_toggle_button(app))
+    }
 }
 
 fn topbar(app: AppStore) -> View {
+    let is_macos = os() == Os::MacOs;
     let title_fn = move || match app.page() {
         Page::Tool(tool) => app.tool_name(tool),
         Page::Antigravity => match app.ag_tab.get() {
@@ -672,12 +728,28 @@ fn topbar(app: AppStore) -> View {
         Page::Settings => app.tr("layout.settings"),
     };
 
+    let left_group = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0));
+    let left_group = if is_macos {
+        left_group.child(when(
+            move || app.sidebar_collapsed.get(),
+            move || sidebar_toggle_button(app),
+        ))
+    } else {
+        left_group.child(sidebar_toggle_button(app))
+    };
+
     view()
         .test_id("topbar")
         .h(px(48.0))
         .pl(move || {
             if app.sidebar_collapsed.get() {
-                px((window_title_bar().left.0 + 12.0).max(16.0))
+                let min_left = if is_macos { 84.0 } else { 16.0 };
+                px((window_title_bar().left.0 + 12.0).max(min_left))
             } else {
                 px(16.0)
             }
@@ -693,13 +765,7 @@ fn topbar(app: AppStore) -> View {
         .border_color(move || theme().sidebar_border)
         .window_drag(true)
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(sidebar_toggle_button(app))
+            left_group
                 .child(
                     text(title_fn)
                         .test_id("topbar-title")

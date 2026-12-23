@@ -1612,7 +1612,8 @@ fn pi_and_opencode_split_enabled_and_disabled_sections() {
 
     // Collapse & expand disabled section
     app.press("id:providers-disabled-toggle").unwrap();
-    assert!(!app.screen().matches("id:provider-card-pi-dis-1").unwrap_or(false));
+    app.wait_for_gone("id:provider-card-pi-dis-1", Duration::from_secs(3))
+        .unwrap();
     app.press("id:providers-disabled-toggle").unwrap();
     app.wait_for("id:provider-card-pi-dis-1").unwrap();
 
@@ -1636,7 +1637,8 @@ fn pi_and_opencode_split_enabled_and_disabled_sections() {
     // Enable pi-dis-1 -> moves to enabled section and disabled section disappears
     app.press("id:prov-toggle-pi-dis-1").unwrap();
     app.wait_for("id:provider-card-pi-dis-1").unwrap();
-    assert!(!app.screen().matches("id:providers-disabled-section").unwrap_or(false));
+    app.wait_for_gone("id:providers-disabled-section", Duration::from_secs(3))
+        .unwrap();
 
     // 2. OpenCode: enabled and disabled sections separated
     app.press("id:nav-opencode").unwrap();
@@ -1677,6 +1679,65 @@ fn sidebar_toggle_collapses_and_restores_without_overflow() {
     app.press("id:sidebar-toggle").unwrap();
     app.wait_for("id:sidebar").unwrap();
     assert_shell_geometry(&app, 960.0, "sidebar-restored-960");
+}
+
+#[test]
+fn macos_sidebar_clears_traffic_lights_without_truncation() {
+    let _env = TempEnv::new("macos-sidebar-traffic");
+    let mut cfg = EngineConfig::new(Root::of::<aitoolplus_app::App>());
+    cfg.viewport = Size::new(Points(1180.0), Points(760.0));
+    cfg.environment = nsh_engine::Environment {
+        os: nsh_core::element::Os::MacOs,
+        ..nsh_engine::Environment::default()
+    };
+    let mut app = Headless::start(cfg).expect("headless start failed");
+    app.wait_for("id:sidebar-traffic-bar").unwrap();
+    app.wait_for("id:sidebar-brand").unwrap();
+    app.wait_for("id:sidebar-brand-text").unwrap();
+    app.wait_for("id:sidebar-toggle").unwrap();
+
+    let traffic = app.screen().layout("id:sidebar-traffic-bar").unwrap().unwrap().bounds;
+    assert!((traffic.origin.y.0).abs() <= 1.0, "traffic bar must sit at top");
+    assert!((traffic.size.height.0 - 48.0).abs() <= 1.0, "traffic bar height must match topbar");
+
+    let toggle = app.screen().layout("id:sidebar-toggle").unwrap().unwrap().bounds;
+    assert!(
+        toggle.origin.x.0 >= 78.0,
+        "sidebar toggle must clear macOS traffic lights (x={})",
+        toggle.origin.x.0
+    );
+
+    let brand = app.screen().layout("id:sidebar-brand").unwrap().unwrap().bounds;
+    assert!(
+        brand.origin.y.0 >= 47.0,
+        "brand row must sit below macOS traffic-light bar (y={})",
+        brand.origin.y.0
+    );
+    let brand_text = app.screen().layout("id:sidebar-brand-text").unwrap().unwrap().bounds;
+    assert!(
+        brand_text.origin.x.0 + brand_text.size.width.0 <= 200.0,
+        "brand text must stay inside 200px sidebar (right={})",
+        brand_text.origin.x.0 + brand_text.size.width.0
+    );
+    assert_vertically_centered(&app, "id:sidebar-brand", "id:sidebar-brand-text", "macos-brand");
+    assert_no_horizontal_overflow(&app, 1180.0, "macos-sidebar-open");
+
+    // Collapse sidebar -> toggle moves cleanly to topbar past traffic lights
+    app.press("id:sidebar-toggle").unwrap();
+    app.wait_for_gone("id:sidebar", Duration::from_secs(3)).unwrap();
+    app.wait_for("id:sidebar-toggle").unwrap();
+    let collapsed_toggle = app.screen().layout("id:sidebar-toggle").unwrap().unwrap().bounds;
+    assert!(
+        collapsed_toggle.origin.x.0 >= 78.0,
+        "collapsed topbar toggle must clear macOS traffic lights (x={})",
+        collapsed_toggle.origin.x.0
+    );
+    assert_no_horizontal_overflow(&app, 1180.0, "macos-sidebar-collapsed");
+
+    // Restore sidebar
+    app.press("id:sidebar-toggle").unwrap();
+    app.wait_for("id:sidebar").unwrap();
+    app.wait_for("id:sidebar-traffic-bar").unwrap();
 }
 
 #[test]

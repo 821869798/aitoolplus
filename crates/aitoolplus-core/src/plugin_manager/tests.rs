@@ -163,11 +163,12 @@ fn parses_mcode_openclaw_pi_and_agy_with_cross_id_alignment() {
     assert_eq!(agy_inst[3].marketplace, "");
     assert!(agy_inst[3].removable);
     assert_eq!(agy_inst[3].capabilities, vec!["skills"]);
-    let tmp_paths = Paths::new(std::path::PathBuf::from("C:\\u"), std::path::PathBuf::from("C:\\d"));
-    assert_eq!(agy_gemini_root(&tmp_paths), std::path::PathBuf::from("C:\\u\\.gemini"));
+    let home = std::path::PathBuf::from("test-home");
+    let tmp_paths = Paths::new(home.clone(), std::path::PathBuf::from("test-data"));
+    assert_eq!(agy_gemini_root(&tmp_paths), home.join(".gemini"));
     assert_eq!(
         app_config_dir(PluginApp::Antigravity, &tmp_paths),
-        std::path::PathBuf::from("C:\\u\\.gemini\\antigravity-cli")
+        home.join(".gemini").join("antigravity-cli")
     );
     let agy_cat = parse_agy_marketplace(
         &serde_json::json!({"name": "antigravity-plugins-official", "plugins": [
