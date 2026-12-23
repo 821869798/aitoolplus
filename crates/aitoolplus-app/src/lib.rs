@@ -6,6 +6,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 mod config_watch;
 mod desktop;
 mod i18n;
+pub mod nsh_update;
 mod pages;
 mod shell;
 pub mod store;

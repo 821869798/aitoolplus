@@ -31,6 +31,7 @@ log = { version = "0.4", features = ["release_max_level_info"] }
 
 nsh-core = { version = "0.10.1", features = ["svg"] }
 nsh-base = { version = "0.10.1", default-features = false, features = ["plot"] }
+nsh-updater = "0.10.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["svg", "plot"] }

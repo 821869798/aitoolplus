@@ -57,6 +57,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 mkdir -p "$DIST_DIR"
 rm -f "$TAR_PATH" "$TAR_PATH.sha256" "$DEB_PATH" "$DEB_PATH.sha256" "$RPM_PATH" "$RPM_PATH.sha256"
+NSH_TAR_NAME="aitoolplus-linux-${TAR_ARCH}-nsh.tar.gz"
+NSH_TAR_PATH="$DIST_DIR/$NSH_TAR_NAME"
+rm -f "$NSH_TAR_PATH" "$NSH_TAR_PATH.sha256"
 
 echo "Packaging Linux ($TAR_ARCH / $DEB_ARCH / $RPM_ARCH) v$VERSION from $BIN_PATH..."
 
@@ -84,6 +87,15 @@ chmod 755 "$TAR_STAGE/install.sh"
 
 tar -czf "$TAR_PATH" -C "$TAR_STAGE" .
 sha256sum "$TAR_PATH" | awk '{print tolower($1)}' > "$TAR_PATH.sha256"
+
+# 1b. Single-directory archive for atomic nsh-updater in-app replacement
+NSH_STAGE="$WORK_DIR/nsh/aitoolplus"
+mkdir -p "$NSH_STAGE"
+cp "$BIN_PATH" "$NSH_STAGE/aitoolplus"
+chmod 755 "$NSH_STAGE/aitoolplus"
+tar -czf "$NSH_TAR_PATH" -C "$WORK_DIR/nsh" aitoolplus
+sha256sum "$NSH_TAR_PATH" | awk '{print tolower($1)}' > "$NSH_TAR_PATH.sha256"
+echo "Packaged $NSH_TAR_PATH (sha256: $(cat "$NSH_TAR_PATH.sha256"))"
 
 # 2. Debian/Ubuntu .deb package
 DEB_STAGE="$WORK_DIR/deb"

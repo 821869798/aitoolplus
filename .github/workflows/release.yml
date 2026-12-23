@@ -108,7 +108,19 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/build-installer.ps1 -SkipBuild
           Compress-Archive -Path target/release/aitoolplus.exe -DestinationPath target/dist/aitoolplus-windows-x86_64.zip -Force
 
-          foreach ($file in @("target/dist/aitoolplus-windows-x64-setup.exe", "target/dist/aitoolplus-windows-x86_64.zip")) {
+          # Single-directory archive (`aitoolplus/aitoolplus.exe`) for atomic nsh-updater replacement
+          $nshStage = Join-Path $env:RUNNER_TEMP "aitoolplus-nsh-win"
+          if (Test-Path $nshStage) { Remove-Item -Recurse -Force $nshStage }
+          New-Item -ItemType Directory -Path (Join-Path $nshStage "aitoolplus") | Out-Null
+          Copy-Item target/release/aitoolplus.exe (Join-Path $nshStage "aitoolplus/aitoolplus.exe")
+          Compress-Archive -Path (Join-Path $nshStage "aitoolplus") -DestinationPath target/dist/aitoolplus-windows-x86_64-nsh.zip -Force
+          Remove-Item -Recurse -Force $nshStage
+
+          foreach ($file in @(
+            "target/dist/aitoolplus-windows-x64-setup.exe",
+            "target/dist/aitoolplus-windows-x86_64.zip",
+            "target/dist/aitoolplus-windows-x86_64-nsh.zip"
+          )) {
             if (-not (Test-Path $file)) { throw "Expected artifact not found: $file" }
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             $hash | Out-File -FilePath "$file.sha256" -Encoding ascii
@@ -123,6 +135,8 @@ jobs:
             target/dist/aitoolplus-windows-x64-setup.exe.sha256
             target/dist/aitoolplus-windows-x86_64.zip
             target/dist/aitoolplus-windows-x86_64.zip.sha256
+            target/dist/aitoolplus-windows-x86_64-nsh.zip
+            target/dist/aitoolplus-windows-x86_64-nsh.zip.sha256
 
   build-macos-arm64:
     name: Build macOS (Apple Silicon arm64)
@@ -165,6 +179,8 @@ jobs:
           path: |
             target/dist/aitoolplus-macos-arm64.dmg
             target/dist/aitoolplus-macos-arm64.dmg.sha256
+            target/dist/aitoolplus-macos-arm64.app.tar.gz
+            target/dist/aitoolplus-macos-arm64.app.tar.gz.sha256
 
   build-linux:
     name: Build Linux (${{ matrix.arch }})
@@ -235,12 +251,17 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate Unified latest.json
+      - name: Generate Legacy latest.json and Signed nsh-latest.json
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          NSH_UPDATER_PRIVATE_KEY: ${{ secrets.NSH_UPDATER_PRIVATE_KEY }}
+          EXPECTED_NSH_PUBLIC_KEY: "SYiS1VKJddL0v4v59ftcBRLTkkXwexFQ/29reBR0qoQ="
         run: |
+          python3 -c "import cryptography" >/dev/null 2>&1 || python3 -m pip install -q cryptography
           python3 - <<'PY'
-          import json, os, datetime, pathlib
+          import base64, datetime, json, os, pathlib
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives import serialization
 
           tag = os.environ["RELEASE_TAG"]
           version = tag.lstrip("v")
@@ -252,8 +273,9 @@ jobs:
               p = dist / f"{name}.sha256"
               return p.read_text().strip().split()[0].lower() if p.is_file() else ""
 
-          platforms = {}
-          mapping = {
+          # 1. Legacy latest.json (kept for 0.2.x / 0.3.0 seamless upgrade)
+          legacy_platforms = {}
+          legacy_mapping = {
               "windows-x86_64": "aitoolplus-windows-x64-setup.exe",
               "darwin-aarch64": "aitoolplus-macos-arm64.dmg",
               "linux-x86_64": "aitoolplus-linux-x86_64.tar.gz",
@@ -263,24 +285,78 @@ jobs:
               "linux-x86_64-rpm": "aitoolplus-linux-x86_64.rpm",
               "linux-aarch64-rpm": "aitoolplus-linux-aarch64.rpm",
           }
-          for key, filename in mapping.items():
+          for key, filename in legacy_mapping.items():
               file_path = dist / filename
               if file_path.is_file():
-                  platforms[key] = {
+                  legacy_platforms[key] = {
                       "url": f"https://github.com/{repo}/releases/download/{tag}/{filename}",
                       "sha256": read_sha(filename),
                       "size": file_path.stat().st_size,
                   }
 
-          manifest = {
+          legacy_manifest = {
               "version": version,
               "notes": f"AIToolPlus {tag} release",
               "pub_date": pub_date,
-              "platforms": platforms,
+              "platforms": legacy_platforms,
           }
-          out = dist / "latest.json"
-          out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-          print(out.read_text(encoding="utf-8"))
+          legacy_out = dist / "latest.json"
+          legacy_out.write_text(json.dumps(legacy_manifest, indent=2) + "\n", encoding="utf-8")
+          print("=== latest.json ===")
+          print(legacy_out.read_text(encoding="utf-8"))
+
+          # 2. Signed nsh-latest.json + nsh-latest.json.sig for nsh-updater
+          secret_b64 = os.environ.get("NSH_UPDATER_PRIVATE_KEY", "").strip()
+          if not secret_b64:
+              raise SystemExit("Missing NSH_UPDATER_PRIVATE_KEY secret")
+          seed = base64.b64decode(secret_b64)
+          if len(seed) != 32:
+              raise SystemExit(f"Expected 32-byte Ed25519 seed, got {len(seed)}")
+          priv = Ed25519PrivateKey.from_private_bytes(seed)
+          pub_raw = priv.public_key().public_bytes(
+              encoding=serialization.Encoding.Raw,
+              format=serialization.PublicFormat.Raw,
+          )
+          pub_b64 = base64.b64encode(pub_raw).decode("ascii")
+          expected_pub = os.environ["EXPECTED_NSH_PUBLIC_KEY"].strip()
+          if pub_b64 != expected_pub:
+              raise SystemExit(f"Derived public key mismatch: {pub_b64} != {expected_pub}")
+
+          nsh_platforms = {}
+          nsh_mapping = {
+              "windows-x86_64": "aitoolplus-windows-x86_64-nsh.zip",
+              "macos-aarch64": "aitoolplus-macos-arm64.app.tar.gz",
+              "linux-x86_64": "aitoolplus-linux-x86_64-nsh.tar.gz",
+              "linux-aarch64": "aitoolplus-linux-aarch64-nsh.tar.gz",
+          }
+          for key, filename in nsh_mapping.items():
+              file_path = dist / filename
+              if file_path.is_file():
+                  nsh_platforms[key] = {
+                      "url": filename,
+                      "sha256": read_sha(filename),
+                      "size": file_path.stat().st_size,
+                  }
+
+          nsh_manifest = {
+              "id": "com.unifan.aitoolplus",
+              "version": version,
+              "notes": f"AIToolPlus {tag} release",
+              "platforms": nsh_platforms,
+          }
+          nsh_bytes = (json.dumps(nsh_manifest, indent=2) + "\n").encode("utf-8")
+          sig_bytes = priv.sign(b"nsh-updater-manifest\0" + nsh_bytes)
+          # Self-verify signature before writing
+          priv.public_key().verify(sig_bytes, b"nsh-updater-manifest\0" + nsh_bytes)
+
+          (dist / "nsh-latest.json").write_bytes(nsh_bytes)
+          (dist / "nsh-latest.json.sig").write_text(
+              base64.b64encode(sig_bytes).decode("ascii") + "\n",
+              encoding="ascii",
+          )
+          print("=== nsh-latest.json ===")
+          print(nsh_bytes.decode("utf-8"))
+          print("Verified nsh-latest.json.sig against public key.")
           PY
 
       - name: Create GitHub Release

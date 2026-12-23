@@ -210,6 +210,30 @@ fn build_updater_agent(
         .build()
 }
 
+/// Fetch raw bytes from `url`, returning `Ok(None)` on HTTP 404.
+/// Reads at most `max_bytes` bytes to guard against unexpected payloads.
+pub fn fetch_url_bytes(url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    let resp = match build_updater_agent(url, 8, 15)
+        .get(url)
+        .set("User-Agent", "AIToolPlus-Updater")
+        .call()
+    {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(format!("request failed: {e}")),
+    };
+    let mut buf = Vec::new();
+    let limit = max_bytes.saturating_add(1) as u64;
+    resp.into_reader()
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("response exceeded {max_bytes} bytes"));
+    }
+    Ok(Some(buf))
+}
+
 fn build_check_candidates(api: &str, mirror: UpdateMirror, custom_prefix: &str) -> Vec<String> {
     let mut candidates = Vec::new();
     let mut push_unique = |url: String| {

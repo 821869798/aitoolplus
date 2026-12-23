@@ -1797,6 +1797,7 @@ pub struct AppStore {
     pub update_error: Signal<Option<String>>,
     update_cancel: Stored<Option<Arc<AtomicBool>>>,
     update_silent_in_flight: Stored<bool>,
+    update_nsh_asset: Stored<Option<crate::nsh_update::NshSignedAsset>>,
     last_runtime_write_ms: Stored<Arc<AtomicU64>>,
     pub(crate) gateway_handle: Stored<Option<Arc<GatewayServerHandle>>>,
 
@@ -2067,6 +2068,7 @@ impl AppStore {
             update_error: signal(None),
             update_cancel: stored(None),
             update_silent_in_flight: stored(false),
+            update_nsh_asset: stored(None),
             last_runtime_write_ms: stored(Arc::new(AtomicU64::new(0))),
             gateway_handle: stored(None),
 
@@ -3839,7 +3841,7 @@ impl AppStore {
         });
         #[cfg(not(target_arch = "wasm32"))]
         let res = blocking(move || {
-            aitoolplus_core::updater::check_latest_with_mirror(
+            crate::nsh_update::check_latest_with_nsh_or_fallback(
                 env!("CARGO_PKG_VERSION"),
                 mirror,
                 &custom_mirror,
@@ -3847,14 +3849,14 @@ impl AppStore {
         })
         .await;
         #[cfg(target_arch = "wasm32")]
-        let res: Result<Result<aitoolplus_core::updater::UpdateInfo, _>, _> = Err(String::new());
+        let res: Result<Result<crate::nsh_update::CheckedUpdate, _>, _> = Err(String::new());
 
         match res {
-            Ok(Ok(info)) => {
+            Ok(Ok(checked)) => {
                 self.update_settings(|s| {
                     s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
                 });
-                if info.update_available
+                if checked.info.update_available
                     && !matches!(
                         self.update_phase.get_untracked(),
                         UpdatePhase::Checking
@@ -3863,8 +3865,9 @@ impl AppStore {
                             | UpdatePhase::Installing
                     )
                 {
-                    let v = info.latest_version.clone();
-                    self.update_info.set(Some(info));
+                    let v = checked.info.latest_version.clone();
+                    self.update_nsh_asset.replace(checked.nsh_signed);
+                    self.update_info.set(Some(checked.info));
                     self.update_phase.set(UpdatePhase::Available);
                     self.update_status.set(Some(format!(
                         "{}: v{v}",
@@ -3891,11 +3894,13 @@ impl AppStore {
         self.update_error.set(None);
         self.update_progress.set(None);
         self.update_downloaded_path.set(None);
+        self.update_nsh_asset.replace(None);
         let checking_sig = self.update_checking;
         let phase_sig = self.update_phase;
         let error_sig = self.update_error;
         let status_sig = self.update_status;
         let info_sig = self.update_info;
+        let nsh_asset_slot = self.update_nsh_asset;
         let (mirror, custom_mirror) = self.with_settings(|s| {
             (
                 s.update_mirror,
@@ -3907,7 +3912,7 @@ impl AppStore {
         self.spawn_app(async move {
             #[cfg(not(target_arch = "wasm32"))]
             let res = blocking(move || {
-                aitoolplus_core::updater::check_latest_with_mirror(
+                crate::nsh_update::check_latest_with_nsh_or_fallback(
                     env!("CARGO_PKG_VERSION"),
                     mirror,
                     &custom_mirror,
@@ -3915,31 +3920,34 @@ impl AppStore {
             })
             .await;
             #[cfg(target_arch = "wasm32")]
-            let res: Result<Result<aitoolplus_core::updater::UpdateInfo, _>, _> = Err(String::new());
+            let res: Result<Result<crate::nsh_update::CheckedUpdate, _>, _> = Err(String::new());
             match res {
-                Ok(Ok(info)) if info.update_available => {
+                Ok(Ok(checked)) if checked.info.update_available => {
                     app.update_settings(|s| {
                         s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
                     });
-                    let v = info.latest_version.clone();
-                    info_sig.set(Some(info));
+                    let v = checked.info.latest_version.clone();
+                    nsh_asset_slot.replace(checked.nsh_signed);
+                    info_sig.set(Some(checked.info));
                     phase_sig.set(UpdatePhase::Available);
                     status_sig.set(Some(format!(
                         "{}: v{v}",
                         i18n::raw(lang, "发现新版本", "Update available")
                     )));
                 }
-                Ok(Ok(info)) => {
+                Ok(Ok(checked)) => {
                     app.update_settings(|s| {
                         s.last_update_check_time = Some(chrono::Utc::now().to_rfc3339());
                     });
-                    info_sig.set(Some(info));
+                    nsh_asset_slot.replace(None);
+                    info_sig.set(Some(checked.info));
                     phase_sig.set(UpdatePhase::Current);
                     status_sig.set(Some(
                         i18n::raw(lang, "当前已是最新版本", "Already up to date").to_string(),
                     ));
                 }
                 Ok(Err(e)) => {
+                    nsh_asset_slot.replace(None);
                     info_sig.set(None);
                     error_sig.set(Some(e.clone()));
                     phase_sig.set(UpdatePhase::Failed);
@@ -3950,6 +3958,7 @@ impl AppStore {
                 }
                 Err(_) => {
                     let msg = i18n::raw(lang, "检查任务失败", "Update check failed").to_string();
+                    nsh_asset_slot.replace(None);
                     info_sig.set(None);
                     error_sig.set(Some(msg.clone()));
                     phase_sig.set(UpdatePhase::Failed);
@@ -3973,29 +3982,42 @@ impl AppStore {
         if !aitoolplus_core::updater::supports_in_app_update() {
             return;
         }
-        let Some(asset) = aitoolplus_core::updater::best_asset(&info).cloned() else {
-            let msg = self
-                .raw("未找到当前平台的更新包", "No update package found for this platform")
-                .to_string();
-            self.update_error.set(Some(msg.clone()));
-            self.update_phase.set(UpdatePhase::Failed);
-            self.show_toast(msg, true);
-            return;
-        };
-
+        let signed_asset = self.update_nsh_asset.with(|s| s.clone());
         let (mirror, custom_mirror) = self.with_settings(|s| {
             (s.update_mirror, s.custom_update_mirror_url.clone())
         });
-        let download_url = mirror.apply_url(&asset.download_url, &custom_mirror);
+        let (asset_name, asset_size, download_url, mandatory_sha256) =
+            if let Some(signed) = signed_asset {
+                let url = mirror.apply_url(&signed.canonical_url, &custom_mirror);
+                (
+                    signed.filename,
+                    signed.size.unwrap_or(0),
+                    url,
+                    Some(signed.sha256),
+                )
+            } else {
+                let Some(asset) = aitoolplus_core::updater::best_asset(&info).cloned() else {
+                    let msg = self
+                        .raw("未找到当前平台的更新包", "No update package found for this platform")
+                        .to_string();
+                    self.update_error.set(Some(msg.clone()));
+                    self.update_phase.set(UpdatePhase::Failed);
+                    self.show_toast(msg, true);
+                    return;
+                };
+                let url = mirror.apply_url(&asset.download_url, &custom_mirror);
+                (asset.name, asset.size, url, None)
+            };
+
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.update_cancel.replace(Some(Arc::clone(&cancel_flag)));
         self.update_error.set(None);
         self.update_downloaded_path.set(None);
-        self.update_progress.set(Some((0, (asset.size > 0).then_some(asset.size))));
+        self.update_progress.set(Some((0, (asset_size > 0).then_some(asset_size))));
         self.update_phase.set(UpdatePhase::Downloading);
 
         let progress_recv = Arc::new(AtomicU64::new(0));
-        let progress_total = Arc::new(AtomicU64::new(asset.size));
+        let progress_total = Arc::new(AtomicU64::new(asset_size));
         let done_flag = Arc::new(AtomicBool::new(false));
         let prog_sig = self.update_progress;
         let recv_poll = Arc::clone(&progress_recv);
@@ -4023,10 +4045,10 @@ impl AppStore {
             #[cfg(not(target_arch = "wasm32"))]
             let res: Result<Result<PathBuf, String>, _> = blocking(move || {
                 let target_dir = std::env::temp_dir().join("aitoolplus-updates");
-                let output = target_dir.join(&asset.name);
+                let output = target_dir.join(&asset_name);
                 let downloaded = aitoolplus_core::updater::download_with_progress(
                     &download_url,
-                    asset.size,
+                    asset_size,
                     &output,
                     |p| {
                         recv_worker.store(p.downloaded, Ordering::Relaxed);
@@ -4040,12 +4062,7 @@ impl AppStore {
                     let _ = std::fs::remove_file(&downloaded);
                     return Err("__cancelled__".to_owned());
                 }
-                if let Some(expected_sha) = aitoolplus_core::updater::fetch_expected_sha256(
-                    &info,
-                    &asset,
-                    &mirror,
-                    &custom_mirror,
-                ) {
+                if let Some(expected_sha) = mandatory_sha256 {
                     let ok = aitoolplus_core::updater::verify_asset_sha256(
                         &downloaded,
                         &expected_sha,
@@ -4053,6 +4070,27 @@ impl AppStore {
                     if !ok {
                         let _ = std::fs::remove_file(&downloaded);
                         return Err("SHA-256 checksum mismatch".to_owned());
+                    }
+                } else {
+                    let legacy_asset = aitoolplus_core::updater::UpdateAsset {
+                        name: asset_name,
+                        download_url,
+                        size: asset_size,
+                    };
+                    if let Some(expected_sha) = aitoolplus_core::updater::fetch_expected_sha256(
+                        &info,
+                        &legacy_asset,
+                        &mirror,
+                        &custom_mirror,
+                    ) {
+                        let ok = aitoolplus_core::updater::verify_asset_sha256(
+                            &downloaded,
+                            &expected_sha,
+                        )?;
+                        if !ok {
+                            let _ = std::fs::remove_file(&downloaded);
+                            return Err("SHA-256 checksum mismatch".to_owned());
+                        }
                     }
                 }
                 Ok(downloaded)
@@ -4115,6 +4153,8 @@ impl AppStore {
         let Some(path) = self.update_downloaded_path.get_untracked() else {
             return;
         };
+        let use_nsh = self.update_nsh_asset.with(|s| s.is_some())
+            && crate::nsh_update::can_install_via_nsh();
         self.update_phase.set(UpdatePhase::Installing);
         self.update_error.set(None);
         let app = *self;
@@ -4123,12 +4163,17 @@ impl AppStore {
         self.spawn_app(async move {
             #[cfg(not(target_arch = "wasm32"))]
             let res = blocking(move || {
-                aitoolplus_core::updater::install_update_and_restart(&path)
+                if use_nsh {
+                    crate::nsh_update::install_nsh_archive(&path)
+                } else {
+                    aitoolplus_core::updater::install_update_and_restart(&path)
+                }
             })
             .await;
             #[cfg(target_arch = "wasm32")]
             let res: Result<Result<(), String>, _> = Ok(Err("unsupported".to_owned()));
             match res {
+                Ok(Ok(())) if use_nsh => app.cleanup_and_restart(),
                 Ok(Ok(())) => app.cleanup_and_quit(),
                 Ok(Err(e)) => {
                     error_sig.set(Some(e.clone()));
@@ -4211,7 +4256,7 @@ impl AppStore {
         }
     }
 
-    pub fn cleanup_and_quit(&self) {
+    fn cleanup_before_exit(&self) {
         self.flush_pending_saves();
         let paths = self.paths();
         for cli in [GatewayCliKey::Claude, GatewayCliKey::Codex] {
@@ -4222,7 +4267,16 @@ impl AppStore {
             }
         }
         self.gateway_handle.replace(None);
+    }
+
+    pub fn cleanup_and_quit(&self) {
+        self.cleanup_before_exit();
         nsh_core::element::desktop::quit();
+    }
+
+    pub fn cleanup_and_restart(&self) {
+        self.cleanup_before_exit();
+        nsh_core::element::desktop::restart();
     }
 }
 

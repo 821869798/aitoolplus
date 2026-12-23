@@ -71,6 +71,14 @@ else
   codesign --force --deep --sign - "$APP_DIR"
 fi
 
+# Package signed .app.tar.gz for atomic nsh-updater in-app replacement
+NSH_TAR_NAME="aitoolplus-macos-arm64.app.tar.gz"
+NSH_TAR_PATH="$DIST_DIR/$NSH_TAR_NAME"
+rm -f "$NSH_TAR_PATH" "$NSH_TAR_PATH.sha256"
+COPYFILE_DISABLE=1 tar -czf "$NSH_TAR_PATH" -C "$DIST_DIR" "$APP_NAME"
+shasum -a 256 "$NSH_TAR_PATH" | awk '{print tolower($1)}' > "$NSH_TAR_PATH.sha256"
+echo "Packaged $NSH_TAR_PATH (sha256: $(cat "$NSH_TAR_PATH.sha256"))"
+
 # Package drag-and-drop DMG via deterministic hdiutil
 DMG_STAGE="$WORK_DIR/dmg-staging"
 mkdir -p "$DMG_STAGE"

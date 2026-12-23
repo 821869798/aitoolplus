@@ -22,5 +22,9 @@
     "openUrl": {
       "schemes": ["https", "http"]
     }
+  },
+  "updater": {
+    "url": "https://github.com/821869798/aitoolplus/releases/latest/download/nsh-latest.json",
+    "publicKey": "SYiS1VKJddL0v4v59ftcBRLTkkXwexFQ/29reBR0qoQ="
   }
 }

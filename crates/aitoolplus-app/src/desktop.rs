@@ -24,6 +24,11 @@ pub fn start_background_loops(app: AppStore) {
 
     nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::Explicit);
 
+    // Clean up `.nsh-updater-old-*` leftovers from prior in-place updates off the UI thread.
+    app.spawn_app(async move {
+        let _ = blocking(crate::nsh_update::cleanup_leftovers).await;
+    });
+
     // Reopen listener (macOS Dock/Finder reopen or second launch on Windows/Linux).
     on_reopen(move || {
         app.set_window_open(true);
