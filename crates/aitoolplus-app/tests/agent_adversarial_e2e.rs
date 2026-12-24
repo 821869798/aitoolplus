@@ -53,7 +53,11 @@ fn make_temp_paths(label: &str) -> (PathBuf, Paths) {
 }
 
 fn find_exe(name: &str) -> Option<String> {
-    if Command::new(name).arg("--version").output().is_ok() {
+    if Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
         return Some(name.to_string());
     }
     #[cfg(target_os = "windows")]
@@ -62,7 +66,7 @@ fn find_exe(name: &str) -> Option<String> {
         if Command::new("cmd")
             .args(["/C", &cmd_name, "--version"])
             .output()
-            .is_ok()
+            .is_ok_and(|o| o.status.success())
         {
             return Some(cmd_name);
         }
@@ -1001,6 +1005,7 @@ impl MockUpstream {
             while !stop_c.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                         if let Some(req) = read_http_request(&mut stream) {
                             cap_c.lock().unwrap().push(req);

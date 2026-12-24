@@ -36,7 +36,11 @@ fn make_temp_paths(label: &str) -> (std::path::PathBuf, Paths) {
 }
 
 fn find_exe(name: &str) -> Option<String> {
-    if Command::new(name).arg("--version").output().is_ok() {
+    if Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
         return Some(name.to_string());
     }
     #[cfg(target_os = "windows")]
@@ -45,7 +49,7 @@ fn find_exe(name: &str) -> Option<String> {
         if Command::new("cmd")
             .args(["/C", &cmd_name, "--version"])
             .output()
-            .is_ok()
+            .is_ok_and(|o| o.status.success())
         {
             return Some(cmd_name);
         }
