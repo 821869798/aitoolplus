@@ -316,7 +316,7 @@ impl UsageDb {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         let _ = conn.pragma_update(None, "cache_size", -4000);
-        let _ = conn.pragma_update(None, "mmap_size", 33_554_432_i64);
+        let _ = conn.pragma_update(None, "mmap_size", 4_194_304_i64);
         Ok(conn)
     }
 
@@ -4474,6 +4474,12 @@ mod tests {
             .pragma_query_value(None, "cache_size", |r| r.get(0))
             .unwrap();
         assert_eq!(cache_size, -2000);
+
+        let ro_conn = db.connect_readonly().unwrap();
+        let mmap_size: i64 = ro_conn
+            .pragma_query_value(None, "mmap_size", |r| r.get(0))
+            .unwrap();
+        assert!(mmap_size <= 4_194_304_i64 && mmap_size != 33_554_432_i64, "unexpected mmap_size={mmap_size}");
 
         let now = chrono::Utc::now().timestamp();
         conn.execute(

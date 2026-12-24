@@ -304,7 +304,7 @@ impl SessionIndex {
         let _ = conn.pragma_update(None, "query_only", "ON");
         let _ = conn.pragma_update(None, "temp_store", "MEMORY");
         let _ = conn.pragma_update(None, "cache_size", -4000i64);
-        let _ = conn.pragma_update(None, "mmap_size", 33_554_432i64);
+        let _ = conn.pragma_update(None, "mmap_size", 4_194_304i64);
         Ok(Self { conn })
     }
 
@@ -315,7 +315,7 @@ impl SessionIndex {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let _ = conn.pragma_update(None, "temp_store", "MEMORY");
         let _ = conn.pragma_update(None, "cache_size", -4000i64);
-        let _ = conn.pragma_update(None, "mmap_size", 33_554_432i64);
+        let _ = conn.pragma_update(None, "mmap_size", 4_194_304i64);
         Self::init(conn)
     }
 
