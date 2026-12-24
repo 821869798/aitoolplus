@@ -3122,6 +3122,35 @@ impl AppStore {
     }
 
     pub fn ensure_default_skill_repos(&self) {
+        let mut changed = false;
+        let has_legacy = self.with_store(|st| {
+            st.skills.settings.repos.iter().any(|r| {
+                r.owner.eq_ignore_ascii_case("cexll") && r.name.eq_ignore_ascii_case("myclaude")
+            })
+        });
+        if has_legacy {
+            changed = true;
+            self.mutate_store(|st| {
+                let has_new = st.skills.settings.repos.iter().any(|r| {
+                    r.owner.eq_ignore_ascii_case("stellarlinkco")
+                        && r.name.eq_ignore_ascii_case("myclaude")
+                });
+                if has_new {
+                    st.skills.settings.repos.retain(|r| {
+                        !(r.owner.eq_ignore_ascii_case("cexll")
+                            && r.name.eq_ignore_ascii_case("myclaude"))
+                    });
+                } else {
+                    for r in &mut st.skills.settings.repos {
+                        if r.owner.eq_ignore_ascii_case("cexll")
+                            && r.name.eq_ignore_ascii_case("myclaude")
+                        {
+                            r.owner = "stellarlinkco".to_string();
+                        }
+                    }
+                }
+            });
+        }
         let missing: Vec<skills::SkillRepo> = self.with_store(|st| {
             skills::default_skill_repos()
                 .into_iter()
@@ -3134,12 +3163,14 @@ impl AppStore {
                 .collect()
         });
         if !missing.is_empty() {
+            changed = true;
             self.mutate_store(|st| {
                 for r in missing {
                     st.skills.settings.repos.push(r);
                 }
             });
         }
+        let _ = changed;
     }
 
     pub fn import_existing_skills(&self) {
@@ -4297,6 +4328,81 @@ impl AppStore {
         });
     }
 
+    pub fn set_skill_store_sort(&self, sort: skills::StoreSkillSort) {
+        self.skill_store_sort.set(sort);
+        if matches!(
+            sort,
+            skills::StoreSkillSort::Stars | skills::StoreSkillSort::Updated
+        ) {
+            self.enrich_skill_store_metadata();
+        }
+    }
+
+    pub fn enrich_skill_store_metadata(&self) {
+        let mut applied_cached = false;
+        self.skill_store_results.update(|list| {
+            if skills::apply_cached_repo_meta(list) {
+                applied_cached = true;
+            }
+        });
+        if applied_cached {
+            self.skill_store_meta_rev.update(|v| *v = v.wrapping_add(1));
+        }
+
+        let mut missing: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        self.skill_store_results.with_untracked(|list| {
+            for item in list {
+                let key = format!(
+                    "{}/{}",
+                    item.repo_owner.to_lowercase(),
+                    item.repo_name.to_lowercase()
+                );
+                if seen.insert(key)
+                    && skills::cached_repo_meta(&item.repo_owner, &item.repo_name).is_none()
+                {
+                    missing.push((item.repo_owner.clone(), item.repo_name.clone()));
+                }
+            }
+        });
+        self.with_store(|st| {
+            for repo in &st.skills.settings.repos {
+                let key = format!(
+                    "{}/{}",
+                    repo.owner.to_lowercase(),
+                    repo.name.to_lowercase()
+                );
+                if seen.insert(key) && skills::cached_repo_meta(&repo.owner, &repo.name).is_none() {
+                    missing.push((repo.owner.clone(), repo.name.clone()));
+                }
+            }
+        });
+
+        if missing.is_empty() {
+            return;
+        }
+
+        let seq = self.skill_store_meta_gen.with(|v| {
+            *v = v.wrapping_add(1);
+            *v
+        });
+        self.skill_store_meta_loading.set(true);
+        let gen_store = self.skill_store_meta_gen;
+        let loading_sig = self.skill_store_meta_loading;
+        let results_sig = self.skill_store_results;
+        let rev_sig = self.skill_store_meta_rev;
+        self.spawn_app(async move {
+            let _ = blocking(move || skills::fetch_github_repos_meta(&missing, 20)).await;
+            if gen_store.with(|v| *v) == seq {
+                results_sig.update(|list| {
+                    skills::apply_cached_repo_meta(list);
+                });
+                rev_sig.update(|v| *v = v.wrapping_add(1));
+                loading_sig.set(false);
+            }
+        });
+    }
+
     pub fn search_skill_store(&self, query: String) {
         let expected_query = query.clone();
         self.skill_store_search.set(query.clone());
@@ -4321,6 +4427,12 @@ impl AppStore {
                 Ok(Ok(result)) => {
                     err_sig.set(None);
                     list_sig.set(result.skills);
+                    if matches!(
+                        app.skill_store_sort.get_untracked(),
+                        skills::StoreSkillSort::Stars | skills::StoreSkillSort::Updated
+                    ) {
+                        app.enrich_skill_store_metadata();
+                    }
                 }
                 Ok(Err(e)) => {
                     err_sig.set(Some(e.clone()));

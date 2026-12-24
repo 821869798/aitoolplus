@@ -3171,3 +3171,27 @@ fn antigravity_cleanup_scans_beyond_300_display_limit() {
         assert!(p.exists(), "recent CLI .pb {} must survive", p.display());
     }
 }
+
+#[test]
+fn skills_discover_real_curated_and_sort_controls() {
+    let _env = TempEnv::new("skills-discover-sort");
+    let mut app = start_desktop(1180.0, 760.0);
+
+    app.press("id:nav-skills").unwrap();
+    app.wait_for("id:skills-tab-1").unwrap();
+    app.press("id:skills-tab-1").unwrap();
+
+    app.wait_for("id:skill-store-search").unwrap();
+    app.wait_for("id:store-skillssh-sort").unwrap();
+    app.wait_for("text:find-skills").unwrap();
+    let texts = app.screen().texts();
+    assert!(
+        !texts.iter().any(|t| t.to_lowercase().contains("ponytail")),
+        "fake ponytail skill must not appear in curated list: {texts:?}"
+    );
+    assert_no_horizontal_overflow(&app, 1180.0, "skills-discover-skillssh");
+
+    app.press("id:store-source-tab-0").unwrap();
+    app.wait_for("id:store-repos-sort").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "skills-discover-repos");
+}

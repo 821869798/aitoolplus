@@ -1056,6 +1056,51 @@ fn parse_repo_owner_name(input: &str) -> Option<(String, String)> {
     }
 }
 
+fn store_sort_select(app: AppStore, test_id: &'static str) -> View {
+    let sort_items = vec![
+        SelectItem::new("default", app.raw("默认排序", "Default")),
+        SelectItem::new("installs", app.raw("按热度排序", "Popularity")),
+        SelectItem::new("stars", app.raw("按 Star 数", "Most Stars")),
+        SelectItem::new("updated", app.raw("按最近更新", "Recently Updated")),
+        SelectItem::new("name", app.raw("按名称 A-Z", "Name A-Z")),
+    ];
+    view().w(px(136.0)).child(
+        ui::app_select(
+            sort_items,
+            move || {
+                let key = match app.skill_store_sort.get() {
+                    skills::StoreSkillSort::Default => "default",
+                    skills::StoreSkillSort::Installs => "installs",
+                    skills::StoreSkillSort::Stars => "stars",
+                    skills::StoreSkillSort::Updated => "updated",
+                    skills::StoreSkillSort::Name => "name",
+                };
+                Some(SharedString::from(key))
+            },
+            "Sort",
+            "Sort skills",
+            move || match app.skill_store_sort.get() {
+                skills::StoreSkillSort::Default => app.raw("默认排序", "Default"),
+                skills::StoreSkillSort::Installs => app.raw("按热度排序", "Popularity"),
+                skills::StoreSkillSort::Stars => app.raw("按 Star 数", "Most Stars"),
+                skills::StoreSkillSort::Updated => app.raw("按最近更新", "Recently Updated"),
+                skills::StoreSkillSort::Name => app.raw("按名称 A-Z", "Name A-Z"),
+            },
+            move |next| {
+                let sort = match next.as_deref() {
+                    Some("installs") => skills::StoreSkillSort::Installs,
+                    Some("stars") => skills::StoreSkillSort::Stars,
+                    Some("updated") => skills::StoreSkillSort::Updated,
+                    Some("name") => skills::StoreSkillSort::Name,
+                    _ => skills::StoreSkillSort::Default,
+                };
+                app.set_skill_store_sort(sort);
+            },
+        )
+        .test_id(test_id),
+    )
+}
+
 fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View {
     let github_url = format!("https://github.com/{}/{}", item.repo_owner, item.repo_name);
     let gh_link_url = github_url.clone();
@@ -1075,6 +1120,8 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
         item.description.trim().replace("表格表格", "表格")
     };
     let installs = item.installs;
+    let stars = item.stars;
+    let updated_at = item.updated_at;
 
     view()
         .test_id(&format!("store-card-{}", item.id))
@@ -1128,26 +1175,54 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                                         .number_of_lines(1)
                                 })),
                         )
-                        .child((installs > 0).then(|| {
+                        .child((stars.is_some() || installs > 0).then(|| {
                             view()
-                                .flex_shrink_0()
-                                .h(px(20.0))
-                                .px(px(6.5))
                                 .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
-                                .gap(px(3.5))
-                                .rounded(px(10.0))
-                                .bg(ut::row_hover)
-                                .border_1()
-                                .border_color(move || theme().border)
-                                .child(icons::icon(icons::FLAME_SVG, 11.0, ut::warning))
-                                .child(
-                                    text(format_installs(installs))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(move || theme().secondary)
-                                        .number_of_lines(1),
-                                )
+                                .gap(px(4.0))
+                                .child(stars.map(|s| {
+                                    view()
+                                        .flex_shrink_0()
+                                        .h(px(20.0))
+                                        .px(px(6.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(3.0))
+                                        .rounded(px(10.0))
+                                        .bg(ut::row_hover)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .child(icons::icon(icons::STAR_SVG, 10.5, ut::warning))
+                                        .child(
+                                            text(format_installs(s))
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(move || theme().secondary)
+                                                .number_of_lines(1),
+                                        )
+                                }))
+                                .child((installs > 0).then(|| {
+                                    view()
+                                        .flex_shrink_0()
+                                        .h(px(20.0))
+                                        .px(px(6.5))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(3.5))
+                                        .rounded(px(10.0))
+                                        .bg(ut::row_hover)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .child(icons::icon(icons::FLAME_SVG, 11.0, ut::warning))
+                                        .child(
+                                            text(format_installs(installs))
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(move || theme().secondary)
+                                                .number_of_lines(1),
+                                        )
+                                }))
                         })),
                 )
                 .child(
@@ -1169,28 +1244,52 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                 .justify_between()
                 .gap(px(8.0))
                 .child(
-                    button()
-                        .tooltip(ui::app_tooltip(github_url))
-                        .on_press(move || {
-                            let _ = nsh_core::prelude::open_url(&gh_link_url);
-                        })
+                    view()
                         .flex_1()
                         .min_w(px(0.0))
                         .flex_row()
                         .items_center()
-                        .gap(px(4.0))
-                        .px(px(3.0))
-                        .py(px(1.5))
-                        .rounded(px(4.0))
-                        .hover(|s| s.bg(ut::row_hover))
-                        .child(icons::icon(icons::GITHUB_SVG, 12.0, move || theme().muted_foreground))
+                        .gap(px(6.0))
                         .child(
-                            text(format!("{}/{}", item.repo_owner, item.repo_name))
+                            button()
+                                .tooltip(ui::app_tooltip(github_url))
+                                .on_press(move || {
+                                    let _ = nsh_core::prelude::open_url(&gh_link_url);
+                                })
+                                .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(11.0))
-                                .text_color(move || theme().muted_foreground)
-                                .number_of_lines(1),
-                        ),
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(3.0))
+                                .py(px(1.5))
+                                .rounded(px(4.0))
+                                .hover(|s| s.bg(ut::row_hover))
+                                .child(icons::icon(icons::GITHUB_SVG, 12.0, move || theme().muted_foreground))
+                                .child(
+                                    text(format!("{}/{}", item.repo_owner, item.repo_name))
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .text_color(move || theme().muted_foreground)
+                                        .number_of_lines(1),
+                                ),
+                        )
+                        .child(updated_at.map(|ts| {
+                            view()
+                                .flex_shrink_0()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(icons::icon(icons::CLOCK_SVG, 10.5, move || {
+                                    theme().muted_foreground
+                                }))
+                                .child(
+                                    text(format_relative_time(ts, app))
+                                        .text_size(px(10.5))
+                                        .text_color(move || theme().muted_foreground)
+                                        .number_of_lines(1),
+                                )
+                        })),
                 )
                 .child(
                     view()
@@ -1455,6 +1554,7 @@ fn store_repos_body(app: AppStore) -> View {
             )
             .test_id("store-status-filter"),
         ))
+        .child(store_sort_select(app, "store-repos-sort"))
         .child(
             ui::app_button_icon(
                 icons::SETTINGS_SVG,
@@ -1474,6 +1574,7 @@ fn store_repos_body(app: AppStore) -> View {
                 app.skill_store_repos_search.set(String::new());
                 app.skill_store_repo_filter.set("all".into());
                 app.skill_store_status_filter.set("all".into());
+                app.skill_store_sort.set(skills::StoreSkillSort::Default);
             },
         ));
 
@@ -1525,17 +1626,22 @@ fn store_repos_body(app: AppStore) -> View {
         .child(toolbar)
         .child(ui::virtual_grid_2col(
             move || {
+                let _rev = app.skill_store_meta_rev.get();
+                let sort = app.skill_store_sort.get();
                 let repo_filter = app.skill_store_repo_filter.get();
                 let status_filter = app.skill_store_status_filter.get();
                 let query = app.skill_store_repos_search.get();
-                app.with_store(|st| {
+                let mut list = app.with_store(|st| {
                     skills::discover_repo_skills(
                         &st.skills,
                         Some(&repo_filter),
                         Some(&status_filter),
                         Some(&query),
                     )
-                })
+                });
+                skills::apply_cached_repo_meta(&mut list);
+                skills::sort_store_skills(&mut list, sort);
+                list
             },
             116.0,
             |item| item.id.clone(),
@@ -1630,6 +1736,7 @@ fn store_skillssh_body(app: AppStore) -> View {
     let search_bar = view()
         .w_full()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(8.0))
         .child(
@@ -1653,8 +1760,9 @@ fn store_skillssh_body(app: AppStore) -> View {
                 None,
             )
             .flex_1()
-            .min_w(px(0.0)),
+            .min_w(px(180.0)),
         )
+        .child(store_sort_select(app, "store-skillssh-sort"))
         .child(ui::app_button_icon_loading(
             icons::SEARCH_SVG,
             move || {
@@ -1679,6 +1787,7 @@ fn store_skillssh_body(app: AppStore) -> View {
                 app.skill_store_query.set(String::new());
                 app.skill_store_loading.set(false);
                 app.skill_store_error.set(None);
+                app.skill_store_sort.set(skills::StoreSkillSort::Default);
                 app.skill_store_results.set(skills::curated_skills());
             },
         ));
@@ -1763,11 +1872,35 @@ fn store_skillssh_body(app: AppStore) -> View {
                         .text_size(px(11.5))
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    text(move || app.raw("由 skills.sh 提供支持", "Powered by skills.sh"))
-                        .text_size(px(11.5))
-                        .text_color(move || theme().muted_foreground),
-                )
+                .child(dynamic(move || {
+                    if app.skill_store_meta_loading.get() {
+                        untracked(|| {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icons::spinner(11.0, move || theme().primary))
+                                .child(
+                                    text(move || {
+                                        app.raw(
+                                            "正在获取 GitHub Star / 更新时间…",
+                                            "Fetching GitHub stars & dates…",
+                                        )
+                                    })
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme().muted_foreground),
+                                )
+                        })
+                    } else {
+                        untracked(|| {
+                            view().child(
+                                text(move || app.raw("由 skills.sh 提供支持", "Powered by skills.sh"))
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                        })
+                    }
+                }))
         })
     });
 
@@ -1777,7 +1910,13 @@ fn store_skillssh_body(app: AppStore) -> View {
         .child(search_bar)
         .child(cat_row)
         .child(ui::virtual_grid_2col(
-            move || app.skill_store_results.get(),
+            move || {
+                let _rev = app.skill_store_meta_rev.get();
+                let sort = app.skill_store_sort.get();
+                let mut list = app.skill_store_results.get();
+                skills::sort_store_skills(&mut list, sort);
+                list
+            },
             116.0,
             |item| item.id.clone(),
             move |item| render_store_skill_card(app, item),

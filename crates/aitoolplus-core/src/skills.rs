@@ -203,6 +203,24 @@ fn default_main_branch() -> String {
 pub fn default_skill_repos() -> Vec<SkillRepo> {
     vec![
         SkillRepo {
+            owner: "vercel-labs".to_string(),
+            name: "skills".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        },
+        SkillRepo {
+            owner: "vercel-labs".to_string(),
+            name: "agent-browser".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        },
+        SkillRepo {
+            owner: "vercel-labs".to_string(),
+            name: "agent-skills".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        },
+        SkillRepo {
             owner: "anthropics".to_string(),
             name: "skills".to_string(),
             branch: "main".to_string(),
@@ -233,7 +251,7 @@ pub fn default_skill_repos() -> Vec<SkillRepo> {
             enabled: true,
         },
         SkillRepo {
-            owner: "cexll".to_string(),
+            owner: "stellarlinkco".to_string(),
             name: "myclaude".to_string(),
             branch: "master".to_string(),
             enabled: true,
@@ -2600,6 +2618,211 @@ pub struct StoreSkillItem {
     pub repo_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoreSkillSort {
+    #[default]
+    Default,
+    Installs,
+    Stars,
+    Updated,
+    Name,
+}
+
+pub fn sort_store_skills(items: &mut [StoreSkillItem], sort: StoreSkillSort) {
+    match sort {
+        StoreSkillSort::Default => {}
+        StoreSkillSort::Installs => {
+            items.sort_by(|a, b| {
+                b.installs
+                    .cmp(&a.installs)
+                    .then_with(|| b.stars.unwrap_or(0).cmp(&a.stars.unwrap_or(0)))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        StoreSkillSort::Stars => {
+            items.sort_by(|a, b| {
+                b.stars
+                    .is_some()
+                    .cmp(&a.stars.is_some())
+                    .then_with(|| b.stars.unwrap_or(0).cmp(&a.stars.unwrap_or(0)))
+                    .then_with(|| b.installs.cmp(&a.installs))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        StoreSkillSort::Updated => {
+            items.sort_by(|a, b| {
+                b.updated_at
+                    .is_some()
+                    .cmp(&a.updated_at.is_some())
+                    .then_with(|| {
+                        b.updated_at
+                            .unwrap_or(i64::MIN)
+                            .cmp(&a.updated_at.unwrap_or(i64::MIN))
+                    })
+                    .then_with(|| b.installs.cmp(&a.installs))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        StoreSkillSort::Name => {
+            items.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GitHubRepoMeta {
+    pub stars: u64,
+    pub updated_at: i64,
+}
+
+fn rfc3339_ms(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+static GITHUB_REPO_META_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<String, GitHubRepoMeta>>,
+> = std::sync::OnceLock::new();
+
+fn repo_meta_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, GitHubRepoMeta>> {
+    GITHUB_REPO_META_CACHE.get_or_init(|| {
+        let mut map = std::collections::HashMap::new();
+        for item in curated_skills() {
+            if let (Some(stars), Some(updated_at)) = (item.stars, item.updated_at) {
+                let key = format!(
+                    "{}/{}",
+                    item.repo_owner.to_lowercase(),
+                    item.repo_name.to_lowercase()
+                );
+                map.entry(key)
+                    .or_insert(GitHubRepoMeta { stars, updated_at });
+            }
+        }
+        if let Some(updated_at) = rfc3339_ms("2026-12-21T21:20:22Z") {
+            map.entry("anthropics/claude-plugins-official".into())
+                .or_insert(GitHubRepoMeta {
+                    stars: 50_521,
+                    updated_at,
+                });
+        }
+        std::sync::RwLock::new(map)
+    })
+}
+
+pub fn cached_repo_meta(owner: &str, repo: &str) -> Option<GitHubRepoMeta> {
+    let key = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
+    repo_meta_cache().read().ok().and_then(|m| m.get(&key).copied())
+}
+
+pub fn apply_cached_repo_meta(items: &mut [StoreSkillItem]) -> bool {
+    let Ok(cache) = repo_meta_cache().read() else {
+        return false;
+    };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        if item.stars.is_some() && item.updated_at.is_some() {
+            continue;
+        }
+        let key = format!(
+            "{}/{}",
+            item.repo_owner.to_lowercase(),
+            item.repo_name.to_lowercase()
+        );
+        if let Some(meta) = cache.get(&key) {
+            if item.stars.is_none() {
+                item.stars = Some(meta.stars);
+                changed = true;
+            }
+            if item.updated_at.is_none() {
+                item.updated_at = Some(meta.updated_at);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+pub fn fetch_github_repos_meta(
+    repos: &[(String, String)],
+    max_fetch: usize,
+) -> std::collections::HashMap<String, GitHubRepoMeta> {
+    let mut out = std::collections::HashMap::new();
+    let mut to_fetch: Vec<(String, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (owner, repo) in repos {
+        let o = owner.trim();
+        let r = repo.trim();
+        if o.is_empty() || r.is_empty() {
+            continue;
+        }
+        let key = format!("{}/{}", o.to_lowercase(), r.to_lowercase());
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(cached) = cached_repo_meta(o, r) {
+            out.insert(key, cached);
+        } else if to_fetch.len() < max_fetch {
+            to_fetch.push((key, o.to_string(), r.to_string()));
+        }
+    }
+
+    if to_fetch.is_empty() {
+        return out;
+    }
+
+    let agent = skills_http_agent(8);
+    let token = std::env::var("GITHUB_TOKEN")
+        .or_else(|_| std::env::var("GH_TOKEN"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    for (key, owner, repo) in to_fetch {
+        let url = format!("https://api.github.com/repos/{owner}/{repo}");
+        let mut req = agent.get(&url).set("User-Agent", "aitoolplus");
+        if let Some(ref tok) = token {
+            req = req.set("Authorization", &format!("Bearer {tok}"));
+        }
+        match req.call() {
+            Ok(resp) => {
+                if let Ok(val) = resp.into_json::<Value>() {
+                    let stars = val
+                        .get("stargazers_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let updated_at = val
+                        .get("pushed_at")
+                        .and_then(|v| v.as_str())
+                        .and_then(rfc3339_ms)
+                        .unwrap_or(0);
+                    if updated_at > 0 || stars > 0 {
+                        let meta = GitHubRepoMeta { stars, updated_at };
+                        if let Ok(mut cache) = repo_meta_cache().write() {
+                            cache.insert(key.clone(), meta);
+                        }
+                        out.insert(key, meta);
+                    }
+                }
+            }
+            Err(ureq::Error::Status(403 | 429, _)) => break,
+            Err(_) => continue,
+        }
+    }
+
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2634,14 +2857,17 @@ pub fn discover_repo_skills(
                 name: repo.name.clone(),
                 skill_id: repo.name.clone(),
                 source: format!("{}/{}", repo.owner, repo.name),
-                installs: 100,
+                installs: 0,
                 description: format!("来自用户配置仓库 {}/{} (分支: {})", repo.owner, repo.name, repo.branch),
                 repo_owner: repo.owner.clone(),
                 repo_name: repo.name.clone(),
                 repo_branch: Some(repo.branch.clone()),
+                stars: None,
+                updated_at: None,
             });
         }
     }
+    apply_cached_repo_meta(&mut all);
 
     // Filter by repo
     if let Some(r) = filter_repo {
@@ -2690,191 +2916,264 @@ pub fn discover_repo_skills(
 pub fn curated_skills() -> Vec<StoreSkillItem> {
     vec![
         StoreSkillItem {
-            id: "ponytail-ai/ponytail:ponytail".into(),
-            name: "ponytail".into(),
-            skill_id: "ponytail".into(),
-            source: "ponytail-ai/ponytail".into(),
-            installs: 89000,
-            description: "极简开发原则：抵制过度工程，以最简短、高效的代码实现目标".into(),
-            repo_owner: "ponytail-ai".into(),
-            repo_name: "ponytail".into(),
-            repo_branch: Some("main".into()),
-        },
-        StoreSkillItem {
-            id: "gpui-kit/skills:gpui-kit".into(),
-            name: "gpui-kit".into(),
-            skill_id: "gpui-kit".into(),
-            source: "gpui-kit/skills".into(),
-            installs: 52000,
-            description: "GPUI Kit 原生桌面应用框架：设计规范、交互状态、色彩与组件体系".into(),
-            repo_owner: "gpui-kit".into(),
+            id: "vercel-labs/skills/find-skills".into(),
+            name: "find-skills".into(),
+            skill_id: "find-skills".into(),
+            source: "vercel-labs/skills".into(),
+            installs: 4_913_988,
+            description: "搜索并发现适合当前任务的社区 Agent 技能".into(),
+            repo_owner: "vercel-labs".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(44_881),
+            updated_at: rfc3339_ms("2026-12-23T06:25:26Z"),
         },
         StoreSkillItem {
-            id: "github/awesome-copilot:git-commit".into(),
-            name: "git-commit".into(),
-            skill_id: "git-commit".into(),
-            source: "github/awesome-copilot".into(),
-            installs: 45375,
-            description: "遵循 Conventional Commits 规范的 Git 提交信息自动生成助手".into(),
-            repo_owner: "github".into(),
-            repo_name: "awesome-copilot".into(),
+            id: "vercel-labs/agent-browser/agent-browser".into(),
+            name: "agent-browser".into(),
+            skill_id: "agent-browser".into(),
+            source: "vercel-labs/agent-browser".into(),
+            installs: 2_233_727,
+            description: "无头浏览器自动化操作、表单交互与页面抓取技能".into(),
+            repo_owner: "vercel-labs".into(),
+            repo_name: "agent-browser".into(),
             repo_branch: Some("main".into()),
+            stars: Some(56_758),
+            updated_at: rfc3339_ms("2026-12-23T20:32:13Z"),
         },
         StoreSkillItem {
-            id: "mattpocock/skills:git-guardrails-claude-code".into(),
-            name: "git-guardrails-claude-code".into(),
-            skill_id: "git-guardrails-claude-code".into(),
+            id: "mattpocock/skills/grill-me".into(),
+            name: "grill-me".into(),
+            skill_id: "grill-me".into(),
             source: "mattpocock/skills".into(),
-            installs: 378465,
-            description: "Claude Code Git 安全防护栏，防止意外覆盖或丢失工作区变更".into(),
+            installs: 1_760_673,
+            description: "交互式深度需求追问与方案评审，提前暴露设计盲点".into(),
             repo_owner: "mattpocock".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(356_442),
+            updated_at: rfc3339_ms("2026-12-23T14:30:54Z"),
         },
         StoreSkillItem {
-            id: "skills/code-reviewer:code-reviewer".into(),
-            name: "code-reviewer".into(),
-            skill_id: "code-reviewer".into(),
-            source: "skills/code-reviewer".into(),
-            installs: 28000,
-            description: "代码审查专家：检查边界条件、并发安全与性能损耗".into(),
-            repo_owner: "skills".into(),
-            repo_name: "code-reviewer".into(),
+            id: "mattpocock/skills/improve-codebase-architecture".into(),
+            name: "improve-codebase-architecture".into(),
+            skill_id: "improve-codebase-architecture".into(),
+            source: "mattpocock/skills".into(),
+            installs: 1_412_772,
+            description: "扫描代码库架构瓶颈并给出可落地的重构方案".into(),
+            repo_owner: "mattpocock".into(),
+            repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(356_442),
+            updated_at: rfc3339_ms("2026-12-23T14:30:54Z"),
         },
         StoreSkillItem {
-            id: "anthropics/skills:frontend-design".into(),
+            id: "mattpocock/skills/tdd".into(),
+            name: "tdd".into(),
+            skill_id: "tdd".into(),
+            source: "mattpocock/skills".into(),
+            installs: 1_390_746,
+            description: "测试驱动开发（Red-Green-Refactor）工程工作流".into(),
+            repo_owner: "mattpocock".into(),
+            repo_name: "skills".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(356_442),
+            updated_at: rfc3339_ms("2026-12-23T14:30:54Z"),
+        },
+        StoreSkillItem {
+            id: "anthropics/skills/frontend-design".into(),
             name: "frontend-design".into(),
             skill_id: "frontend-design".into(),
             source: "anthropics/skills".into(),
-            installs: 96000,
-            description: "前端界面与视觉美学指导：色彩层级、排版网格与优雅过渡".into(),
+            installs: 1_292_141,
+            description: "前端界面与视觉美学指导：色彩层级、排版网格与动效质感".into(),
             repo_owner: "anthropics".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(211_416),
+            updated_at: rfc3339_ms("2026-12-22T19:50:01Z"),
         },
         StoreSkillItem {
-            id: "anthropics/skills:pdf-extraction".into(),
-            name: "pdf-extraction".into(),
-            skill_id: "pdf-extraction".into(),
+            id: "vercel-labs/agent-skills/web-design-guidelines".into(),
+            name: "web-design-guidelines".into(),
+            skill_id: "web-design-guidelines".into(),
+            source: "vercel-labs/agent-skills".into(),
+            installs: 1_015_815,
+            description: "Web UI/UX 界面审查与设计规范检查清单".into(),
+            repo_owner: "vercel-labs".into(),
+            repo_name: "agent-skills".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(36_302),
+            updated_at: rfc3339_ms("2026-12-11T12:34:38Z"),
+        },
+        StoreSkillItem {
+            id: "vercel-labs/agent-skills/vercel-react-best-practices".into(),
+            name: "vercel-react-best-practices".into(),
+            skill_id: "vercel-react-best-practices".into(),
+            source: "vercel-labs/agent-skills".into(),
+            installs: 1_015_168,
+            description: "React 与 Next.js 性能优化与工程最佳实践".into(),
+            repo_owner: "vercel-labs".into(),
+            repo_name: "agent-skills".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(36_302),
+            updated_at: rfc3339_ms("2026-12-11T12:34:38Z"),
+        },
+        StoreSkillItem {
+            id: "anthropics/skills/skill-creator".into(),
+            name: "skill-creator".into(),
+            skill_id: "skill-creator".into(),
             source: "anthropics/skills".into(),
-            installs: 51000,
-            description: "PDF 与复杂扫描文档结构化智能提取与表格表格解析工具".into(),
+            installs: 472_132,
+            description: "规范化创建、调试与评估自定义 Agent Skill 的官方指南".into(),
             repo_owner: "anthropics".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(211_416),
+            updated_at: rfc3339_ms("2026-12-22T19:50:01Z"),
         },
         StoreSkillItem {
-            id: "anthropics/skills:mcp-builder".into(),
-            name: "mcp-builder".into(),
-            skill_id: "mcp-builder".into(),
+            id: "anthropics/skills/pptx".into(),
+            name: "pptx".into(),
+            skill_id: "pptx".into(),
             source: "anthropics/skills".into(),
-            installs: 73000,
-            description: "一键生成标准 Model Context Protocol (MCP) 服务器脚手架代码".into(),
+            installs: 284_544,
+            description: "演示文稿 PPTX 创建、读取与专业排版编辑工具".into(),
             repo_owner: "anthropics".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(211_416),
+            updated_at: rfc3339_ms("2026-12-22T19:50:01Z"),
         },
         StoreSkillItem {
-            id: "anthropics/skills:notion".into(),
-            name: "notion".into(),
-            skill_id: "notion".into(),
+            id: "anthropics/skills/pdf".into(),
+            name: "pdf".into(),
+            skill_id: "pdf".into(),
             source: "anthropics/skills".into(),
-            installs: 41000,
-            description: "Notion 知识库、页面与数据库双向读写与整理工具".into(),
+            installs: 257_036,
+            description: "PDF 文档结构化提取、表格解析与生成处理工具".into(),
             repo_owner: "anthropics".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(211_416),
+            updated_at: rfc3339_ms("2026-12-22T19:50:01Z"),
         },
         StoreSkillItem {
-            id: "ComposioHQ/awesome-claude-skills:deep-research".into(),
-            name: "deep-research".into(),
-            skill_id: "deep-research".into(),
-            source: "ComposioHQ/awesome-claude-skills".into(),
-            installs: 64000,
-            description: "深度联网多源研究与结构化信息综合萃取专家".into(),
-            repo_owner: "ComposioHQ".into(),
-            repo_name: "awesome-claude-skills".into(),
-            repo_branch: Some("master".into()),
+            id: "anthropics/skills/docx".into(),
+            name: "docx".into(),
+            skill_id: "docx".into(),
+            source: "anthropics/skills".into(),
+            installs: 244_585,
+            description: "Word (.docx) 专业文档生成、解析与审阅修改工具".into(),
+            repo_owner: "anthropics".into(),
+            repo_name: "skills".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(211_416),
+            updated_at: rfc3339_ms("2026-12-22T19:50:01Z"),
         },
         StoreSkillItem {
-            id: "ComposioHQ/awesome-claude-skills:browser-use".into(),
-            name: "browser-use".into(),
-            skill_id: "browser-use".into(),
-            source: "ComposioHQ/awesome-claude-skills".into(),
-            installs: 82000,
-            description: "网页自动化浏览、表单点击与端到端自动化操作技能".into(),
-            repo_owner: "ComposioHQ".into(),
-            repo_name: "awesome-claude-skills".into(),
-            repo_branch: Some("master".into()),
-        },
-        StoreSkillItem {
-            id: "github/awesome-copilot:github-issues".into(),
-            name: "github-issues".into(),
-            skill_id: "github-issues".into(),
+            id: "github/awesome-copilot/git-commit".into(),
+            name: "git-commit".into(),
+            skill_id: "git-commit".into(),
             source: "github/awesome-copilot".into(),
-            installs: 15795,
-            description: "GitHub Issues 和 Pull Request 自动化检索与管理工作流".into(),
+            installs: 50_706,
+            description: "遵循 Conventional Commits 规范的 Git 提交信息助手".into(),
             repo_owner: "github".into(),
             repo_name: "awesome-copilot".into(),
             repo_branch: Some("main".into()),
+            stars: Some(42_394),
+            updated_at: rfc3339_ms("2026-12-23T05:51:00Z"),
         },
         StoreSkillItem {
-            id: "cexll/myclaude:rust-analyzer".into(),
-            name: "rust-analyzer".into(),
-            skill_id: "rust-analyzer".into(),
-            source: "cexll/myclaude".into(),
-            installs: 32000,
-            description: "Rust 语言最佳工程实践、Cargo 诊断与静态分析助手".into(),
-            repo_owner: "cexll".into(),
-            repo_name: "myclaude".into(),
-            repo_branch: Some("master".into()),
-        },
-        StoreSkillItem {
-            id: "JimLiu/baoyu-skills:baoyu-comic".into(),
-            name: "baoyu-comic".into(),
-            skill_id: "baoyu-comic".into(),
+            id: "JimLiu/baoyu-skills/baoyu-post-to-wechat".into(),
+            name: "baoyu-post-to-wechat".into(),
+            skill_id: "baoyu-post-to-wechat".into(),
             source: "JimLiu/baoyu-skills".into(),
-            installs: 39000,
-            description: "宝玉漫画风插图与图解生成工作流，支持多格分镜与概念可视化".into(),
+            installs: 35_760,
+            description: "微信公众号文章排版与一键发布工作流".into(),
             repo_owner: "JimLiu".into(),
             repo_name: "baoyu-skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(28_683),
+            updated_at: rfc3339_ms("2026-11-20T05:47:41Z"),
         },
         StoreSkillItem {
-            id: "JimLiu/baoyu-skills:baoyu-slide".into(),
-            name: "baoyu-slide".into(),
-            skill_id: "baoyu-slide".into(),
+            id: "github/awesome-copilot/excalidraw-diagram-generator".into(),
+            name: "excalidraw-diagram-generator".into(),
+            skill_id: "excalidraw-diagram-generator".into(),
+            source: "github/awesome-copilot".into(),
+            installs: 35_721,
+            description: "自动生成架构图、流程图等 Excalidraw 矢量图".into(),
+            repo_owner: "github".into(),
+            repo_name: "awesome-copilot".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(42_394),
+            updated_at: rfc3339_ms("2026-12-23T05:51:00Z"),
+        },
+        StoreSkillItem {
+            id: "JimLiu/baoyu-skills/baoyu-image-gen".into(),
+            name: "baoyu-image-gen".into(),
+            skill_id: "baoyu-image-gen".into(),
             source: "JimLiu/baoyu-skills".into(),
-            installs: 34000,
-            description: "宝玉演示文稿 Slide 结构大纲设计与专业幻灯片排版建议".into(),
+            installs: 35_513,
+            description: "多模型 AI 图像生成与提示词创作工作流".into(),
             repo_owner: "JimLiu".into(),
             repo_name: "baoyu-skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(28_683),
+            updated_at: rfc3339_ms("2026-11-20T05:47:41Z"),
         },
         StoreSkillItem {
-            id: "tencent/browserskill:browser-skill".into(),
-            name: "browser-skill".into(),
-            skill_id: "browser-skill".into(),
-            source: "tencent/browserskill".into(),
-            installs: 18200,
-            description: "腾讯官方智能浏览器技能：自动化网页交互、DOM操作与数据提取".into(),
-            repo_owner: "tencent".into(),
-            repo_name: "browserskill".into(),
-            repo_branch: Some("main".into()),
-        },
-        StoreSkillItem {
-            id: "claude-office-skills/skills:excel-automation".into(),
+            id: "claude-office-skills/skills/excel-automation".into(),
             name: "excel-automation".into(),
             skill_id: "excel-automation".into(),
             source: "claude-office-skills/skills".into(),
-            installs: 14977,
-            description: "Excel 与电子表格高级公式、数据清洗透视与自动化脚本生成".into(),
+            installs: 17_078,
+            description: "Excel 与电子表格公式、数据清洗透视与自动化脚本生成".into(),
             repo_owner: "claude-office-skills".into(),
             repo_name: "skills".into(),
             repo_branch: Some("main".into()),
+            stars: Some(626),
+            updated_at: rfc3339_ms("2026-01-31T14:03:56Z"),
+        },
+        StoreSkillItem {
+            id: "ComposioHQ/awesome-claude-skills/content-research-writer".into(),
+            name: "content-research-writer".into(),
+            skill_id: "content-research-writer".into(),
+            source: "ComposioHQ/awesome-claude-skills".into(),
+            installs: 9_939,
+            description: "多源调研、结构化大纲与高质量技术内容写作助手".into(),
+            repo_owner: "ComposioHQ".into(),
+            repo_name: "awesome-claude-skills".into(),
+            repo_branch: Some("master".into()),
+            stars: Some(82_157),
+            updated_at: rfc3339_ms("2026-09-18T07:16:11Z"),
+        },
+        StoreSkillItem {
+            id: "stellarlinkco/myclaude/test-cases".into(),
+            name: "test-cases".into(),
+            skill_id: "test-cases".into(),
+            source: "stellarlinkco/myclaude".into(),
+            installs: 1_320,
+            description: "自动化测试用例设计与边界条件覆盖分析助手".into(),
+            repo_owner: "stellarlinkco".into(),
+            repo_name: "myclaude".into(),
+            repo_branch: Some("master".into()),
+            stars: Some(2_754),
+            updated_at: rfc3339_ms("2026-05-04T04:25:57Z"),
+        },
+        StoreSkillItem {
+            id: "tencent/browserskill/browser-skill".into(),
+            name: "browser-skill".into(),
+            skill_id: "browser-skill".into(),
+            source: "tencent/browserskill".into(),
+            installs: 717,
+            description: "腾讯官方浏览器自动化技能：网页交互、DOM 操作与数据提取".into(),
+            repo_owner: "tencent".into(),
+            repo_name: "browserskill".into(),
+            repo_branch: Some("main".into()),
+            stars: Some(11_211),
+            updated_at: rfc3339_ms("2026-12-23T09:21:56Z"),
         },
     ]
 }
@@ -3225,7 +3524,7 @@ pub fn search_skills_store(
         .into_json()
         .map_err(|e| format!("解析 skills.sh 响应失败: {e}"))?;
 
-    let skills: Vec<StoreSkillItem> = resp
+    let mut skills: Vec<StoreSkillItem> = resp
         .skills
         .into_iter()
         .filter_map(|s| {
@@ -3245,9 +3544,12 @@ pub fn search_skills_store(
                 repo_owner: owner,
                 repo_name: repo,
                 repo_branch: None,
+                stars: None,
+                updated_at: None,
             })
         })
         .collect();
+    apply_cached_repo_meta(&mut skills);
 
     let ranked_skills = rank_store_skills(&normalized, skills);
     let total = ranked_skills.len();
@@ -3860,6 +4162,71 @@ mod tests {
     }
 
     #[test]
+    fn curated_skills_has_no_placeholder_repos_and_has_metadata() {
+        let items = curated_skills();
+        assert!(items.len() >= 15);
+        for banned in ["ponytail-ai/ponytail", "gpui-kit/skills", "skills/code-reviewer", "cexll/myclaude"] {
+            assert!(
+                !items.iter().any(|s| s.source.eq_ignore_ascii_case(banned)),
+                "curated_skills must not contain removed repo {banned}"
+            );
+        }
+        assert!(items.iter().all(|s| s.stars.is_some() && s.updated_at.is_some()));
+        let repos = default_skill_repos();
+        assert!(!repos.iter().any(|r| r.owner.eq_ignore_ascii_case("cexll") && r.name.eq_ignore_ascii_case("myclaude")));
+        assert!(repos.iter().any(|r| r.owner == "stellarlinkco" && r.name == "myclaude"));
+    }
+
+    #[test]
+    fn sort_store_skills_orders_by_installs_stars_updated_and_name() {
+        let make = |name: &str, installs: u64, stars: Option<u64>, updated_at: Option<i64>| {
+            StoreSkillItem {
+                id: format!("o/r/{name}"),
+                name: name.into(),
+                skill_id: name.into(),
+                source: "o/r".into(),
+                installs,
+                description: String::new(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+                repo_branch: None,
+                stars,
+                updated_at,
+            }
+        };
+        let base = vec![
+            make("beta", 500, Some(10), Some(1_000)),
+            make("alpha", 100, None, None),
+            make("gamma", 300, Some(999), Some(3_000)),
+            make("delta", 200, Some(50), Some(2_000)),
+        ];
+
+        let mut by_installs = base.clone();
+        sort_store_skills(&mut by_installs, StoreSkillSort::Installs);
+        assert_eq!(by_installs[0].name, "beta");
+        assert_eq!(by_installs[3].name, "alpha");
+
+        let mut by_stars = base.clone();
+        sort_store_skills(&mut by_stars, StoreSkillSort::Stars);
+        assert_eq!(by_stars[0].name, "gamma");
+        assert_eq!(by_stars[1].name, "delta");
+        assert_eq!(by_stars[2].name, "beta");
+        assert_eq!(by_stars[3].name, "alpha");
+
+        let mut by_updated = base.clone();
+        sort_store_skills(&mut by_updated, StoreSkillSort::Updated);
+        assert_eq!(by_updated[0].name, "gamma");
+        assert_eq!(by_updated[1].name, "delta");
+        assert_eq!(by_updated[2].name, "beta");
+        assert_eq!(by_updated[3].name, "alpha");
+
+        let mut by_name = base;
+        sort_store_skills(&mut by_name, StoreSkillSort::Name);
+        let names: Vec<&str> = by_name.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "beta", "delta", "gamma"]);
+    }
+
+    #[test]
     #[ignore]
     fn test_online_search_tencent_browser() {
         let res = search_skills_store("tencent browser", 20, 0).expect("search skills store");
@@ -3919,6 +4286,8 @@ mod tests {
             repo_owner: owner.to_string(),
             repo_name: repo.to_string(),
             repo_branch: None,
+            stars: None,
+            updated_at: None,
         };
         let items = vec![
             make_item("larksuite/cli/lark-doc", "lark-doc", "larksuite", "cli", 520_126),

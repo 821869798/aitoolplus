@@ -143,6 +143,7 @@ pub const BUILDING_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 pub const DIAMOND_FILL_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 3.4L20.6 12 12 20.6 3.4 12Z"/></svg>"#;
 pub const CIRCLE_DOT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.8" fill="currentColor" stroke="none"/></svg>"#;
 pub const FLAME_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 2.8c.7 3.1-.5 5-2.1 6.7-.9.9-1.9 2.1-1.9 3.9a3.9 3.9 0 0 0 7.8 0c0-1.4-.6-2.5-1.3-3.4"/><path d="M12 21.2a6.8 6.8 0 0 0 6.8-6.8c0-3.7-2.4-6.3-4.6-8.4-.2 2.2-1.4 3.4-2.5 4.4-1.3 1.2-2.7 2.5-2.7 4.7"/><path d="M12 21.2a6.8 6.8 0 0 1-6.8-6.8c0-2.8 1.5-5.3 3.4-7.1"/></svg>"#;
+pub const STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2l2.65 5.38 5.94.86-4.3 4.19 1.02 5.91L12 16.74l-5.31 2.8 1.02-5.91-4.3-4.19 5.94-.86L12 3.2Z"/></svg>"#;
 
 // ---------------------------------------------------------------------------
 // Brand Logos
