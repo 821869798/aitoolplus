@@ -44,18 +44,23 @@ pub fn engage_cli_proxy(
     let target_files = get_cli_target_files(paths, cli_key);
     let mut manifest_files = Vec::new();
 
-    // 1. Snapshot backup files before changing anything
+    // 1. Snapshot backup files before changing anything (check takeover at CLI level,
+    // never run TOML check on auth.json).
+    let cli_is_taken_over = match cli_key {
+        GatewayCliKey::Claude => target_files
+            .first()
+            .is_some_and(|p| claude::check_claude_is_gateway(p)),
+        GatewayCliKey::Codex => target_files
+            .first()
+            .is_some_and(|p| codex::check_codex_is_gateway(p)),
+        _ => false,
+    };
     for target in &target_files {
-        let is_taken_over = match cli_key {
-            GatewayCliKey::Claude => claude::check_claude_is_gateway(target),
-            GatewayCliKey::Codex => codex::check_codex_is_gateway(target),
-            _ => false,
-        };
         let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
         let backup_dest = backup_dir.join(file_name);
         // Do not backup if target is already taken over (avoids poisoning backup slot with proxy stubs, parity with cc-switch).
         // Preserve existing manifest file entries so mode/primary switches never wipe backup metadata.
-        if !is_taken_over {
+        if !cli_is_taken_over {
             let original_size = backup_file(target, &backup_dest)?;
             manifest_files.push(CliProxyManifestFile {
                 target_path: target.to_string_lossy().to_string(),
@@ -132,20 +137,27 @@ pub fn engage_cli_proxy(
                 primary_provider_name = primary_provider.as_ref().map(|p| p.name.clone());
             }
 
+            let mut write_aggregate_catalog = false;
             if is_aggregate {
-                let store_handle = crate::store::StoreHandle::open(paths).ok();
-                let tool_store = store_handle.as_ref().map(|h| h.store().tool(ToolId::Codex)).unwrap_or_default();
-                let mut providers: Vec<_> = tool_store.providers.into_iter().filter(|p| !p.is_disabled).collect();
-                if let Some(pid) = &primary_provider_id {
-                    providers.sort_by_key(|p| if &p.id == pid { 0 } else { p.sort_index + 1 });
-                }
+                let providers = crate::gateway::router::GatewayRouter::resolve_ordered_providers(
+                    paths,
+                    GatewayCliKey::Codex,
+                    GatewayProxyMode::Aggregate,
+                    primary_provider_id.as_deref(),
+                );
                 aggregate_provider_ids = providers.iter().map(|p| p.id.clone()).collect();
-                codex::generate_aggregate_codex_catalog(&codex_root, &providers)?;
+                if !providers.is_empty() {
+                    codex::generate_aggregate_codex_catalog(&codex_root, &providers)?;
+                    write_aggregate_catalog = true;
+                } else {
+                    // Codex 0.179+ crashes if model_catalog_json points to an empty `models: []` catalog.
+                    codex::cleanup_codex_aggregate_catalog(&codex_root);
+                }
             } else {
                 codex::cleanup_codex_aggregate_catalog(&codex_root);
             }
 
-            codex::patch_codex_config(config_path, auth_path, &endpoint, is_aggregate)?;
+            codex::patch_codex_config(config_path, auth_path, &endpoint, write_aggregate_catalog)?;
         }
         _ => return Err(format!("Takeover not implemented for {:?}", cli_key)),
     }
@@ -245,6 +257,39 @@ pub fn restore_cli_direct(
             }
             if !restored_successfully {
                 let _ = restore_cli_from_ssot(paths, GatewayCliKey::Codex);
+            } else {
+                let config_path = paths.tool_root(ToolId::Codex).join("config.toml");
+                if let Ok(raw) = std::fs::read_to_string(&config_path)
+                    && let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>()
+                {
+                    crate::adapters::codex::ensure_model_provider_names(&mut doc, None);
+                    crate::adapters::codex::normalize_codex_wire_api_for_disk(&mut doc);
+                    let healed = doc.to_string();
+                    if healed != raw {
+                        let _ = std::fs::write(&config_path, healed);
+                    }
+                }
+                // Ensure auth.json does not retain the gateway placeholder token.
+                let auth_path = paths.tool_root(ToolId::Codex).join("auth.json");
+                if let Ok(raw_auth) = std::fs::read_to_string(&auth_path)
+                    && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw_auth)
+                    && let Some(obj) = val.as_object_mut()
+                    && obj.get("OPENAI_API_KEY").and_then(|v| v.as_str()) == Some(codex::GATEWAY_API_KEY)
+                {
+                    obj.remove("OPENAI_API_KEY");
+                    let has_oauth = obj
+                        .get("tokens")
+                        .and_then(|v| v.as_object())
+                        .is_some_and(|t| !t.is_empty());
+                    if has_oauth {
+                        obj.insert("auth_mode".into(), serde_json::Value::String("chatgpt".into()));
+                    } else if obj.get("auth_mode").and_then(|v| v.as_str()) == Some("apikey") {
+                        obj.remove("auth_mode");
+                    }
+                    if let Ok(text) = serde_json::to_string_pretty(&val) {
+                        let _ = std::fs::write(&auth_path, text);
+                    }
+                }
             }
             codex::cleanup_codex_aggregate_catalog(&paths.tool_root(ToolId::Codex));
         }
@@ -352,13 +397,55 @@ pub fn update_live_backup_from_provider(
         GatewayCliKey::Codex => {
             let backup_config = backup_dir.join("config.toml");
             let backup_auth = backup_dir.join("auth.json");
-            if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&provider.settings_config) {
-                if let Some(cfg_str) = settings.get("config").and_then(|v| v.as_str()) {
-                    let _ = std::fs::write(&backup_config, cfg_str);
-                }
-                if let Some(auth_val) = settings.get("auth") {
-                    let _ = std::fs::write(&backup_auth, serde_json::to_string_pretty(auth_val).unwrap_or_default());
-                }
+            let live_config = paths.tool_root(ToolId::Codex).join("config.toml");
+            let existing_backup = if backup_config.exists() {
+                std::fs::read_to_string(&backup_config).unwrap_or_default()
+            } else if live_config.exists() && !codex::check_codex_is_gateway(&live_config) {
+                std::fs::read_to_string(&live_config).unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            let (rendered_toml, extracted_api_key) =
+                crate::adapters::codex::render_codex_config_for_provider(
+                    &existing_backup,
+                    common_config,
+                    provider,
+                )?;
+            std::fs::write(&backup_config, rendered_toml)
+                .map_err(|e| format!("Failed to write Codex live backup: {e}"))?;
+
+            if let Some(api_key) = extracted_api_key {
+                let existing_auth: serde_json::Value = if backup_auth.exists() {
+                    std::fs::read_to_string(&backup_auth)
+                        .ok()
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+                } else {
+                    serde_json::Value::Object(serde_json::Map::new())
+                };
+                let managed = serde_json::json!({ "OPENAI_API_KEY": api_key });
+                let preserve = std::env::var("AITOOLPLUS_CODEX_PRESERVE_AUTH")
+                    .ok()
+                    .map(|value| value == "1")
+                    .unwrap_or(true);
+                let merged = crate::adapters::codex::merge_codex_auth_json_with_policy(
+                    &existing_auth,
+                    &managed,
+                    preserve,
+                );
+                let _ = std::fs::write(
+                    &backup_auth,
+                    serde_json::to_string_pretty(&merged).unwrap_or_default(),
+                );
+            } else if let Ok(settings) =
+                serde_json::from_str::<serde_json::Value>(&provider.settings_config)
+                && let Some(auth_val) = settings.get("auth")
+            {
+                let _ = std::fs::write(
+                    &backup_auth,
+                    serde_json::to_string_pretty(auth_val).unwrap_or_default(),
+                );
             }
             tracing::info!("Updated Codex live backup from provider {}", provider.name);
         }
@@ -616,5 +703,61 @@ mod tests {
         // Backup and manifest should be cleaned up
         assert!(!backup_path.exists());
         assert!(CliProxyManifest::read(&paths, GatewayCliKey::Claude).is_none());
+    }
+
+    #[test]
+    fn test_codex_update_live_backup_and_restore_preserves_sections_and_heals_names() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().to_path_buf();
+        let app_data = home.join(".aitoolplus");
+        let paths = Paths::new(&home, &app_data);
+
+        let codex_dir = paths.tool_root(ToolId::Codex);
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let config_path = codex_dir.join("config.toml");
+        std::fs::write(
+            &config_path,
+            "model_provider = \"gt-token\"\n\n[model_providers.gt-token]\nbase_url = \"https://init.example/v1\"\nwire_api = \"responses\"\n\n[projects.'c:\\work']\ntrust_level = \"trusted\"\n\n[mcp_servers.fs]\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+
+        let status = engage_cli_proxy(
+            &paths,
+            GatewayCliKey::Codex,
+            15721,
+            GatewayProxyMode::Single,
+            Some("p-codex".into()),
+            Some("gt-token".into()),
+        )
+        .unwrap();
+        assert!(status.enabled);
+
+        let mut modified = crate::providers::ProviderRecord::new("gt-token", "custom");
+        modified.id = "p-codex".into();
+        modified.settings_config = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-codex-backup" },
+            "config": "model_provider = \"gt-token\"\nmodel_providers = { gt-token = { base_url = \"https://updated.example/v1\", wire_api = \"responses\" } }\n"
+        })
+        .to_string();
+
+        update_live_backup_from_provider(&paths, GatewayCliKey::Codex, &modified, "").unwrap();
+        let restored = restore_cli_direct(&paths, GatewayCliKey::Codex).unwrap();
+        assert!(!restored.enabled);
+
+        let text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(text.contains("[model_providers.gt-token]"), "text: {text}");
+        assert!(text.contains("[projects.'c:\\work']"), "text: {text}");
+        assert!(text.contains("[mcp_servers.fs]"), "text: {text}");
+        assert!(!text.contains("aitoolplus-gateway"), "text: {text}");
+        let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["model_providers"]["gt-token"]["name"].as_str(), Some("gt-token"));
+        assert_eq!(
+            doc["model_providers"]["gt-token"]["base_url"].as_str(),
+            Some("https://updated.example/v1")
+        );
+        assert_eq!(
+            doc["model_providers"]["gt-token"]["experimental_bearer_token"].as_str(),
+            Some("sk-codex-backup")
+        );
     }
 }

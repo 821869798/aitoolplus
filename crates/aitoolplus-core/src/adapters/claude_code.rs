@@ -41,7 +41,7 @@ pub const PROVIDER_MODEL_NAME_ENV_FIELDS: [&str; 4] = [
 ];
 
 /// Env keys this app manages when applying a provider.
-pub const KNOWN_ENV_FIELDS: [&str; 19] = [
+pub const KNOWN_ENV_FIELDS: [&str; 22] = [
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -61,6 +61,9 @@ pub const KNOWN_ENV_FIELDS: [&str; 19] = [
     "USER_AGENT",
     "ANTHROPIC_USER_AGENT",
     "API_FORMAT",
+    "API_TIMEOUT_MS",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
 fn is_provider_model_field(key: &str) -> bool {
@@ -70,6 +73,7 @@ fn is_provider_model_field(key: &str) -> bool {
         || key == "reasoningModel"
 }
 
+#[allow(dead_code)]
 fn is_provider_model_env_field(key: &str) -> bool {
     PROVIDER_MODEL_FIELD_MAPPINGS
         .iter()
@@ -185,20 +189,26 @@ pub fn build_provider_managed_env(
     let mut env = Map::new();
 
     if let Some(penv) = provider_config.get("env").and_then(Value::as_object) {
-        // AUTH_TOKEN wins over API_KEY as the canonical field.
-        let api_key = penv
+        // Preserve ANTHROPIC_API_KEY (x-api-key) when set without ANTHROPIC_AUTH_TOKEN.
+        let has_auth_token = penv
             .get("ANTHROPIC_AUTH_TOKEN")
-            .or_else(|| penv.get("ANTHROPIC_API_KEY"));
-        if let Some(v) = api_key {
-            env.insert("ANTHROPIC_AUTH_TOKEN".into(), v.clone());
-        }
-        if let Some(v) = penv.get("ANTHROPIC_BASE_URL") {
-            env.insert("ANTHROPIC_BASE_URL".into(), v.clone());
-        }
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_api_key = penv
+            .get("ANTHROPIC_API_KEY")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
         for (k, v) in penv {
-            if is_provider_model_env_field(k) {
-                env.insert(k.clone(), v.clone());
+            if !known_env_fields.contains(&k.as_str()) {
+                continue;
             }
+            if k == "ANTHROPIC_API_KEY" && has_auth_token {
+                continue;
+            }
+            if k == "ANTHROPIC_AUTH_TOKEN" && !has_auth_token && has_api_key {
+                continue;
+            }
+            env.insert(k.clone(), v.clone());
         }
     }
 
@@ -514,7 +524,9 @@ mod tests {
         let report = ClaudeCodeAdapter.apply(&ctx_for(&paths, &p)).unwrap();
         let v: Value =
             serde_json::from_str(&std::fs::read_to_string(&report.files[0]).unwrap()).unwrap();
-        assert_eq!(v["env"]["ANTHROPIC_AUTH_TOKEN"], "ak-1");
+        // When ANTHROPIC_API_KEY (x-api-key) is set without ANTHROPIC_AUTH_TOKEN, preserve it.
+        assert_eq!(v["env"]["ANTHROPIC_API_KEY"], "ak-1");
+        assert!(v["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
     }
 
     #[test]

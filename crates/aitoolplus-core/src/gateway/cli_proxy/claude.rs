@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 pub const GATEWAY_API_KEY: &str = "aitoolplus-gateway";
 pub const CLAUDE_STANDARD_MODEL: &str = "claude-sonnet-5";
-pub const CLAUDE_STANDARD_HAIKU_MODEL: &str = "claude-haiku-4-5";
+pub const CLAUDE_STANDARD_HAIKU_MODEL: &str = "claude-haiku-5-5";
 pub const CLAUDE_STANDARD_SONNET_MODEL: &str = "claude-sonnet-5";
 pub const CLAUDE_STANDARD_OPUS_MODEL: &str = "claude-opus-5";
 pub const CLAUDE_STANDARD_FABLE_MODEL: &str = "claude-fable-5";
@@ -46,21 +46,44 @@ pub fn patch_claude_settings(
         "ANTHROPIC_MODEL".to_string(),
         Value::String(CLAUDE_STANDARD_MODEL.to_string()),
     );
+    let mut haiku_alias = CLAUDE_STANDARD_HAIKU_MODEL.to_string();
+    let mut sonnet_alias = CLAUDE_STANDARD_SONNET_MODEL.to_string();
+    let mut opus_alias = CLAUDE_STANDARD_OPUS_MODEL.to_string();
+    let mut fable_alias = CLAUDE_STANDARD_FABLE_MODEL.to_string();
+    if let Some(p) = primary_provider
+        && let Ok(settings) = serde_json::from_str::<Value>(&p.settings_config)
+        && let Some(p_env) = settings.get("env").and_then(Value::as_object)
+    {
+        for (env_key, alias) in [
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", &mut haiku_alias),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", &mut sonnet_alias),
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", &mut opus_alias),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", &mut fable_alias),
+        ] {
+            if let Some(v) = p_env.get(env_key).and_then(Value::as_str) {
+                if v.ends_with("[1m]") {
+                    alias.push_str("[1m]");
+                } else if v.ends_with("[1M]") {
+                    alias.push_str("[1M]");
+                }
+            }
+        }
+    }
     env.insert(
         "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
-        Value::String(CLAUDE_STANDARD_HAIKU_MODEL.to_string()),
+        Value::String(haiku_alias),
     );
     env.insert(
         "ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(),
-        Value::String(CLAUDE_STANDARD_SONNET_MODEL.to_string()),
+        Value::String(sonnet_alias),
     );
     env.insert(
         "ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(),
-        Value::String(CLAUDE_STANDARD_OPUS_MODEL.to_string()),
+        Value::String(opus_alias),
     );
     env.insert(
         "ANTHROPIC_DEFAULT_FABLE_MODEL".to_string(),
-        Value::String(CLAUDE_STANDARD_FABLE_MODEL.to_string()),
+        Value::String(fable_alias),
     );
 
     // Populate friendly model names for Claude Code terminal UI/status bar (matching ai-toolbox)
@@ -215,18 +238,35 @@ pub fn cleanup_claude_takeover_placeholders(path: &Path) -> Result<(), String> {
             }
         }
 
-        // Clean up gateway standard model aliases if present
+        // Clean up gateway standard model aliases & display names if present
         for key in [
+            "ANTHROPIC_MODEL",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
             "ANTHROPIC_DEFAULT_OPUS_MODEL",
             "ANTHROPIC_DEFAULT_FABLE_MODEL",
         ] {
             if let Some(m) = env.get(key).and_then(Value::as_str) {
-                if m.starts_with("claude-") && (m.ends_with("-5") || m.ends_with("-4-5")) {
+                let base = m
+                    .strip_suffix("[1m]")
+                    .or_else(|| m.strip_suffix("[1M]"))
+                    .unwrap_or(m);
+                if base.starts_with("claude-")
+                    && (base.ends_with("-5") || base.ends_with("-4-5") || base.ends_with("-5-5"))
+                {
                     env.remove(key);
                     changed = true;
                 }
+            }
+        }
+        for name_key in [
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+        ] {
+            if env.remove(name_key).is_some() {
+                changed = true;
             }
         }
     }
@@ -323,7 +363,7 @@ mod tests {
         assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "aitoolplus-gateway");
         assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5");
         assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "claude-sonnet-5");
-        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-4-5");
+        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-5-5");
 
         // Display names for Claude Code terminal UI status bar / /model menu
         assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"], "DeepSeek Flash (Opus)");

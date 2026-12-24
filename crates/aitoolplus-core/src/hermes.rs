@@ -63,6 +63,45 @@ pub fn hermes_root(paths: &Paths) -> PathBuf {
     paths.home.join(".hermes")
 }
 
+fn deduplicate_top_level_yaml_keys(raw: &str) -> String {
+    let mut blocks: Vec<(Option<String>, String)> = Vec::new();
+    let mut cur_key: Option<String> = None;
+    let mut cur_buf = String::new();
+    for line in raw.split_inclusive('\n') {
+        let is_top_key = !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && !line.starts_with('#')
+            && !line.starts_with('-')
+            && !line.trim().is_empty()
+            && line.contains(':');
+        if is_top_key {
+            if !cur_buf.is_empty() {
+                blocks.push((cur_key.take(), std::mem::take(&mut cur_buf)));
+            }
+            let k = line.split(':').next().unwrap_or("").trim().to_string();
+            cur_key = Some(k);
+        }
+        cur_buf.push_str(line);
+    }
+    if !cur_buf.is_empty() {
+        blocks.push((cur_key, cur_buf));
+    }
+    let mut last_idx = std::collections::HashMap::new();
+    for (idx, (k, _)) in blocks.iter().enumerate() {
+        if let Some(ks) = k {
+            last_idx.insert(ks.clone(), idx);
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    for (idx, (k, text)) in blocks.into_iter().enumerate() {
+        match k {
+            Some(ks) if last_idx.get(&ks) != Some(&idx) => continue,
+            _ => out.push_str(&text),
+        }
+    }
+    out
+}
+
 fn read_config(paths: &HermesRuntimePaths) -> Result<serde_yaml::Value, String> {
     if !paths.config.exists() {
         return Ok(serde_yaml::Value::Mapping(Default::default()));
@@ -72,13 +111,17 @@ fn read_config(paths: &HermesRuntimePaths) -> Result<serde_yaml::Value, String> 
     if raw.trim().is_empty() {
         return Ok(serde_yaml::Value::Mapping(Default::default()));
     }
-    serde_yaml::from_str(&raw).map_err(|e| format!("parse config.yaml: {e}"))
+    let cleaned = deduplicate_top_level_yaml_keys(&raw);
+    serde_yaml::from_str(&cleaned).map_err(|e| format!("parse config.yaml: {e}"))
 }
 
 fn write_config_atomic(paths: &HermesRuntimePaths, doc: &serde_yaml::Value) -> Result<(), String> {
     let text = serde_yaml::to_string(doc).map_err(|e| e.to_string())?;
     if let Some(parent) = paths.config.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if paths.config.exists() {
+        let _ = std::fs::copy(&paths.config, paths.config.with_extension("yaml.bak"));
     }
     let tmp = paths.config.with_extension("tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
@@ -186,8 +229,7 @@ pub fn import_runtime(
         let stable_id = format!("hermes:{key}");
         let is_applied = default_provider
             .as_deref()
-            .is_some_and(|dp| dp == name || dp == key || slug_key(dp) == key)
-            || true;
+            .is_some_and(|dp| dp == name || dp == key || slug_key(dp) == key);
         if let Some(record) = providers.iter_mut().find(|p| p.id == stable_id) {
             record.name = name.clone();
             record.settings_config = serde_json::to_string_pretty(&json).unwrap_or_default();
@@ -293,13 +335,15 @@ pub fn apply_provider(
                 if first_model_id.is_none() {
                     first_model_id = Some(mid.to_string());
                 }
-                let mut m_entry = serde_json::Map::new();
+                let mut m_entry = item.as_object().cloned().unwrap_or_default();
+                m_entry.remove("id");
                 if let Some(cw) = item
                     .get("context_length")
                     .or_else(|| item.get("contextWindow"))
                     .and_then(Value::as_u64)
                     .filter(|&n| n > 0)
                 {
+                    m_entry.remove("contextWindow");
                     m_entry.insert("context_length".into(), Value::Number(cw.into()));
                 }
                 models_dict.insert(mid.to_string(), Value::Object(m_entry));
@@ -349,20 +393,42 @@ pub fn apply_provider(
             _ => Vec::new(),
         };
 
+        let prev_key_slug = provider
+            .settings()
+            .get("_providerKey")
+            .and_then(Value::as_str)
+            .map(slug_key);
         let matches_entry = |item: &serde_yaml::Value| {
             item.get("name")
                 .and_then(|v| v.as_str())
                 .is_some_and(|n| {
                     let n_slug = slug_key(n);
-                    n == entry_name || n == key || n_slug == entry_slug || n_slug == key_slug
+                    n == entry_name
+                        || n == key
+                        || n_slug == entry_slug
+                        || n_slug == key_slug
+                        || prev_key_slug.as_deref() == Some(n_slug.as_str())
                 })
         };
         if let Some(existing) = seq.iter_mut().find(|item| matches_entry(item)) {
+            // Preserve only non-managed extra keys; never resurrect cleared api_key/headers/base_url/api_mode/model/models.
+            const MANAGED_KEYS: &[&str] = &[
+                "name",
+                "base_url",
+                "api_key",
+                "api_mode",
+                "headers",
+                "model",
+                "models",
+            ];
             if let (Some(existing_map), serde_yaml::Value::Mapping(new_map)) =
                 (existing.as_mapping(), &mut yaml_value)
             {
                 for (k, v) in existing_map {
-                    new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                    let is_managed = k.as_str().is_some_and(|ks| MANAGED_KEYS.contains(&ks));
+                    if !is_managed {
+                        new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
                 }
             }
             *existing = yaml_value;
@@ -375,28 +441,41 @@ pub fn apply_provider(
             serde_yaml::Value::Sequence(seq),
         );
 
-        // Preserve unrelated `model:` fields (base_url, context_length, max_tokens...)
-        // and update `model.provider` + `model.default` (Hermes reads `model.default`).
+        // Preserve unrelated `model:` fields; only update `model.provider`/`model.default` when
+        // unset or when updating the currently selected provider (do not hijack on secondary applies).
         let mut model_map = map
             .get(&serde_yaml::Value::String("model".into()))
             .and_then(|v| v.as_mapping())
             .cloned()
             .unwrap_or_default();
-        model_map.insert(
-            serde_yaml::Value::String("provider".into()),
-            serde_yaml::Value::String(entry_name),
-        );
-        if let Some(model) = first_model_id {
+        let cur_prov = model_map
+            .get(&serde_yaml::Value::String("provider".into()))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let should_update_default = cur_prov.is_empty()
+            || cur_prov == entry_name
+            || cur_prov == key
+            || slug_key(&cur_prov) == entry_slug
+            || slug_key(&cur_prov) == key_slug
+            || prev_key_slug.as_deref() == Some(slug_key(&cur_prov).as_str());
+        if should_update_default {
             model_map.insert(
-                serde_yaml::Value::String("default".into()),
-                serde_yaml::Value::String(model),
+                serde_yaml::Value::String("provider".into()),
+                serde_yaml::Value::String(entry_name),
             );
-            model_map.remove(&serde_yaml::Value::String("model".into()));
+            if let Some(model) = first_model_id {
+                model_map.insert(
+                    serde_yaml::Value::String("default".into()),
+                    serde_yaml::Value::String(model),
+                );
+                model_map.remove(&serde_yaml::Value::String("model".into()));
+            }
+            map.insert(
+                serde_yaml::Value::String("model".into()),
+                serde_yaml::Value::Mapping(model_map),
+            );
         }
-        map.insert(
-            serde_yaml::Value::String("model".into()),
-            serde_yaml::Value::Mapping(model_map),
-        );
     }
 
     write_config_atomic(paths, &doc)?;
@@ -483,7 +562,11 @@ fn remove_provider_by_candidates(
                 .and_then(|v| v.as_str())
                 .is_some_and(|p| matches_any(p) || removed_names.iter().any(|rn| rn == p))
             {
-                map.remove(&serde_yaml::Value::String("model".into()));
+                model.remove(&serde_yaml::Value::String("provider".into()));
+                model.remove(&serde_yaml::Value::String("default".into()));
+                if model.is_empty() {
+                    map.remove(&serde_yaml::Value::String("model".into()));
+                }
                 changed = true;
             }
         }
@@ -507,7 +590,18 @@ pub fn merge_other_settings(
         return Err("Hermes common config must be a JSON object".into());
     }
     let mut current = read_config(paths)?;
-    let overlay = serde_yaml::to_value(settings).map_err(|error| error.to_string())?;
+    let mut overlay = serde_yaml::to_value(settings).map_err(|error| error.to_string())?;
+    if let Some(omap) = overlay.as_mapping_mut() {
+        for protected in [
+            "model",
+            "custom_providers",
+            "providers",
+            "mcp_servers",
+            "_config_version",
+        ] {
+            omap.remove(&serde_yaml::Value::String(protected.into()));
+        }
+    }
     merge_yaml(&mut current, &overlay);
     write_config_atomic(paths, &current)
 }
@@ -552,13 +646,14 @@ pub fn write_memory(paths: &HermesRuntimePaths, which: &str, content: &str) -> R
 }
 
 /// The `memory.memory_enabled` switch (with fallback read for legacy `memory.enabled`).
+/// Real Hermes defaults to `true` when unset.
 pub fn memory_enabled(paths: &HermesRuntimePaths) -> Result<bool, String> {
     let doc = read_config(paths)?;
     Ok(doc
         .get("memory")
         .and_then(|v| v.get("memory_enabled").or_else(|| v.get("enabled")))
         .and_then(|v| v.as_bool())
-        .unwrap_or(false))
+        .unwrap_or(true))
 }
 
 pub fn set_memory_enabled(paths: &HermesRuntimePaths, on: bool) -> Result<(), String> {
@@ -641,6 +736,8 @@ mod tests {
         write_memory(&paths, "user", "# user\n").unwrap();
         assert!(read_memory(&paths, "user").unwrap().contains("user"));
 
+        assert!(memory_enabled(&paths).unwrap());
+        set_memory_enabled(&paths, false).unwrap();
         assert!(!memory_enabled(&paths).unwrap());
         set_memory_enabled(&paths, true).unwrap();
         assert!(memory_enabled(&paths).unwrap());

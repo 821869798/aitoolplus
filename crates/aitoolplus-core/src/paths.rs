@@ -82,19 +82,23 @@ impl Paths {
             ToolId::ClaudeCode => home.join(".claude"),
             ToolId::Agents => home.join(".agents"),
             ToolId::Codex => home.join(".codex"),
-            ToolId::Grok => home.join(".grok"),
-            ToolId::Kimi => {
-                if let Ok(dir) = std::env::var("KIMI_SHARE_DIR")
+            ToolId::Grok => {
+                if home_dir().as_deref() == Some(home.as_path())
+                    && let Ok(dir) = std::env::var("GROK_HOME")
                     && !dir.trim().is_empty()
                 {
-                    return PathBuf::from(dir);
+                    return PathBuf::from(dir.trim());
                 }
-                let kimi_dir = home.join(".kimi");
-                if kimi_dir.is_dir() {
-                    kimi_dir
-                } else {
-                    home.join(".kimi-code")
+                home.join(".grok")
+            }
+            ToolId::Kimi => {
+                if home_dir().as_deref() == Some(home.as_path())
+                    && let Ok(dir) = std::env::var("KIMI_CODE_HOME")
+                    && !dir.trim().is_empty()
+                {
+                    return PathBuf::from(dir.trim());
                 }
+                home.join(".kimi-code")
             }
             // opencode follows the XDG convention on all platforms
             ToolId::OpenCode => home.join(".config").join("opencode"),
@@ -126,7 +130,7 @@ impl Paths {
             ],
             ToolId::Grok => vec![self.tool_root(tool).join("config.toml")],
             ToolId::Kimi => vec![self.tool_root(tool).join("config.toml")],
-            ToolId::OpenCode => vec![self.tool_root(tool).join("opencode.json")],
+            ToolId::OpenCode => vec![crate::adapters::opencode::resolve_config_file(self)],
             ToolId::OpenClaw => vec![self.tool_root(tool).join("openclaw.json")],
             ToolId::Pi => vec![self.tool_root(tool).join("settings.json")],
             ToolId::Mcode => vec![
@@ -155,7 +159,8 @@ impl Paths {
         Some(match tool {
             ToolId::ClaudeCode => self.home.join(".claude.json"),
             ToolId::Codex => self.tool_root(tool).join("config.toml"),
-            ToolId::OpenCode => self.tool_root(tool).join("opencode.json"),
+            ToolId::OpenCode => crate::adapters::opencode::resolve_config_file(self),
+            ToolId::Kimi => self.tool_root(tool).join("mcp.json"),
             ToolId::Pi => self.tool_root(tool).join("mcp.json"),
             ToolId::Mcode => self.tool_root(tool).join("mcp.json"),
             _ => return None,
@@ -169,6 +174,7 @@ impl Paths {
             ToolId::Agents => self.tool_root(tool).join("skills"),
             ToolId::Codex => self.tool_root(tool).join("skills"),
             ToolId::Pi => self.tool_root(tool).join("skills"),
+            ToolId::Mcode => self.tool_root(tool).join("skills"),
             _ => return None,
         })
     }

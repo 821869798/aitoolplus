@@ -49,7 +49,7 @@ impl ToolAdapter for KimiAdapter {
             crate::config::merge_json_into_toml(
                 &mut doc,
                 &common,
-                &["models", "providers", "mcp_servers"],
+                &["models", "providers", "mcp_servers", "default_model"],
             )
             .map_err(ApplyError::Message)?;
         }
@@ -105,11 +105,72 @@ impl ToolAdapter for KimiAdapter {
         let keep_keys: std::collections::HashSet<String> =
             catalog.iter().map(|(k, _)| k.clone()).collect();
 
+        // Preserve official OAuth providers (`managed:*` or carrying `oauth`) and any models
+        // pointing at them, plus unrelated user-authored entries.
+        let protected_providers: std::collections::HashSet<String> = doc
+            .get("providers")
+            .and_then(|t| t.as_table_like())
+            .map(|tbl| {
+                tbl.iter()
+                    .filter(|(k, v)| {
+                        k.starts_with("managed:")
+                            || v.as_table_like().is_some_and(|st| st.contains_key("oauth"))
+                    })
+                    .map(|(k, _)| k.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Only prune keys previously recorded as managed by this provider record OR the
+        // previously active `default_model` (never wipe `managed:*` OAuth or unrelated user tables).
+        let prev_default = doc
+            .get("default_model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let prev_default_provider = prev_default.as_deref().and_then(|dk| {
+            doc.get("models")
+                .and_then(|t| t.as_table_like())
+                .and_then(|tbl| tbl.get(dk))
+                .and_then(|v| v.as_table_like())
+                .and_then(|st| st.get("provider"))
+                .and_then(|pv| pv.as_str())
+                .map(String::from)
+        });
+        let previous_keys: std::collections::HashSet<String> = ctx
+            .provider
+            .settings()
+            .get("_kimiManagedKeys")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         if let Some(tbl) = doc.get_mut("models").and_then(|t| t.as_table_like_mut()) {
             tbl.remove("default_model");
-            let existing: Vec<String> = tbl.iter().map(|(k, _)| k.to_string()).collect();
-            for key in existing {
-                if !keep_keys.contains(&key) {
+            let existing: Vec<(String, Option<String>)> = tbl
+                .iter()
+                .map(|(k, v)| {
+                    let prov = v
+                        .as_table_like()
+                        .and_then(|st| st.get("provider"))
+                        .and_then(|pv| pv.as_str())
+                        .map(String::from);
+                    (k.to_string(), prov)
+                })
+                .collect();
+            for (key, prov) in existing {
+                let is_protected = prov
+                    .as_deref()
+                    .is_some_and(|p| protected_providers.contains(p) || p.starts_with("managed:"));
+                let is_prev =
+                    previous_keys.contains(&key) || prev_default.as_deref() == Some(key.as_str());
+                if !is_protected && is_prev && !keep_keys.contains(&key) {
                     tbl.remove(&key);
                 }
             }
@@ -118,7 +179,13 @@ impl ToolAdapter for KimiAdapter {
         if let Some(tbl) = doc.get_mut("providers").and_then(|t| t.as_table_like_mut()) {
             let existing: Vec<String> = tbl.iter().map(|(k, _)| k.to_string()).collect();
             for key in existing {
-                if !keep_keys.contains(&key) {
+                let is_prev = previous_keys.contains(&key)
+                    || prev_default_provider.as_deref() == Some(key.as_str());
+                if !protected_providers.contains(&key)
+                    && !key.starts_with("managed:")
+                    && is_prev
+                    && !keep_keys.contains(&key)
+                {
                     tbl.remove(&key);
                 }
             }
@@ -141,7 +208,7 @@ impl ToolAdapter for KimiAdapter {
         let default_type = if top_base_url.is_some_and(|u| u.contains("moonshot")) {
             "kimi"
         } else {
-            "openai_legacy"
+            "openai"
         };
         let p_type = payload
             .get("type")
@@ -192,8 +259,12 @@ impl ToolAdapter for KimiAdapter {
                     mt.insert("model", toml_edit::value(model_id));
                     mt.insert("provider", toml_edit::value(key.as_str()));
                     mt.insert("max_context_size", toml_edit::value(max_ctx));
-                    if let Some(display) = model.get("displayName").and_then(Value::as_str) {
-                        mt.insert("displayName", toml_edit::value(display));
+                    if let Some(display) = model
+                        .get("display_name")
+                        .or_else(|| model.get("displayName"))
+                        .and_then(Value::as_str)
+                    {
+                        mt.insert("display_name", toml_edit::value(display));
                     }
                 }
             }
@@ -378,5 +449,33 @@ mod tests {
             parsed["providers"]["kimi-k2.5"]["api_key"].as_str(),
             Some("mk-flat")
         );
+    }
+
+    #[test]
+    fn preserves_managed_oauth_uses_openai_type_and_snake_display_name() {
+        let (_dir, paths) = setup();
+        let cfg = paths.home.join(".kimi-code").join("config.toml");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cfg,
+            "default_model = \"kimi-code/k2\"\n\n[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\noauth = { access_token = \"tok\" }\n\n[models.\"kimi-code/k2\"]\nprovider = \"managed:kimi-code\"\nmodel = \"k2\"\nmax_context_size = 262144\n",
+        )
+        .unwrap();
+
+        let mut p = ProviderRecord::new("Relay", "custom");
+        p.set_settings(&json!({
+            "base_url": "https://relay.example.com/v1",
+            "api_key": "sk-kimi",
+            "model": "gpt-5",
+            "modelCatalog": [{ "key": "gpt-5", "model": "gpt-5", "display_name": "GPT 5" }]
+        }));
+        KimiAdapter.apply(&ctx(&paths, &p)).unwrap();
+
+        let parsed: toml::Table = std::fs::read_to_string(&cfg).unwrap().parse().unwrap();
+        assert!(parsed["providers"].get("managed:kimi-code").is_some());
+        assert!(parsed["models"].get("kimi-code/k2").is_some());
+        assert_eq!(parsed["providers"]["gpt-5"]["type"].as_str(), Some("openai"));
+        assert_eq!(parsed["models"]["gpt-5"]["display_name"].as_str(), Some("GPT 5"));
+        assert!(parsed["models"]["gpt-5"].get("displayName").is_none());
     }
 }

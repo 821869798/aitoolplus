@@ -484,7 +484,7 @@ fn provider_card(
     let category = rec.category.clone();
     let is_applied = rec.is_applied;
     let is_disabled = rec.is_disabled;
-    let is_official = providers::is_official_provider(tool, &id) || category == "official";
+    let is_official = providers::is_official_provider(tool, &id);
     let additive = is_additive_tool(tool);
     let (base_url, _) = rec.resolve_credentials(tool);
     let model = rec.resolve_model(tool);

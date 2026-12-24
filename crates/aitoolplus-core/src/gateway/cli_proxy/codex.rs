@@ -117,10 +117,13 @@ pub fn compute_aggregate_prefixes<'a>(
 ) -> Vec<(String, String)> {
     let mut used = HashSet::new();
     let mut out = Vec::new();
-    for (idx, (id, name)) in items.into_iter().enumerate() {
-        let mut prefix = sanitize_prefix(name);
-        if used.contains(&prefix) {
-            prefix = format!("{prefix}-{}", idx + 1);
+    for (id, name) in items {
+        let base = sanitize_prefix(name);
+        let mut prefix = base.clone();
+        let mut n = 2usize;
+        while used.contains(&prefix) {
+            prefix = format!("{base}-{n}");
+            n += 1;
         }
         used.insert(prefix.clone());
         out.push((id.to_string(), prefix));
@@ -217,7 +220,9 @@ pub fn cleanup_codex_aggregate_catalog(codex_root: &Path) {
         if let Ok(content) = fs::read_to_string(&config_path) {
             if let Ok(mut doc) = content.parse::<DocumentMut>() {
                 if let Some(val) = doc.get("model_catalog_json").and_then(Item::as_str) {
-                    if val == AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME {
+                    if val.contains(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME)
+                        || val.contains("cc-switch-model-catalog.json")
+                    {
                         doc.as_table_mut().remove("model_catalog_json");
                         let _ = fs::write(&config_path, doc.to_string());
                     }
@@ -246,11 +251,24 @@ pub fn patch_codex_config(
         content.parse::<DocumentMut>().map_err(|e| format!("Failed to parse config.toml: {e}"))?
     };
 
+    // Normalize inline-table model_providers and ensure every pre-existing entry
+    // declares a non-empty name (Codex validates all model_providers.*, even inactive ones).
+    crate::adapters::codex::ensure_model_provider_names(&mut doc, None);
+    crate::adapters::codex::normalize_codex_wire_api_for_disk(&mut doc);
+
     doc["model_provider"] = value(GATEWAY_PROVIDER_ID);
 
     if is_aggregate {
-        doc["model_catalog_json"] = value(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME);
-    } else {
+        let abs_cat = config_path
+            .parent()
+            .map(|p| p.join(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME))
+            .unwrap_or_else(|| PathBuf::from(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME));
+        doc["model_catalog_json"] = value(abs_cat.to_string_lossy().replace('\\', "/"));
+    } else if doc
+        .get("model_catalog_json")
+        .and_then(Item::as_str)
+        .is_some_and(|s| s.contains(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME))
+    {
         let _ = doc.as_table_mut().remove("model_catalog_json");
     }
 
@@ -276,13 +294,16 @@ pub fn patch_codex_config(
     provider_table["wire_api"] = value("responses");
     provider_table["experimental_bearer_token"] = value(GATEWAY_API_KEY);
     provider_table["requires_openai_auth"] = value(true);
+    if is_aggregate {
+        provider_table["supports_websockets"] = value(false);
+    }
 
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(config_path, doc.to_string()).map_err(|e| format!("Failed to write config.toml: {e}"))?;
 
-    // 2. Patch auth.json
+    // 2. Patch auth.json (preserve ChatGPT OAuth tokens when present)
     let mut auth_val = if auth_path.exists() {
         let auth_str = fs::read_to_string(auth_path).unwrap_or_default();
         serde_json::from_str::<Value>(&auth_str).unwrap_or_else(|_| Value::Object(Map::new()))
@@ -290,8 +311,21 @@ pub fn patch_codex_config(
         Value::Object(Map::new())
     };
     let auth_obj = auth_val.as_object_mut().ok_or_else(|| "Codex auth.json must be a JSON object".to_string())?;
-    auth_obj.insert("OPENAI_API_KEY".to_string(), Value::String(GATEWAY_API_KEY.to_string()));
-    auth_obj.insert("auth_mode".to_string(), Value::String("apikey".to_string()));
+    let has_oauth = auth_obj
+        .get("tokens")
+        .and_then(Value::as_object)
+        .is_some_and(|t| !t.is_empty());
+    let preserve = std::env::var("AITOOLPLUS_CODEX_PRESERVE_AUTH")
+        .ok()
+        .map(|v| v == "1")
+        .unwrap_or(true);
+    if preserve && has_oauth {
+        auth_obj.remove("OPENAI_API_KEY");
+        auth_obj.insert("auth_mode".to_string(), Value::String("chatgpt".to_string()));
+    } else {
+        auth_obj.insert("OPENAI_API_KEY".to_string(), Value::String(GATEWAY_API_KEY.to_string()));
+        auth_obj.insert("auth_mode".to_string(), Value::String("apikey".to_string()));
+    }
 
     if let Some(parent) = auth_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -338,14 +372,46 @@ pub fn unpatch_codex_config(config_path: &Path, auth_path: &Path) {
                 if let Some(providers) = doc.get_mut("model_providers").and_then(Item::as_table_mut) {
                     providers.remove(GATEWAY_PROVIDER_ID);
                 }
-                doc.as_table_mut().remove("model_catalog_json");
+                if let Some(val) = doc.get("model_catalog_json").and_then(Item::as_str) {
+                    if val.contains(AI_TOOLBOX_CODEX_MODEL_CATALOG_FILENAME)
+                        || val.contains("cc-switch-model-catalog.json")
+                    {
+                        doc.as_table_mut().remove("model_catalog_json");
+                    }
+                }
+                crate::adapters::codex::ensure_model_provider_names(&mut doc, None);
+                crate::adapters::codex::normalize_codex_wire_api_for_disk(&mut doc);
                 let _ = fs::write(config_path, doc.to_string());
             }
         }
     }
     if auth_path.exists() {
         if let Ok(content) = fs::read_to_string(auth_path) {
-            if content.contains(GATEWAY_API_KEY) {
+            if let Ok(mut val) = serde_json::from_str::<Value>(&content)
+                && let Some(obj) = val.as_object_mut()
+            {
+                let had_gw_key = obj
+                    .get("OPENAI_API_KEY")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k == GATEWAY_API_KEY);
+                if had_gw_key {
+                    obj.remove("OPENAI_API_KEY");
+                    let has_oauth = obj
+                        .get("tokens")
+                        .and_then(Value::as_object)
+                        .is_some_and(|t| !t.is_empty());
+                    if has_oauth {
+                        obj.insert("auth_mode".to_string(), Value::String("chatgpt".to_string()));
+                    } else if obj.get("auth_mode").and_then(Value::as_str) == Some("apikey") {
+                        obj.remove("auth_mode");
+                    }
+                    if obj.is_empty() {
+                        let _ = fs::remove_file(auth_path);
+                    } else if let Ok(text) = serde_json::to_string_pretty(&val) {
+                        let _ = fs::write(auth_path, text);
+                    }
+                }
+            } else if content.contains(GATEWAY_API_KEY) {
                 let _ = fs::remove_file(auth_path);
             }
         }
@@ -423,6 +489,30 @@ mod tests {
         assert_eq!(
             doc["model_providers"][GATEWAY_PROVIDER_ID]["experimental_bearer_token"].as_str(),
             Some(GATEWAY_API_KEY)
+        );
+    }
+
+    #[test]
+    fn test_patch_codex_config_heals_existing_nameless_inline_provider() {
+        let temp = tempdir().unwrap();
+        let cfg = temp.path().join("config.toml");
+        let auth = temp.path().join("auth.json");
+        fs::write(
+            &cfg,
+            "model_provider = \"gt-token\"\nmodel_providers = { gt-token = { base_url = \"https://gt-token.example/v1\", wire_api = \"responses\" } }\n",
+        )
+        .unwrap();
+
+        patch_codex_config(&cfg, &auth, "http://127.0.0.1:8080/openai/v1", false).unwrap();
+
+        let text = fs::read_to_string(&cfg).unwrap();
+        assert!(text.contains("[model_providers.gt-token]"), "text: {text}");
+        assert!(text.contains(&format!("[model_providers.{GATEWAY_PROVIDER_ID}]")), "text: {text}");
+        let doc = text.parse::<DocumentMut>().unwrap();
+        assert_eq!(doc["model_providers"]["gt-token"]["name"].as_str(), Some("gt-token"));
+        assert_eq!(
+            doc["model_providers"][GATEWAY_PROVIDER_ID]["name"].as_str(),
+            Some("AIToolPlus Gateway")
         );
     }
 }

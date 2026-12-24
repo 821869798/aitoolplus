@@ -255,14 +255,37 @@ impl PiRuntimePaths {
     }
 }
 
-/// Read a JSON object, treating a missing file as an empty object.
+/// Canonical runtime provider key for a Pi `ProviderRecord`.
+/// Prefers `settings["_providerKey"]`, falling back to `id.strip_prefix("pi:")`.
+pub fn provider_key_for(provider: &ProviderRecord) -> String {
+    if let Some(pk) = provider
+        .settings()
+        .get("_providerKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return pk.to_string();
+    }
+    provider
+        .id
+        .strip_prefix("pi:")
+        .unwrap_or(&provider.id)
+        .to_string()
+}
+
+/// Read a JSON/JSON5 object, treating a missing file as an empty object.
 pub fn read_object(path: &Path) -> Result<Value, String> {
     if !path.exists() {
         return Ok(Value::Object(Map::new()));
     }
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let value: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    let value: Value = serde_json::from_str(&raw)
+        .or_else(|_| json5::from_str(&raw))
+        .map_err(|e| format!("parse {}: {e}", path.display()))?;
     if !value.is_object() {
         return Err(format!("{} must contain a JSON object", path.display()));
     }
@@ -279,41 +302,15 @@ pub fn read_object(path: &Path) -> Result<Value, String> {
 pub fn import_runtime(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> Result<usize, String> {
     let runtime = PiRuntimePaths::from_paths(paths);
     let settings = read_object(&runtime.settings)?;
-    let mut auth = read_object(&runtime.auth)?;
-    let mut models = read_object(&runtime.models)?;
+    let auth = read_object(&runtime.auth)?;
+    let models = read_object(&runtime.models)?;
 
-    let mut auth_map = auth.as_object().cloned().unwrap_or_default();
-    let mut model_map = models
+    let auth_map = auth.as_object().cloned().unwrap_or_default();
+    let model_map = models
         .get("providers")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-
-    // Reconcile store -> runtime: if store.json has enabled Pi providers (e.g. pulled via
-    // Cloud Sync / Git / Backup Restore onto a machine where ~/.pi/agent/models.json does
-    // not have them yet), materialize them into models.json, auth.json, and extensions/.
-    let mut materialized_any = false;
-    for record in providers.iter() {
-        if !record.is_applied {
-            continue;
-        }
-        let key = record.id.strip_prefix("pi:").unwrap_or(&record.id);
-        if !key.is_empty() && !model_map.contains_key(key) && !auth_map.contains_key(key) {
-            if set_provider_enabled(paths, record, true).is_ok() {
-                materialized_any = true;
-            }
-        }
-    }
-    if materialized_any {
-        auth = read_object(&runtime.auth)?;
-        models = read_object(&runtime.models)?;
-        auth_map = auth.as_object().cloned().unwrap_or_default();
-        model_map = models
-            .get("providers")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-    }
 
     let mut keys = std::collections::BTreeSet::new();
     keys.extend(auth_map.keys().cloned());
@@ -348,7 +345,9 @@ pub fn import_runtime(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> Res
 
         let is_enabled = model_map.contains_key(&key);
         let stable_id = format!("pi:{key}");
-        let existing = providers.iter_mut().find(|p| p.id == stable_id);
+        let existing = providers
+            .iter_mut()
+            .find(|p| p.id == stable_id || provider_key_for(p) == key);
         if let Some(record) = existing {
             record.name = name;
             record.settings_config =
@@ -416,13 +415,13 @@ pub fn set_provider_enabled(
         return remove_provider(paths, &provider.id);
     }
     let runtime = PiRuntimePaths::from_paths(paths);
-    let key = provider
-        .id
-        .strip_prefix("pi:")
-        .unwrap_or(&provider.id);
+    let key = provider_key_for(provider);
     let incoming: Value = serde_json::from_str(&provider.settings_config)
         .map_err(|e| format!("invalid Pi provider JSON: {e}"))?;
 
+    if runtime.models.exists() {
+        crate::adapters::backup_file(paths, ToolId::Pi, &runtime.models);
+    }
     let mut models = read_object(&runtime.models)?;
     let model_root = models
         .as_object_mut()
@@ -470,11 +469,11 @@ pub fn set_provider_enabled(
                 .any(|spec| spec.api_formats.contains(&api.trim()))
         });
     let old_ids = providers
-        .get(key)
+        .get(&key)
         .map(pi_provider_model_ids)
         .unwrap_or_default();
     let new_ids = pi_provider_model_ids(&model_provider);
-    providers.insert(key.to_string(), model_provider);
+    providers.insert(key.clone(), model_provider);
 
     let explicit_api_key = incoming
         .get("apiKey")
@@ -483,27 +482,44 @@ pub fn set_provider_enabled(
         .filter(|s| !s.is_empty());
 
     if let Some(credential) = incoming.get("_auth") {
-        let mut cred_to_save = credential.clone();
-        if let Some(k) = explicit_api_key {
-            if let Some(c_obj) = cred_to_save.as_object_mut() {
-                if c_obj.get("type").and_then(Value::as_str) == Some("api_key") {
-                    c_obj.insert("key".into(), Value::String(k.to_string()));
-                }
+        let cred_type = credential.get("type").and_then(Value::as_str);
+        let has_top_api_key_field = incoming.get("apiKey").is_some();
+        let cred_has_key = credential
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if cred_type == Some("api_key")
+            && ((has_top_api_key_field && explicit_api_key.is_none()) || !cred_has_key)
+        {
+            // Do not resurrect a stale api_key inside auth.json when apiKey was cleared.
+        } else {
+            let mut cred_to_save = credential.clone();
+            if let Some(k) = explicit_api_key
+                && let Some(c_obj) = cred_to_save.as_object_mut()
+                && c_obj.get("type").and_then(Value::as_str) == Some("api_key")
+            {
+                c_obj.insert("key".into(), Value::String(k.to_string()));
             }
+            if runtime.auth.exists() {
+                crate::adapters::backup_file(paths, ToolId::Pi, &runtime.auth);
+            }
+            let mut auth = read_object(&runtime.auth)?;
+            auth.as_object_mut()
+                .ok_or_else(|| "Pi auth.json must be an object".to_string())?
+                .insert(key.clone(), cred_to_save);
+            save_json_atomic(&runtime.auth, &auth).map_err(|e| e.to_string())?;
+            files.push(runtime.auth.clone());
         }
-        let mut auth = read_object(&runtime.auth)?;
-        auth.as_object_mut()
-            .ok_or_else(|| "Pi auth.json must be an object".to_string())?
-            .insert(key.to_string(), cred_to_save);
-        save_json_atomic(&runtime.auth, &auth).map_err(|e| e.to_string())?;
-        files.push(runtime.auth.clone());
     } else if uses_builtin_ext_api {
         if let Some(k) = explicit_api_key {
+            if runtime.auth.exists() {
+                crate::adapters::backup_file(paths, ToolId::Pi, &runtime.auth);
+            }
             let mut auth = read_object(&runtime.auth)?;
             auth.as_object_mut()
                 .ok_or_else(|| "Pi auth.json must be an object".to_string())?
                 .insert(
-                    key.to_string(),
+                    key.clone(),
                     serde_json::json!({
                         "type": "api_key",
                         "key": k,
@@ -523,7 +539,7 @@ pub fn set_provider_enabled(
                 .get("defaultProvider")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                == Some(key)
+                == Some(key.as_str())
             && let Some(cur_mid) = obj
                 .get("defaultModel")
                 .and_then(Value::as_str)
@@ -572,25 +588,38 @@ pub fn remove_provider(paths: &Paths, provider_id: &str) -> Result<Vec<PathBuf>,
         }
     }
     if model_changed {
+        crate::adapters::backup_file(paths, ToolId::Pi, &runtime.models);
         save_json_atomic(&runtime.models, &models).map_err(|e| e.to_string())?;
         files.push(runtime.models.clone());
     }
 
+    // Never delete Pi `/login` OAuth entries from auth.json when disabling/removing
+    // a models.json override; only remove plain `type == "api_key"` entries.
     let mut auth = read_object(&runtime.auth)?;
+    let mut auth_still_present = false;
     if let Some(auth_obj) = auth.as_object_mut() {
-        if auth_obj.remove(key).is_some() {
+        let is_api_key_entry = auth_obj
+            .get(key)
+            .is_some_and(|v| v.get("type").and_then(Value::as_str) == Some("api_key"));
+        if is_api_key_entry {
+            crate::adapters::backup_file(paths, ToolId::Pi, &runtime.auth);
+            auth_obj.remove(key);
             save_json_atomic(&runtime.auth, &auth).map_err(|e| e.to_string())?;
             files.push(runtime.auth.clone());
+        } else {
+            auth_still_present = auth_obj.contains_key(key);
         }
     }
 
-    let mut settings = read_object(&runtime.settings)?;
-    if let Some(obj) = settings.as_object_mut() {
-        if obj.get("defaultProvider").and_then(Value::as_str) == Some(key) {
-            obj.remove("defaultProvider");
-            obj.remove("defaultModel");
-            save_json_atomic(&runtime.settings, &settings).map_err(|e| e.to_string())?;
-            files.push(runtime.settings.clone());
+    if !auth_still_present {
+        let mut settings = read_object(&runtime.settings)?;
+        if let Some(obj) = settings.as_object_mut() {
+            if obj.get("defaultProvider").and_then(Value::as_str) == Some(key) {
+                obj.remove("defaultProvider");
+                obj.remove("defaultModel");
+                save_json_atomic(&runtime.settings, &settings).map_err(|e| e.to_string())?;
+                files.push(runtime.settings.clone());
+            }
         }
     }
 
@@ -824,5 +853,48 @@ mod tests {
         set_provider_enabled(&paths, &p, true).unwrap();
         let s4: Value = serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
         assert_eq!(s4["defaultModel"], "dynamic-model");
+    }
+
+    #[test]
+    fn remove_provider_preserves_oauth_and_import_does_not_resurrect_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("home"), dir.path().join("data"));
+        let root = paths.tool_root(ToolId::Pi);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"anthropic":{"name":"Custom Anthropic","baseUrl":"https://proxy.example"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("auth.json"),
+            r#"{"anthropic":{"type":"oauth","access":"oauth-tok"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"defaultProvider":"anthropic","defaultModel":"claude-sonnet-4"}"#,
+        )
+        .unwrap();
+
+        remove_provider(&paths, "pi:anthropic").unwrap();
+        let auth: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("auth.json")).unwrap())
+                .unwrap();
+        assert_eq!(auth["anthropic"]["access"], "oauth-tok");
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(settings["defaultProvider"], "anthropic");
+
+        // External deletion from models.json must NOT be resurrected by import_runtime.
+        let mut records = vec![ProviderRecord::new("Deleted", "custom")];
+        records[0].id = "pi:deleted".into();
+        records[0].is_applied = true;
+        import_runtime(&paths, &mut records).unwrap();
+        let models: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("models.json")).unwrap())
+                .unwrap();
+        assert!(models["providers"].get("deleted").is_none());
     }
 }

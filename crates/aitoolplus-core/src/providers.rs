@@ -317,6 +317,32 @@ impl ProviderRecord {
                         }
                     }
                 }
+                if u.is_empty()
+                    && let Some(arr) = val.get("modelCatalog").and_then(Value::as_array)
+                {
+                    for item in arr {
+                        if let Some(url) = item.get("base_url").or_else(|| item.get("baseUrl")).and_then(Value::as_str) {
+                            let t = url.trim();
+                            if !t.is_empty() {
+                                u = t.to_string();
+                                break;
+                            }
+                        }
+                    }
+                }
+                if k.is_empty()
+                    && let Some(arr) = val.get("modelCatalog").and_then(Value::as_array)
+                {
+                    for item in arr {
+                        if let Some(key) = item.get("api_key").or_else(|| item.get("apiKey")).and_then(Value::as_str) {
+                            let t = key.trim();
+                            if !t.is_empty() {
+                                k = t.to_string();
+                                break;
+                            }
+                        }
+                    }
+                }
                 if u.is_empty() {
                     u = first_non_empty(Some(&val), &["baseUrl", "base_url"]);
                 }
@@ -763,7 +789,7 @@ pub fn official_provider_record(tool: ToolId) -> Option<ProviderRecord> {
             rec.website_url = Some("https://platform.openai.com".into());
             rec.notes = Some("OpenAI 官方直连，使用官方 codex login 凭据".into());
             rec.settings_config = serde_json::to_string_pretty(&serde_json::json!({
-                "toml": "model_provider = \"openai\"\n\n[model_providers.openai]\nname = \"OpenAI\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n"
+                "toml": ""
             }))
             .unwrap_or_default();
             Some(rec)
@@ -798,11 +824,18 @@ pub fn ensure_official_provider(tool: ToolId, providers: &mut Vec<ProviderRecord
     let Some(id) = official_provider_id(tool) else {
         return false;
     };
-    // Deduplicate any stale official records with different ids (e.g. live:claude)
-    let had_duplicate = providers.iter().any(|p| p.category == "official" && p.id != id);
-    let duplicate_applied =
-        providers.iter().any(|p| p.category == "official" && p.id != id && p.is_applied);
-    providers.retain(|p| !(p.category == "official" && p.id != id));
+    // Deduplicate only true stale official records (e.g. live:claude) or
+    // records with no custom endpoint; never delete user vendor presets tagged "official".
+    let is_stale_official = |p: &ProviderRecord| {
+        p.category == "official"
+            && p.id != id
+            && (p.id.starts_with("live:") || p.resolve_credentials(tool).0.trim().is_empty())
+    };
+    let had_duplicate = providers.iter().any(is_stale_official);
+    let duplicate_applied = providers
+        .iter()
+        .any(|p| is_stale_official(p) && p.is_applied);
+    providers.retain(|p| !is_stale_official(p));
 
     let any_applied = providers.iter().any(|p| p.is_applied);
     if let Some(existing) = providers.iter_mut().find(|p| p.id == id) {
@@ -845,8 +878,7 @@ pub fn default_settings_for(tool: ToolId) -> Value {
         ToolId::Codex => serde_json::json!({
             "base_url": "https://api.example.com/v1",
             "api_key": "sk-...",
-            "model": "gpt-5-codex",
-            "env_key": "OPENAI_API_KEY"
+            "model": "gpt-5-codex"
         }),
         ToolId::Grok => serde_json::json!({
             "config": ""
@@ -888,10 +920,7 @@ pub fn default_settings_for(tool: ToolId) -> Value {
                 "MiniMax-M2": {"name": "MiniMax M2"}
             }
         }),
-        ToolId::ClaudeDesktop => serde_json::json!({
-            "inferenceGatewayBaseUrl": "https://api.example.com",
-            "inferenceModels": ["model-1"]
-        }),
+        ToolId::ClaudeDesktop => serde_json::json!({}),
         ToolId::Hermes => serde_json::json!({
             "name": "New Provider",
             "base_url": "",
@@ -923,7 +952,7 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
                 .providers
                 .iter()
                 .filter(|p| p.is_applied)
-                .map(|p| p.id.strip_prefix("pi:").unwrap_or(&p.id).to_string())
+                .map(crate::pi_runtime::provider_key_for)
                 .collect();
 
             if models_path.is_file() {
@@ -985,12 +1014,12 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
                 .providers
                 .iter()
                 .filter(|p| p.is_applied)
-                .map(|p| p.id.strip_prefix("opencode:").unwrap_or(&p.id).to_string())
+                .map(crate::adapters::opencode::provider_key_for)
                 .collect();
             let config_path = crate::adapters::opencode::resolve_config_file(paths);
             if config_path.is_file() {
                 if let Ok(raw) = std::fs::read_to_string(&config_path) {
-                    if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                    if let Ok(json) = crate::adapters::opencode::parse_jsonc(&raw) {
                         let mut to_remove = Vec::new();
                         if let Some(p) = json.get("provider").and_then(Value::as_object) {
                             for k in p.keys() {
@@ -1156,7 +1185,8 @@ pub fn sync_all_to_live(paths: &Paths, store: &Store, gateway_port: Option<u16>)
             let active_keys: std::collections::HashSet<String> = section
                 .providers
                 .iter()
-                .map(|p| p.id.strip_prefix("cd:").unwrap_or(&p.id).to_string())
+                .filter(|p| !is_official_provider(ToolId::ClaudeDesktop, &p.id) && p.category != "official")
+                .map(crate::claude_desktop::profile_key_for)
                 .collect();
             if cd_paths.config_library.is_dir() {
                 if let Ok(entries) = std::fs::read_dir(&cd_paths.config_library) {
@@ -1318,6 +1348,10 @@ mod tests {
     fn default_settings_have_content() {
         for t in ToolId::ALL {
             let v = default_settings_for(t);
+            if t == ToolId::ClaudeDesktop {
+                assert!(v.is_object(), "claude_desktop default must be JSON object");
+                continue;
+            }
             assert!(
                 v.as_object().map(|o| !o.is_empty()).unwrap_or(false),
                 "{} empty",
@@ -1378,14 +1412,15 @@ mod tests {
         assert!(!ensure_official_provider(ToolId::ClaudeCode, &mut providers));
         assert_eq!(providers.len(), 1);
 
-        // Codex official provider
+        // Codex official provider uses implicit built-in openai (empty TOML, no [model_providers.openai])
         let mut codex_providers = vec![];
         assert!(ensure_official_provider(ToolId::Codex, &mut codex_providers));
         assert_eq!(codex_providers[0].id, "codex-official");
         assert!(codex_providers[0].settings()["toml"]
             .as_str()
             .unwrap()
-            .contains("model_provider = \"openai\""));
+            .trim()
+            .is_empty());
     }
 
     #[test]

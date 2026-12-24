@@ -72,6 +72,7 @@ fn parse_toml_catalog_fallback(
         .or_else(|| payload.get("toml"))
         .and_then(Value::as_str);
 
+    let mut toml_default_fallback = None;
     if let Some(toml_str) = raw_toml
         && let Ok(parsed) = toml_str.parse::<toml::Table>()
     {
@@ -108,7 +109,7 @@ fn parse_toml_catalog_fallback(
                 return (toml_default, entries);
             }
         }
-        return (toml_default, vec![]);
+        toml_default_fallback = toml_default;
     }
 
     // Flat JSON fallback (e.g. default_settings_for or direct form fields).
@@ -131,7 +132,8 @@ fn parse_toml_catalog_fallback(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from);
+        .map(String::from)
+        .or(toml_default_fallback);
 
     if base_url.is_none() && api_key.is_none() && model.is_none() {
         return (None, vec![]);
@@ -244,30 +246,40 @@ impl ToolAdapter for GrokAdapter {
                 .or_else(|| catalog.first().map(|(k, _)| k.clone()))
         };
 
-        // Remove stale managed [model.<key>] tables while preserving user-defined tables
-        // that carry neither managed provider markers (`base_url` / `api_key`) nor current keys.
+        // Remove previously active managed key (`prev_default`) and explicitly tracked
+        // `_grokModelKey`; never delete unrelated user-authored [model.*] tables.
+        let prev_default = doc
+            .get("models")
+            .and_then(|v| v.as_table_like())
+            .and_then(|m| m.get("default"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let keep_keys: std::collections::HashSet<&str> = if is_official {
+            Default::default()
+        } else {
+            catalog.iter().map(|(k, _)| k.as_str()).collect()
+        };
         let remove_empty_model_tbl;
         {
             if let Some(tbl) = doc.get_mut("model").and_then(|t| t.as_table_like_mut()) {
-                let keep: std::collections::HashSet<String> = if is_official {
-                    Default::default()
-                } else {
-                    catalog.iter().map(|(k, _)| k.clone()).collect()
-                };
-                let stale: Vec<String> = tbl
-                    .iter()
-                    .filter(|(k, item)| {
-                        !keep.contains(*k)
-                            && item.as_table_like().is_some_and(|sub| {
-                                sub.contains_key("base_url")
-                                    || sub.contains_key("api_key")
-                                    || sub.contains_key("api_backend")
-                            })
+                if let Some(prev) = ctx
+                    .provider
+                    .settings()
+                    .get("_grokModelKey")
+                    .and_then(Value::as_str)
+                    && !keep_keys.contains(prev)
+                {
+                    tbl.remove(prev);
+                }
+                if let Some(ref pd) = prev_default
+                    && !keep_keys.contains(pd.as_str())
+                    && tbl.get(pd.as_str()).and_then(|i| i.as_table_like()).is_some_and(|sub| {
+                        sub.contains_key("base_url")
+                            || sub.contains_key("api_key")
+                            || sub.contains_key("api_backend")
                     })
-                    .map(|(k, _)| k.to_string())
-                    .collect();
-                for key in stale {
-                    tbl.remove(&key);
+                {
+                    tbl.remove(pd.as_str());
                 }
                 remove_empty_model_tbl = tbl.is_empty();
             } else {
@@ -347,12 +359,17 @@ impl ToolAdapter for GrokAdapter {
                 .as_table_like_mut()
             {
                 models_tbl.insert("default", toml_edit::value(dk.as_str()));
+                models_tbl.insert("session_summary", toml_edit::value(dk.as_str()));
+                if payload.get("defaultReasoningEffort").and_then(Value::as_str).is_none() {
+                    models_tbl.remove("default_reasoning_effort");
+                }
             }
         } else if is_official {
             let empty_models;
             {
                 if let Some(models_tbl) = doc.get_mut("models").and_then(|t| t.as_table_like_mut()) {
                     models_tbl.remove("default");
+                    models_tbl.remove("session_summary");
                     empty_models = models_tbl.is_empty();
                 } else {
                     empty_models = false;

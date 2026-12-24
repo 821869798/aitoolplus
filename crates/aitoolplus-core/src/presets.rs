@@ -81,7 +81,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "Kimi (Moonshot)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.moonshot.cn",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[("ANTHROPIC_BASE_URL", "https://api.moonshot.cn/anthropic")]),
@@ -94,7 +94,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "Kimi For Coding",
-            category: "official",
+            category: "custom",
             website_url: "https://www.kimi.com/code/",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[("ANTHROPIC_BASE_URL", "https://api.kimi.com/coding/")]),
@@ -133,7 +133,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "DeepSeek",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.deepseek.com",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic")]),
@@ -146,7 +146,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "智谱 GLM",
-            category: "official",
+            category: "custom",
             website_url: "https://open.bigmodel.cn",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[(
@@ -162,7 +162,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "智谱 Z.AI (国际版)",
-            category: "official",
+            category: "custom",
             website_url: "https://z.ai",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")]),
@@ -175,7 +175,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "百炼 (Qwen)",
-            category: "official",
+            category: "custom",
             website_url: "https://www.aliyun.com/product/bailian",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[(
@@ -223,7 +223,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "豆包 Seed",
-            category: "official",
+            category: "custom",
             website_url: "https://console.volcengine.com/ark",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[
@@ -267,7 +267,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "MiniMax",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.minimaxi.com",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[("ANTHROPIC_BASE_URL", "https://api.minimaxi.com/anthropic")]),
@@ -288,7 +288,7 @@ pub fn claude_code_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "ModelScope 魔搭",
-            category: "official",
+            category: "custom",
             website_url: "https://modelscope.cn",
             api_key_field: "ANTHROPIC_AUTH_TOKEN",
             settings: s(&[(
@@ -355,7 +355,7 @@ pub fn codex_presets() -> Vec<ProviderPreset> {
             website_url: "https://platform.openai.com",
             api_key_field: "OPENAI_API_KEY",
             settings: serde_json::json!({
-                "toml": "model_provider = \"openai\"\n\n[model_providers.openai]\nname = \"OpenAI\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n"
+                "toml": ""
             }),
             extra_env: &[],
         },
@@ -401,31 +401,31 @@ pub fn codex_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "DeepSeek",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.deepseek.com",
             api_key_field: "OPENAI_API_KEY",
             settings: serde_json::json!({
-                "toml": "model_provider = \"deepseek\"\n\n[model_providers.deepseek]\nname = \"DeepSeek\"\nbase_url = \"https://api.deepseek.com/v1\"\nwire_api = \"chat\"\napi_key = \"\"\nmodel = \"deepseek-chat\"\n"
+                "toml": "model_provider = \"deepseek\"\nmodel = \"deepseek-chat\"\n\n[model_providers.deepseek]\nname = \"DeepSeek\"\nbase_url = \"https://api.deepseek.com/v1\"\nwire_api = \"chat\"\napi_key = \"\"\n"
             }),
             extra_env: &[],
         },
         ProviderPreset {
             name: "智谱 GLM",
-            category: "official",
+            category: "custom",
             website_url: "https://open.bigmodel.cn",
             api_key_field: "OPENAI_API_KEY",
             settings: serde_json::json!({
-                "toml": "model_provider = \"zhipu\"\n\n[model_providers.zhipu]\nname = \"Zhipu\"\nbase_url = \"https://open.bigmodel.cn/api/coding/paas/v4\"\nwire_api = \"chat\"\napi_key = \"\"\nmodel = \"glm-4.7\"\n"
+                "toml": "model_provider = \"zhipu\"\nmodel = \"glm-4.7\"\n\n[model_providers.zhipu]\nname = \"Zhipu\"\nbase_url = \"https://open.bigmodel.cn/api/coding/paas/v4\"\nwire_api = \"chat\"\napi_key = \"\"\n"
             }),
             extra_env: &[],
         },
         ProviderPreset {
             name: "Kimi (Moonshot)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.moonshot.cn",
             api_key_field: "OPENAI_API_KEY",
             settings: serde_json::json!({
-                "toml": "model_provider = \"kimi\"\n\n[model_providers.kimi]\nname = \"Kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\nwire_api = \"chat\"\napi_key = \"\"\nmodel = \"kimi-k2.7\"\n"
+                "toml": "model_provider = \"kimi\"\nmodel = \"kimi-k2.7\"\n\n[model_providers.kimi]\nname = \"Kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\nwire_api = \"chat\"\napi_key = \"\"\n"
             }),
             extra_env: &[],
         },
@@ -505,7 +505,7 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "DeepSeek (深度求索)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.deepseek.com",
             api_key_field: "",
             settings: serde_json::json!({
@@ -536,7 +536,7 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "Kimi (Moonshot)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.moonshot.cn",
             api_key_field: "",
             settings: serde_json::json!({
@@ -575,7 +575,7 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "智谱 GLM",
-            category: "official",
+            category: "custom",
             website_url: "https://open.bigmodel.cn",
             api_key_field: "",
             settings: serde_json::json!({
@@ -606,7 +606,7 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "OpenAI 官方",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.openai.com",
             api_key_field: "",
             settings: serde_json::json!({
@@ -645,7 +645,7 @@ pub fn pi_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "Anthropic 官方",
-            category: "official",
+            category: "custom",
             website_url: "https://console.anthropic.com",
             api_key_field: "",
             settings: serde_json::json!({
@@ -690,7 +690,7 @@ pub fn mcode_presets() -> Vec<ProviderPreset> {
     vec![
         ProviderPreset {
             name: "MiniMax (CN)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.minimax.cn",
             api_key_field: "options.apiKey",
             settings: serde_json::json!({
@@ -708,7 +708,7 @@ pub fn mcode_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "MiniMax (Global)",
-            category: "official",
+            category: "custom",
             website_url: "https://platform.minimax.io",
             api_key_field: "options.apiKey",
             settings: serde_json::json!({
@@ -726,7 +726,7 @@ pub fn mcode_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "DeepSeek",
-            category: "third_party",
+            category: "custom",
             website_url: "https://platform.deepseek.com",
             api_key_field: "options.apiKey",
             settings: serde_json::json!({
@@ -744,7 +744,7 @@ pub fn mcode_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "OpenRouter",
-            category: "aggregator",
+            category: "custom",
             website_url: "https://openrouter.ai",
             api_key_field: "options.apiKey",
             settings: serde_json::json!({
@@ -761,7 +761,7 @@ pub fn mcode_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             name: "Zhipu GLM",
-            category: "cn_official",
+            category: "custom",
             website_url: "https://open.bigmodel.cn",
             api_key_field: "options.apiKey",
             settings: serde_json::json!({
@@ -863,6 +863,15 @@ mod tests {
                 p.name
             );
             let toml = p.settings["toml"].as_str().unwrap();
+            if p.category == "official" {
+                // Codex 0.148+ forbids [model_providers.openai]; official mode uses implicit default.
+                assert!(
+                    toml.trim().is_empty(),
+                    "{} official preset should leave TOML empty, got: {toml}",
+                    p.name
+                );
+                continue;
+            }
             assert!(
                 toml.contains("model_provider"),
                 "{} missing selector",

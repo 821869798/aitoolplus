@@ -89,16 +89,22 @@ struct McodeConfigLock {
 
 impl Drop for McodeConfigLock {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.lock_dir);
+        let _ = fs::remove_dir(&self.lock_dir);
     }
 }
 
 fn lock_dir_for(path: &Path) -> PathBuf {
-    let base = path
-        .parent()
-        .and_then(|p| p.canonicalize().ok())
-        .and_then(|dir| path.file_name().map(|name| dir.join(name)))
-        .unwrap_or_else(|| path.to_path_buf());
+    let base = if path.exists() {
+        path.canonicalize().ok()
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        path.parent()
+            .and_then(|p| p.canonicalize().ok())
+            .and_then(|dir| path.file_name().map(|name| dir.join(name)))
+            .unwrap_or_else(|| path.to_path_buf())
+    });
     PathBuf::from(format!("{}.lock", base.display()))
 }
 
@@ -157,7 +163,7 @@ fn save_yaml_atomic(path: &Path, doc: &serde_yaml::Value) -> Result<(), String> 
 fn is_custom_provider(json: &Value) -> bool {
     match json.get("kind") {
         None => true,
-        Some(Value::String(k)) => k.trim().is_empty() || k == "custom",
+        Some(Value::String(k)) => k == "custom",
         _ => false,
     }
 }
@@ -198,6 +204,7 @@ fn check_default_model_guard(
                     .get("models")
                     .and_then(Value::as_object)
                     .and_then(|models| models.get(model_id))
+                    .and_then(Value::as_object)
                     .is_some_and(|m| m.get("enabled").and_then(Value::as_bool) != Some(false));
                 if !model_ok {
                     return Err(format!(
@@ -211,15 +218,10 @@ fn check_default_model_guard(
 }
 
 fn valid_http_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"));
-    let Some(rest) = rest else {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
-    let host = rest.split('/').next().unwrap_or("");
-    !host.is_empty() && !host.chars().any(char::is_whitespace)
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some_and(|h| !h.is_empty())
 }
 
 pub fn normalize_and_validate_provider(
@@ -298,7 +300,7 @@ pub fn normalize_and_validate_provider(
         .filter(|s| !s.is_empty())
         .map(String::from);
 
-    for strip in ["_providerKey", "baseUrl", "base_url", "apiKey", "api_key", "model"] {
+    for strip in ["_providerKey", "baseUrl", "base_url", "apiKey", "api_key", "model", "headers"] {
         obj.remove(strip);
     }
 
@@ -357,8 +359,14 @@ pub fn normalize_and_validate_provider(
     let Some(models_obj) = obj.get("models").and_then(Value::as_object) else {
         return Err("MCode provider requires at least one model in `models`".into());
     };
-    if models_obj.is_empty() || models_obj.keys().any(|k| k.trim().is_empty()) {
-        return Err("MCode `models` must be a non-empty map with non-blank model IDs".into());
+    if models_obj.is_empty()
+        || models_obj
+            .iter()
+            .any(|(k, v)| k.trim().is_empty() || !v.is_object())
+    {
+        return Err(
+            "MCode `models` must be a non-empty map of model IDs to objects".into(),
+        );
     }
 
     Ok(Value::Object(obj))
@@ -398,7 +406,10 @@ pub fn import_into(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> Result
             .unwrap_or(key)
             .to_string();
         let stable_id = format!("mcode:{key}");
-        if let Some(existing) = providers.iter_mut().find(|p| p.id == stable_id) {
+        if let Some(existing) = providers
+            .iter_mut()
+            .find(|p| p.id == stable_id || provider_key_for(p) == key)
+        {
             existing.name = name;
             existing.settings_config = serde_json::to_string_pretty(&json).unwrap_or_default();
             existing.is_applied = true;

@@ -42,26 +42,13 @@ impl ToolAdapter for ClaudeDesktopAdapter {
 }
 
 fn ensure_profile_key(record: &ProviderRecord) -> ProviderRecord {
-    if record.id.starts_with("cd:") {
-        return record.clone();
-    }
+    let key = crate::claude_desktop::profile_key_for(record);
     let mut out = record.clone();
-    let key: String = record
-        .name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let mut key = key.trim_matches('-').to_lowercase();
-    if key.is_empty() {
-        key = format!("profile-{}", chrono::Local::now().format("%H%M%S%3f"));
-    }
-    out.id = format!("cd:{key}");
+    out.id = if key.starts_with("cd:") {
+        key
+    } else {
+        format!("cd:{key}")
+    };
     out
 }
 

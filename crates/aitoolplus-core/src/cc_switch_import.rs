@@ -96,8 +96,20 @@ pub fn apply_cc_switch_providers(
             "openclaw" => ToolId::OpenClaw,
             "hermes" => ToolId::Hermes,
             "kimi" => ToolId::Kimi,
+            "mcode" => ToolId::Mcode,
+            "dsh" => ToolId::Dsh,
             _ => continue,
         };
+
+        let is_additive = matches!(
+            tool_id,
+            ToolId::Pi
+                | ToolId::OpenCode
+                | ToolId::OpenClaw
+                | ToolId::Mcode
+                | ToolId::Hermes
+                | ToolId::Dsh
+        );
 
         let is_current = r.is_current.unwrap_or(0) == 1;
         touched_tools.insert(tool_id);
@@ -139,7 +151,7 @@ pub fn apply_cc_switch_providers(
 
         // For single-provider tools: when an active provider is imported from CC-Switch,
         // clean up temporary live:* fallback records and unmark existing applied providers.
-        if tool_id != ToolId::Pi && is_current {
+        if !is_additive && is_current {
             section.providers.retain(|p| !p.id.starts_with("live:"));
             for p in section.providers.iter_mut() {
                 p.is_applied = false;
@@ -166,7 +178,7 @@ pub fn apply_cc_switch_providers(
             if r.notes.is_some() {
                 p.notes = r.notes;
             }
-            if tool_id == ToolId::Pi {
+            if is_additive {
                 p.is_applied = true;
             } else if is_current {
                 p.is_applied = true;
@@ -200,7 +212,15 @@ pub fn apply_cc_switch_providers(
     //    remove stale temporary live:* fallback records.
     // 2. Enforce that strictly at most ONE provider per tool has is_applied == true.
     for &tool_id in &touched_tools {
-        if tool_id == ToolId::Pi {
+        if matches!(
+            tool_id,
+            ToolId::Pi
+                | ToolId::OpenCode
+                | ToolId::OpenClaw
+                | ToolId::Mcode
+                | ToolId::Hermes
+                | ToolId::Dsh
+        ) {
             continue;
         }
         let section = store.tool_mut(tool_id);

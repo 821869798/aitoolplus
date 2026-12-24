@@ -916,6 +916,10 @@ impl GatewayForwarder {
 
         // Copy inbound headers (updating content-length if model was rewritten)
         let new_content_len = outbound_body.len().to_string();
+        let has_custom_ua = target
+            .custom_user_agent
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         for (k, v) in inbound_headers {
             let lower = k.to_ascii_lowercase();
             // Never forward host, connection hop-by-hop headers, accept-encoding, or client-side takeover auth tokens to upstream!
@@ -929,6 +933,7 @@ impl GatewayForwarder {
                 || lower == "transfer-encoding"
                 || lower == "upgrade"
                 || lower == "accept-encoding"
+                || (has_custom_ua && lower == "user-agent")
             {
                 continue;
             }
@@ -943,6 +948,12 @@ impl GatewayForwarder {
 
         // Force Accept-Encoding: identity so upstream returns uncompressed plain text/SSE (matching ai-toolbox)
         req_builder = req_builder.header("accept-encoding", "identity");
+
+        if let Some(ua) = target.custom_user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(h_val) = HeaderValue::from_str(ua)
+        {
+            req_builder = req_builder.header("user-agent", h_val);
+        }
 
         // Set Auth header for upstream target according to target.auth_type
         // Parity with cc-switch (claude.rs:814) and ai-toolbox (upstream.rs:10444):
@@ -1046,6 +1057,7 @@ impl GatewayForwarder {
                                 || lower == "transfer-encoding"
                                 || lower == "upgrade"
                                 || lower == "accept-encoding"
+                                || (has_custom_ua && lower == "user-agent")
                             {
                                 continue;
                             }
@@ -1058,6 +1070,11 @@ impl GatewayForwarder {
                             }
                         }
                         retry_builder = retry_builder.header("accept-encoding", "identity");
+                        if let Some(ua) = target.custom_user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                            && let Ok(h_val) = HeaderValue::from_str(ua)
+                        {
+                            retry_builder = retry_builder.header("user-agent", h_val);
+                        }
                         if !target.api_key.is_empty() {
                             match target.auth_type {
                                 UpstreamAuthType::AnthropicApiKey => {
@@ -1165,6 +1182,12 @@ impl GatewayForwarder {
 
         if !is_stream {
             req_builder = req_builder.timeout(non_streaming_timeout);
+        }
+
+        if let Some(ua) = target.custom_user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(hv) = HeaderValue::from_str(ua)
+        {
+            req_builder = req_builder.header("user-agent", hv);
         }
 
         for (k, v) in &target.custom_headers {
@@ -1275,6 +1298,12 @@ impl GatewayForwarder {
             req_builder = req_builder.timeout(non_streaming_timeout);
         }
 
+        if let Some(ua) = target.custom_user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(hv) = HeaderValue::from_str(ua)
+        {
+            req_builder = req_builder.header("user-agent", hv);
+        }
+
         for (k, v) in &target.custom_headers {
             if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
                 req_builder = req_builder.header(hn, hv);
@@ -1380,6 +1409,7 @@ mod tests {
             fable_model: None,
             target_protocol: AiProtocol::AnthropicMessages,
             custom_headers: vec![],
+            custom_user_agent: None,
             model_rewrites: vec![
                 ("claude-3-7-sonnet-20250219".into(), "claude-3-7-sonnet".into()),
                 ("claude-3-5-sonnet-20241022".into(), "anthropic/claude-3.5-sonnet".into()),
@@ -1419,6 +1449,7 @@ mod tests {
             fable_model: None,
             target_protocol: AiProtocol::AnthropicMessages,
             custom_headers: vec![],
+            custom_user_agent: None,
             model_rewrites: vec![],
             timeout_seconds: 60,
         };
@@ -1460,6 +1491,7 @@ mod tests {
             fable_model: None,
             target_protocol: AiProtocol::OpenAiChat,
             custom_headers: vec![],
+            custom_user_agent: None,
             model_rewrites: vec![
                 ("claude-*".into(), "deepseek-chat".into()),
             ],
@@ -1493,6 +1525,7 @@ mod tests {
             fable_model: None,
             target_protocol: AiProtocol::OpenAiChat,
             custom_headers: vec![],
+            custom_user_agent: None,
             model_rewrites: vec![], // No explicit rewrites
             timeout_seconds: 60,
         };
@@ -1545,6 +1578,7 @@ mod tests {
                 fable_model: None,
                 target_protocol: AiProtocol::AnthropicMessages,
                 custom_headers: vec![],
+            custom_user_agent: None,
                 model_rewrites: vec![],
                 timeout_seconds: 1,
             },
@@ -1561,6 +1595,7 @@ mod tests {
                 fable_model: None,
                 target_protocol: AiProtocol::AnthropicMessages,
                 custom_headers: vec![],
+            custom_user_agent: None,
                 model_rewrites: vec![],
                 timeout_seconds: 1,
             },
@@ -1648,6 +1683,7 @@ mod tests {
             fable_model: None,
             target_protocol: AiProtocol::AnthropicMessages,
             custom_headers: vec![],
+            custom_user_agent: None,
             model_rewrites: vec![],
             timeout_seconds: 60,
         };
@@ -1755,6 +1791,7 @@ mod tests {
                 fable_model: None,
                 target_protocol: AiProtocol::OpenAiResponses,
                 custom_headers: vec![],
+            custom_user_agent: None,
                 model_rewrites: vec![],
                 timeout_seconds: 5,
             },
@@ -1771,6 +1808,7 @@ mod tests {
                 fable_model: None,
                 target_protocol: AiProtocol::OpenAiResponses,
                 custom_headers: vec![],
+            custom_user_agent: None,
                 model_rewrites: vec![],
                 timeout_seconds: 5,
             },
@@ -1787,6 +1825,7 @@ mod tests {
                 fable_model: None,
                 target_protocol: AiProtocol::OpenAiResponses,
                 custom_headers: vec![],
+            custom_user_agent: None,
                 model_rewrites: vec![],
                 timeout_seconds: 5,
             },

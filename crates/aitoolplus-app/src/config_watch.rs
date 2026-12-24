@@ -188,9 +188,43 @@ fn refresh_runtime(app: AppStore) {
                 &mut store.tool_mut(ToolId::Codex).providers,
             );
         }
+        if store.tool(ToolId::Grok).providers.is_empty() {
+            let _ = aitoolplus_core::import_current::import_grok_current(
+                &paths,
+                &mut store.tool_mut(ToolId::Grok).providers,
+            );
+        }
+        if store.tool(ToolId::Kimi).providers.is_empty() {
+            let _ = aitoolplus_core::import_current::import_kimi_current(
+                &paths,
+                &mut store.tool_mut(ToolId::Kimi).providers,
+            );
+        }
+        let _ = aitoolplus_core::import_current::import_opencode_current(
+            &paths,
+            &mut store.tool_mut(ToolId::OpenCode).providers,
+        );
+        let _ = aitoolplus_core::adapters::openclaw::import_into(
+            &paths,
+            &mut store.tool_mut(ToolId::OpenClaw).providers,
+        );
+        let _ = aitoolplus_core::adapters::mcode::import_into(
+            &paths,
+            &mut store.tool_mut(ToolId::Mcode).providers,
+        );
         let _ = aitoolplus_core::pi_runtime::import_runtime(
             &paths,
             &mut store.tool_mut(ToolId::Pi).providers,
+        );
+        let h_paths = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&paths);
+        let _ = aitoolplus_core::hermes::import_runtime(
+            &h_paths,
+            &mut store.tool_mut(ToolId::Hermes).providers,
+        );
+        let d_paths = aitoolplus_core::dsh::DshRuntimePaths::from_paths(&paths);
+        let _ = aitoolplus_core::dsh::import_runtime(
+            &d_paths,
+            &mut store.tool_mut(ToolId::Dsh).providers,
         );
     });
     app.runtime_rev.update(|r| *r = r.wrapping_add(1));

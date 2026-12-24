@@ -114,7 +114,31 @@ pub fn import_runtime(
     let mut next = providers.iter().map(|p| p.sort_index).max().unwrap_or(-1);
     for (key, value) in provider_map {
         let Some(key) = key.as_str() else { continue };
+        let creds_refs: std::collections::HashMap<String, String> = if paths.credentials.exists() {
+            std::fs::read_to_string(&paths.credentials)
+                .ok()
+                .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+                .and_then(|d| {
+                    d.get("refs").and_then(|r| r.as_mapping()).map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| {
+                                Some((k.as_str()?.to_string(), v.as_str()?.to_string()))
+                            })
+                            .collect()
+                    })
+                })
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+
         let mut json = yaml_to_json(value)?;
+        if let Some(obj) = json.as_object_mut()
+            && let Some(env_name) = obj.get("apiKeyEnv").and_then(Value::as_str)
+            && let Some(secret) = creds_refs.get(env_name)
+        {
+            obj.entry("apiKey").or_insert_with(|| Value::String(secret.clone()));
+        }
         let is_applied = default_route.as_deref() == Some(key);
         if is_applied && let Some(obj) = json.as_object_mut() {
             if let Some(ref dm) = default_model {
@@ -125,8 +149,8 @@ pub fn import_runtime(
             }
         }
         let name = json
-            .get("name")
-            .or_else(|| json.get("displayName"))
+            .get("displayName")
+            .or_else(|| json.get("name"))
             .and_then(Value::as_str)
             .unwrap_or(key)
             .to_string();
@@ -153,79 +177,75 @@ pub fn import_runtime(
 
 fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) -> Value {
     let mut obj = raw.as_object().cloned().unwrap_or_default();
-    if !obj
-        .get("name")
+
+    // Real DSH llm-pi-ai schema uses top-level `displayName`, `api`, `baseURL`,
+    // `headers`, `apiKeyEnv`, and `models` array. Migrate legacy `options.*` / `name` / dict models.
+    let display = obj
+        .get("displayName")
+        .or_else(|| obj.get("name"))
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        let display = if !provider_name.trim().is_empty() {
-            provider_name.trim()
-        } else {
-            route
-        };
-        obj.insert("name".into(), Value::String(display.to_string()));
-    }
-    if !obj
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = provider_name.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .unwrap_or(route)
+        .to_string();
+    obj.insert("displayName".into(), Value::String(display));
+    obj.remove("name");
+
+    let api_val = obj
         .get("api")
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        obj.insert("api".into(), Value::String("openai-completions".into()));
-    }
+        .map(str::trim)
+        .filter(|s| matches!(*s, "openai-completions" | "openai-responses" | "anthropic-messages"))
+        .unwrap_or("openai-completions")
+        .to_string();
+    obj.insert("api".into(), Value::String(api_val));
+
+    let old_opts = obj.remove("options");
+    let opts_obj = old_opts.as_ref().and_then(Value::as_object);
 
     let base_url = obj
-        .get("baseUrl")
+        .get("baseURL")
+        .or_else(|| obj.get("baseUrl"))
         .or_else(|| obj.get("base_url"))
+        .or_else(|| opts_obj.and_then(|o| o.get("baseURL").or_else(|| o.get("baseUrl"))))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let api_key = obj
-        .get("apiKey")
-        .or_else(|| obj.get("api_key"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    if let Some(u) = base_url {
+        obj.insert("baseURL".into(), Value::String(u));
+    }
+
+    if !obj.get("headers").is_some_and(Value::is_object)
+        && let Some(h) = opts_obj.and_then(|o| o.get("headers")).filter(|v| v.is_object())
+    {
+        obj.insert("headers".into(), h.clone());
+    }
+
     let api_key_env_val = obj
         .get("apiKeyEnv")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let has_api_key_env = api_key_env_val.is_some();
-
-    let mut options = obj
-        .get("options")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if !options
-        .get("baseURL")
+    let inline_secret = obj
+        .get("apiKey")
+        .or_else(|| obj.get("api_key"))
+        .or_else(|| opts_obj.and_then(|o| o.get("apiKey")))
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-        && let Some(u) = base_url
-    {
-        options.insert("baseURL".into(), Value::String(u));
-    }
-    if !has_api_key_env
-        && !options
-            .get("apiKey")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        && let Some(k) = api_key.clone()
-    {
-        options.insert("apiKey".into(), Value::String(k));
-    }
-    if has_api_key_env {
-        // When secret goes to `.credentials.yaml`, keep settings.yaml secret-free
-        // even when the UI placed the secret under `options.apiKey`.
-        options.remove("apiKey");
-    }
-    if !options.is_empty() {
-        obj.insert("options".into(), Value::Object(options));
-    } else {
-        obj.remove("options");
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if api_key_env_val.is_some() {
+        obj.remove("apiKey");
+        obj.remove("api_key");
+    } else if let Some(k) = inline_secret {
+        // Without explicit apiKeyEnv, keep inline apiKey so apply_provider can extract it.
+        obj.insert("apiKey".into(), Value::String(k));
     }
 
     let default_model = obj
@@ -236,22 +256,59 @@ fn normalize_dsh_settings_json(raw: &Value, provider_name: &str, route: &str) ->
         .filter(|s| !s.is_empty())
         .map(String::from);
 
-    let has_nonempty_models = obj
-        .get("models")
-        .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty());
-    if !has_nonempty_models && let Some(ref dm) = default_model {
-        let mut models = serde_json::Map::new();
-        models.insert(dm.clone(), serde_json::json!({}));
-        obj.insert("models".into(), Value::Object(models));
+    // Convert dict models (legacy OpenCode-style) into real DSH `models` array.
+    let models_arr: Vec<Value> = match obj.get("models") {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(mid, mv)| {
+                let mut entry = serde_json::Map::new();
+                entry.insert("id".into(), Value::String(mid.clone()));
+                if let Some(mo) = mv.as_object() {
+                    if let Some(n) = mo.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        entry.insert("name".into(), Value::String(n.trim().to_string()));
+                    }
+                    if let Some(cw) = mo
+                        .get("contextWindow")
+                        .or_else(|| mo.get("limit").and_then(|l| l.get("context")))
+                        .and_then(Value::as_u64)
+                    {
+                        entry.insert("contextWindow".into(), Value::Number(cw.into()));
+                    }
+                    if let Some(mt) = mo
+                        .get("maxTokens")
+                        .or_else(|| mo.get("limit").and_then(|l| l.get("output")))
+                        .and_then(Value::as_u64)
+                    {
+                        entry.insert("maxTokens".into(), Value::Number(mt.into()));
+                    }
+                    if let Some(inp) = mo
+                        .get("input")
+                        .or_else(|| mo.get("modalities").and_then(|m| m.get("input")))
+                        .and_then(Value::as_array)
+                    {
+                        entry.insert("input".into(), Value::Array(inp.clone()));
+                    }
+                    if let Some(re) = mo.get("reasoningEfforts") {
+                        entry.insert("reasoningEfforts".into(), re.clone());
+                    }
+                }
+                Value::Object(entry)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !models_arr.is_empty() {
+        obj.insert("models".into(), Value::Array(models_arr));
+    } else if let Some(ref dm) = default_model {
+        obj.insert("models".into(), serde_json::json!([{ "id": dm }]));
+    } else {
+        obj.remove("models");
     }
 
-    // Strip non-DSH / duplicated flat keys before inserting into settings.yaml
+    // Strip non-DSH / duplicated flat keys before inserting into YAML.
     for strip_key in ["_providerKey", "baseUrl", "base_url", "api_key", "model"] {
         obj.remove(strip_key);
-    }
-    if has_api_key_env {
-        obj.remove("apiKey");
     }
 
     Value::Object(obj)
@@ -317,47 +374,55 @@ pub fn apply_provider(
             }
         }
 
-        // Default model block: { provider, model, reasoningEffort? }.
-        let mut default = serde_yaml::Value::Mapping(Default::default());
-        if let Some(m) = default.as_mapping_mut() {
-            m.insert(
-                serde_yaml::Value::String("provider".into()),
-                serde_yaml::Value::String(route.into()),
+        // Default model block: only initialize/update when unset or already pointing at this route.
+        let existing_route = map
+            .get(&serde_yaml::Value::String("agent-default-model".into()))
+            .and_then(|v| v.get("provider"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if existing_route.is_empty() || existing_route == route {
+            let mut default = serde_yaml::Value::Mapping(Default::default());
+            if let Some(m) = default.as_mapping_mut() {
+                m.insert(
+                    serde_yaml::Value::String("provider".into()),
+                    serde_yaml::Value::String(route.into()),
+                );
+                let default_model = normalized
+                    .get("defaultModel")
+                    .or_else(|| normalized.get("model"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        normalized
+                            .get("models")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.get("id"))
+                            .and_then(Value::as_str)
+                    });
+                if let Some(model) = default_model {
+                    m.insert(
+                        serde_yaml::Value::String("model".into()),
+                        serde_yaml::Value::String(model.into()),
+                    );
+                }
+                if let Some(effort) = normalized
+                    .get("reasoningEffort")
+                    .and_then(Value::as_str)
+                    && !effort.is_empty()
+                {
+                    m.insert(
+                        serde_yaml::Value::String("reasoningEffort".into()),
+                        serde_yaml::Value::String(effort.into()),
+                    );
+                }
+            }
+            map.insert(
+                serde_yaml::Value::String("agent-default-model".into()),
+                default,
             );
-            let default_model = normalized
-                .get("defaultModel")
-                .or_else(|| normalized.get("model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    normalized
-                        .get("models")
-                        .and_then(Value::as_object)
-                        .and_then(|ms| ms.keys().next())
-                        .map(String::as_str)
-                });
-            if let Some(model) = default_model {
-                m.insert(
-                    serde_yaml::Value::String("model".into()),
-                    serde_yaml::Value::String(model.into()),
-                );
-            }
-            if let Some(effort) = normalized
-                .get("reasoningEffort")
-                .and_then(Value::as_str)
-                && !effort.is_empty()
-            {
-                m.insert(
-                    serde_yaml::Value::String("reasoningEffort".into()),
-                    serde_yaml::Value::String(effort.into()),
-                );
-            }
         }
-        map.insert(
-            serde_yaml::Value::String("agent-default-model".into()),
-            default,
-        );
     }
 
     write_atomic_text(
@@ -383,6 +448,67 @@ pub fn apply_provider(
         upsert_credential_ref(paths, api_key_env, api_key)?;
         files.push(paths.credentials.clone());
     }
+    // DSH 0.2.x profiles/*/cordis.patch.yml: also upsert provider if profiles exist.
+    let profiles_dir = paths.root.join("profiles");
+    if profiles_dir.is_dir() {
+        for profile in ["web", "desktop", "headless", "acp"] {
+            let patch_path = profiles_dir.join(profile).join("cordis.patch.yml");
+            if !patch_path.exists() {
+                continue;
+            }
+            if let Ok(patch_raw) = std::fs::read_to_string(&patch_path)
+                && let Ok(mut seq) = serde_yaml::from_str::<serde_yaml::Value>(&patch_raw)
+                && let Some(items) = seq.as_sequence_mut()
+            {
+                let mut found = false;
+                for item in items.iter_mut() {
+                    if item.get("id").and_then(|v| v.as_str()) == Some("llm-pi-ai")
+                        && let Some(im) = item.as_mapping_mut()
+                    {
+                        let cfg = im
+                            .entry(serde_yaml::Value::String("config".into()))
+                            .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+                        if let Some(cm) = cfg.as_mapping_mut() {
+                            let provs = cm
+                                .entry(serde_yaml::Value::String("providers".into()))
+                                .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+                            if let Some(pm) = provs.as_mapping_mut() {
+                                pm.insert(
+                                    serde_yaml::Value::String(route.into()),
+                                    provider_yaml.clone(),
+                                );
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                if !found {
+                    let mut pm = serde_yaml::Mapping::new();
+                    pm.insert(serde_yaml::Value::String(route.into()), provider_yaml.clone());
+                    let mut cm = serde_yaml::Mapping::new();
+                    cm.insert(
+                        serde_yaml::Value::String("providers".into()),
+                        serde_yaml::Value::Mapping(pm),
+                    );
+                    let mut entry = serde_yaml::Mapping::new();
+                    entry.insert(
+                        serde_yaml::Value::String("id".into()),
+                        serde_yaml::Value::String("llm-pi-ai".into()),
+                    );
+                    entry.insert(
+                        serde_yaml::Value::String("config".into()),
+                        serde_yaml::Value::Mapping(cm),
+                    );
+                    items.push(serde_yaml::Value::Mapping(entry));
+                }
+                if let Ok(text) = serde_yaml::to_string(&seq) {
+                    let _ = write_atomic_text(&patch_path, &text);
+                    files.push(patch_path);
+                }
+            }
+        }
+    }
+
     Ok(files)
 }
 
@@ -419,19 +545,8 @@ pub fn remove_provider(
                 map.remove(&serde_yaml::Value::String("llm-pi-ai".into()));
             }
         }
-        if let Some(default) = map
-            .get_mut(&serde_yaml::Value::String("agent-default-model".into()))
-            .and_then(|v| v.as_mapping_mut())
-        {
-            if default
-                .get(&serde_yaml::Value::String("provider".into()))
-                .and_then(|v| v.as_str())
-                == Some(route)
-            {
-                map.remove(&serde_yaml::Value::String("agent-default-model".into()));
-                changed = true;
-            }
-        }
+    // Preserve agent-default-model on delete (per cc-switch / ai-toolbox parity); only
+    // clean up provider entry under llm-pi-ai.providers.
     }
 
     if changed {
@@ -460,7 +575,12 @@ pub fn merge_other_settings(
     } else {
         serde_yaml::from_str(&raw).map_err(|error| error.to_string())?
     };
-    let overlay = serde_yaml::to_value(settings).map_err(|error| error.to_string())?;
+    let mut overlay = serde_yaml::to_value(settings).map_err(|error| error.to_string())?;
+    if let Some(omap) = overlay.as_mapping_mut() {
+        for protected in ["llm-pi-ai", "agent-default-model"] {
+            omap.remove(&serde_yaml::Value::String(protected.into()));
+        }
+    }
     merge_yaml(&mut current, &overlay);
     write_atomic_text(
         &paths.settings,
@@ -530,6 +650,9 @@ fn upsert_credential_ref(
         let refs = map
             .entry(serde_yaml::Value::String("refs".into()))
             .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+        if !refs.is_mapping() {
+            *refs = serde_yaml::Value::Mapping(Default::default());
+        }
         if let Some(refs_map) = refs.as_mapping_mut() {
             refs_map.insert(
                 serde_yaml::Value::String(env_name.into()),
@@ -563,8 +686,20 @@ fn normalize_credentials(parsed: serde_yaml::Value) -> serde_yaml::Value {
                         o.insert(k.clone(), v.clone());
                     }
                 }
-                Some("refs") => refs = v.clone(),
-                Some("records") => records = v.clone(),
+                Some("refs") => {
+                    refs = if v.is_mapping() {
+                        v.clone()
+                    } else {
+                        serde_yaml::Value::Mapping(Default::default())
+                    };
+                }
+                Some("records") => {
+                    records = if v.is_mapping() {
+                        v.clone()
+                    } else {
+                        serde_yaml::Value::Mapping(Default::default())
+                    };
+                }
                 _ => {
                     if let Some(rm) = refs.as_mapping_mut() {
                         rm.insert(k.clone(), v.clone());
@@ -731,9 +866,9 @@ mod tests {
         assert_eq!(removed.len(), 1);
 
         let content = std::fs::read_to_string(&paths.settings).unwrap();
-        assert!(!content.contains("to_remove"));
         assert!(!content.contains("llm-pi-ai"));
-        assert!(!content.contains("agent-default-model"));
+        // Per cc-switch / ai-toolbox parity, deleting a provider must not wipe agent-default-model.
+        assert!(content.contains("agent-default-model"));
     }
 
     #[test]
@@ -751,10 +886,11 @@ mod tests {
         let content = std::fs::read_to_string(&paths.settings).unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&content).unwrap();
         let p = &parsed["llm-pi-ai"]["providers"]["deepseek-proxy"];
+        assert_eq!(p["displayName"].as_str(), Some("DeepSeek Proxy"));
         assert_eq!(p["api"].as_str(), Some("openai-completions"));
-        assert_eq!(p["options"]["baseURL"].as_str(), Some("https://proxy.example.com/v1"));
-        assert_eq!(p["options"]["apiKey"].as_str(), Some("sk-dsh-1"));
-        assert!(p["models"]["deepseek-chat"].is_mapping());
+        assert_eq!(p["baseURL"].as_str(), Some("https://proxy.example.com/v1"));
+        assert_eq!(p["apiKey"].as_str(), Some("sk-dsh-1"));
+        assert_eq!(p["models"][0]["id"].as_str(), Some("deepseek-chat"));
         assert_eq!(parsed["agent-default-model"]["provider"].as_str(), Some("deepseek-proxy"));
         assert_eq!(parsed["agent-default-model"]["model"].as_str(), Some("deepseek-chat"));
     }
@@ -831,6 +967,49 @@ mod tests {
         assert_eq!(
             parsed["agent-default-model"]["reasoningEffort"].as_str(),
             Some("max")
+        );
+    }
+
+    #[test]
+    fn credentials_null_refs_does_not_drop_secret_and_cordis_patch_upserts() {
+        let (_dir, paths) = setup();
+        std::fs::write(
+            &paths.credentials,
+            "version: 1\nrefs: null\nrecords:\n  login: keep\n",
+        )
+        .unwrap();
+        let patch_path = paths.root.join("profiles").join("web").join("cordis.patch.yml");
+        std::fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+        std::fs::write(&patch_path, "- id: other-plugin\n  config: {}\n").unwrap();
+
+        let mut rec = ProviderRecord::new("DSH Relay", "custom");
+        rec.id = "dsh:relay".into();
+        rec.set_settings(&serde_json::json!({
+            "displayName": "DSH Relay",
+            "api": "openai-completions",
+            "baseURL": "https://dsh.example/v1",
+            "apiKeyEnv": "DSH_RELAY_KEY",
+            "apiKey": "sk-dsh-secret",
+            "models": [{ "id": "deepseek-chat", "contextWindow": 64000 }]
+        }));
+        apply_provider(&paths, &rec).unwrap();
+
+        let creds: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&paths.credentials).unwrap()).unwrap();
+        assert_eq!(creds["refs"]["DSH_RELAY_KEY"].as_str(), Some("sk-dsh-secret"));
+        assert_eq!(creds["records"]["login"].as_str(), Some("keep"));
+
+        let patch: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&patch_path).unwrap()).unwrap();
+        let llm = patch
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|v| v.get("id").and_then(|x| x.as_str()) == Some("llm-pi-ai"))
+            .unwrap();
+        assert_eq!(
+            llm["config"]["providers"]["relay"]["baseURL"].as_str(),
+            Some("https://dsh.example/v1")
         );
     }
 }

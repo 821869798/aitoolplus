@@ -188,9 +188,7 @@ pub fn import_codex_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) 
             ToolId::Codex,
             "OpenAI 官方 / Official",
             "official",
-            serde_json::json!({
-                "toml": "model_provider = \"openai\"\n\n[model_providers.openai]\nname = \"OpenAI\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n"
-            }),
+            serde_json::json!({ "toml": "" }),
         );
     }
     if base_url.is_empty() {
@@ -201,18 +199,31 @@ pub fn import_codex_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) 
         return false;
     }
 
-    // rebuild the TOML text exactly as this app's adapter writes it
-    let mut toml = format!("model_provider = \"{selector}\"\n\n[model_providers.{selector}]\n");
+    // rebuild the TOML text preserving root model/effort and inline tables
+    let mut toml = format!("model_provider = \"{selector}\"\n");
+    if let Some(m) = doc.get("model").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        toml.push_str(&format!("model = \"{}\"\n", m.trim()));
+    }
+    if let Some(re) = doc
+        .get("model_reasoning_effort")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        toml.push_str(&format!("model_reasoning_effort = \"{}\"\n", re.trim()));
+    }
+    toml.push_str(&format!("\n[model_providers.{selector}]\n"));
     let mut fields = vec![];
-    if let Some(table) = provider_table.as_ref().and_then(|t| t.as_table()) {
+    if let Some(table) = provider_table.as_ref().and_then(|t| t.as_table_like()) {
         let mut pairs: Vec<(String, String)> = table
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string().trim().to_string()))
             .collect();
         pairs.sort();
         for (k, v) in pairs {
-            if k == "name" || k == "base_url" || k == "wire_api" || k == "api_key" || k == "env_key"
-            {
+            if k == "api_key" || k == "experimental_bearer_token" {
+                continue;
+            }
+            if k == "name" || k == "base_url" || k == "wire_api" || k == "env_key" {
                 toml.push_str(&format!("{k} = {v}\n"));
             } else {
                 fields.push(format!("{k} = {v}"));
@@ -224,35 +235,38 @@ pub fn import_codex_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) 
         toml.push('\n');
     }
 
-    let api_key = std::fs::read_to_string(paths.tool_root(ToolId::Codex).join("auth.json"))
+    let bearer_from_toml = provider_table
+        .as_ref()
+        .and_then(|t| t.as_table_like())
+        .and_then(|t| t.get("experimental_bearer_token").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let legacy_api_key = provider_table
+        .as_ref()
+        .and_then(|t| t.as_table_like())
+        .and_then(|t| t.get("api_key").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let auth_key = std::fs::read_to_string(paths.tool_root(ToolId::Codex).join("auth.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|a| {
             a.get("OPENAI_API_KEY")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(String::from)
-        })
-        .unwrap_or_default();
-    if !api_key.is_empty() {
-        // auth.json is the runtime authority. Drop any stale api_key from the
-        // TOML projection, then append the fresh value to the provider table.
-        toml = toml
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("api_key ="))
-            .collect::<Vec<_>>()
-            .join("\n");
-        toml.push('\n');
-        toml.push_str(&format!("api_key = \"{api_key}\"\n"));
-    }
+        });
+    let api_key = bearer_from_toml.or(auth_key).or(legacy_api_key).unwrap_or_default();
 
     let host = host_of(base_url).unwrap_or_else(|| base_url.to_string());
-    upsert_live(
-        providers,
-        ToolId::Codex,
-        host,
-        "custom",
-        serde_json::json!({ "toml": toml }),
-    )
+    let mut payload = serde_json::json!({ "toml": toml });
+    if !api_key.is_empty() {
+        payload["auth"] = serde_json::json!({ "OPENAI_API_KEY": api_key });
+    }
+    upsert_live(providers, ToolId::Codex, host, "custom", payload)
 }
 
 /// OpenCode: `opencode.json(c)` top-level provider block.
@@ -261,52 +275,62 @@ pub fn import_opencode_current(paths: &Paths, providers: &mut Vec<ProviderRecord
         Ok(value) => value,
         Err(_) => return false,
     };
-    let Some(provider) = cfg.get("provider").and_then(Value::as_object) else {
-        return false;
-    };
+    let mut imported_any = false;
+    let mut next = providers.iter().map(|p| p.sort_index).max().unwrap_or(-1);
 
-    // find the first custom provider entry with a baseURL
-    for (key, entry) in provider {
-        let Some(obj) = entry.as_object() else {
+    for section_key in ["provider", "providers"] {
+        let Some(provider_map) = cfg.get(section_key).and_then(Value::as_object) else {
             continue;
         };
-        let base_url = obj
-            .get("options")
-            .and_then(|options| options.get("baseURL"))
-            .or_else(|| obj.get("base_url"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if base_url.is_empty() {
-            continue;
+        for (key, entry) in provider_map {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let base_url = obj
+                .get("options")
+                .and_then(|options| options.get("baseURL"))
+                .or_else(|| obj.get("settings").and_then(|s| s.get("baseURL")))
+                .or_else(|| obj.get("base_url"))
+                .or_else(|| obj.get("baseURL"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if base_url.is_empty() {
+                continue;
+            }
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| key.clone());
+            let mut single = obj.clone();
+            single.insert("_providerKey".into(), Value::String(key.clone()));
+            let stable_id = format!("opencode:{key}");
+            if let Some(existing) = providers.iter_mut().find(|p| {
+                p.id == stable_id
+                    || p.settings()
+                        .get("_providerKey")
+                        .and_then(Value::as_str)
+                        == Some(key.as_str())
+            }) {
+                existing.name = name;
+                existing.settings_config =
+                    serde_json::to_string_pretty(&Value::Object(single)).unwrap_or_default();
+                existing.is_applied = true;
+                existing.touch();
+            } else {
+                next += 1;
+                let mut rec = ProviderRecord::new(name, "custom");
+                rec.id = stable_id;
+                rec.sort_index = next;
+                rec.is_applied = true;
+                rec.settings_config =
+                    serde_json::to_string_pretty(&Value::Object(single)).unwrap_or_default();
+                providers.push(rec);
+            }
+            imported_any = true;
         }
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .unwrap_or_else(|| key.clone());
-        let mut settings = Map::new();
-        // Preserve OpenCode's real config shape so re-applying the imported
-        // record recreates exactly the provider object. Also retain the live
-        // model selector when present.
-        settings.insert(
-            "provider".into(),
-            serde_json::json!({ key.clone(): entry.clone() }),
-        );
-        if let Some(model) = cfg.get("model").cloned() {
-            settings.insert("model".into(), model);
-        }
-        if let Some(model) = cfg.get("small_model").cloned() {
-            settings.insert("small_model".into(), model);
-        }
-        return upsert_live(
-            providers,
-            ToolId::OpenCode,
-            name,
-            "custom",
-            Value::Object(settings),
-        );
     }
-    false
+    imported_any
 }
 
 /// Grok: `config.toml` `[models].default` + the referenced `[model.<key>]`.
@@ -326,7 +350,11 @@ pub fn import_grok_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -
     else {
         return false;
     };
-    let Some(model) = doc.get("model").and_then(|m| m.get(default_key)) else {
+    let Some(model) = doc
+        .get("model")
+        .and_then(|m| m.get(default_key))
+        .and_then(|m| m.as_table_like())
+    else {
         return false;
     };
     let base_url = model.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
@@ -335,19 +363,49 @@ pub fn import_grok_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -
     }
     let mut fields = Map::new();
     for key in [
+        "name",
+        "model",
         "base_url",
         "api_key",
+        "env_key",
         "api_backend",
-        "default_reasoning_effort",
     ] {
         if let Some(v) = model.get(key).and_then(|v| v.as_str()) {
             fields.insert(key.into(), Value::String(v.to_string()));
         }
     }
+    if let Some(cw) = model.get("context_window").and_then(|v| v.as_integer()) {
+        fields.insert("context_window".into(), Value::Number(cw.into()));
+    }
+    if let Some(effort) = doc
+        .get("models")
+        .and_then(|m| m.get("default_reasoning_effort"))
+        .and_then(|v| v.as_str())
+    {
+        fields.insert("default_reasoning_effort".into(), Value::String(effort.to_string()));
+    }
+    if let Some(eh) = model.get("extra_headers").and_then(|v| v.as_table_like()) {
+        let mut hmap = Map::new();
+        for (hk, hv) in eh.iter() {
+            if let Some(vs) = hv.as_str() {
+                hmap.insert(hk.to_string(), Value::String(vs.to_string()));
+            }
+        }
+        if !hmap.is_empty() {
+            fields.insert("extra_headers".into(), Value::Object(hmap));
+        }
+    }
+    let name = fields
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| host_of(base_url))
+        .unwrap_or_else(|| base_url.to_string());
     let mut model_entry = fields;
     model_entry.insert("key".into(), Value::String(default_key.to_string()));
     let catalog = Value::Array(vec![Value::Object(model_entry)]);
-    let name = host_of(base_url).unwrap_or_else(|| base_url.to_string());
     upsert_live(
         providers,
         ToolId::Grok,
@@ -356,6 +414,96 @@ pub fn import_grok_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -
         serde_json::json!({
             "model": default_key,
             "modelCatalog": catalog,
+        }),
+    )
+}
+
+/// Kimi Code: read `~/.kimi-code/config.toml` root `default_model`, `[models.*]`, and `[providers.*]`.
+pub fn import_kimi_current(paths: &Paths, providers: &mut Vec<ProviderRecord>) -> bool {
+    let cfg = paths.primary_config(ToolId::Kimi);
+    if !cfg.exists() {
+        return false;
+    }
+    let raw = std::fs::read_to_string(&cfg).unwrap_or_default();
+    let Ok(doc) = raw.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let default_model = doc
+        .get("default_model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(models_tbl) = doc.get("models").and_then(|v| v.as_table_like()) else {
+        return false;
+    };
+    let selected_key = default_model
+        .filter(|dk| models_tbl.contains_key(dk))
+        .or_else(|| models_tbl.iter().next().map(|(k, _)| k));
+    let Some(mkey) = selected_key else {
+        return false;
+    };
+    let Some(model_tbl) = models_tbl.get(mkey).and_then(|v| v.as_table_like()) else {
+        return false;
+    };
+    let pkey = model_tbl
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or(mkey);
+    if pkey.starts_with("managed:") {
+        return false;
+    }
+    let prov_tbl = doc
+        .get("providers")
+        .and_then(|v| v.as_table_like())
+        .and_then(|pt| pt.get(pkey))
+        .and_then(|v| v.as_table_like());
+    let base_url = prov_tbl
+        .and_then(|pt| pt.get("base_url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if base_url.is_empty() {
+        return false;
+    }
+    let api_key = prov_tbl
+        .and_then(|pt| pt.get("api_key"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let p_type = prov_tbl
+        .and_then(|pt| pt.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("openai");
+    let model_id = model_tbl
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or(mkey);
+    let max_ctx = model_tbl
+        .get("max_context_size")
+        .and_then(|v| v.as_integer())
+        .filter(|&n| n > 0)
+        .unwrap_or(262144);
+    let display = model_tbl
+        .get("display_name")
+        .or_else(|| model_tbl.get("displayName"))
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .or_else(|| host_of(base_url))
+        .unwrap_or_else(|| mkey.to_string());
+    upsert_live(
+        providers,
+        ToolId::Kimi,
+        display.clone(),
+        "custom",
+        serde_json::json!({
+            "type": p_type,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": mkey,
+            "modelCatalog": [{
+                "key": mkey,
+                "model": model_id,
+                "display_name": display,
+                "maxContextSize": max_ctx,
+            }]
         }),
     )
 }
@@ -453,7 +601,7 @@ mod tests {
         let toml = settings["toml"].as_str().unwrap();
         assert!(toml.contains("model_provider = \"custom\""));
         assert!(toml.contains("base_url = \"https://gw.example.com/v1\""));
-        assert!(toml.contains("api_key = \"fresh-key\""), "auth key merged");
+        assert_eq!(settings["auth"]["OPENAI_API_KEY"].as_str(), Some("fresh-key"));
     }
 
     #[test]
@@ -480,10 +628,12 @@ mod tests {
         let mut providers = vec![];
         assert!(import_opencode_current(&paths, &mut providers));
         let p = &providers[0];
+        assert_eq!(p.id, "opencode:qzzio");
         assert_eq!(p.name, "我的中转站");
-        assert_eq!(p.settings()["provider"]["qzzio"]["name"], "我的中转站");
+        assert_eq!(p.settings()["_providerKey"], "qzzio");
+        assert_eq!(p.settings()["name"], "我的中转站");
         assert_eq!(
-            p.settings()["provider"]["qzzio"]["options"]["baseURL"],
+            p.settings()["options"]["baseURL"],
             "https://relay.example.com/v1"
         );
     }
@@ -564,7 +714,6 @@ mod tests {
             .apply(&ctx)
             .unwrap();
         let out = read_json(&crate::adapters::opencode::resolve_config_file(&target)).unwrap();
-        assert_eq!(out["model"], "qzzio/gpt-5");
         assert_eq!(
             out["provider"]["qzzio"]["options"]["baseURL"],
             "https://q.example/v1"

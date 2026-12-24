@@ -165,8 +165,16 @@ impl ToolAdapter for OpenClawAdapter {
                 providers.insert(provider_key.clone(), entry);
             }
 
-            if let Some(m) = payload.get("model").and_then(serde_json::Value::as_str) {
-                if !m.trim().is_empty() {
+            // Initialize `agents.defaults.model.primary` ONLY when unset; never hijack
+            // an already-configured primary model on additive provider edits/enables.
+            if let Some(m) = payload.get("model").and_then(serde_json::Value::as_str)
+                && !m.trim().is_empty()
+            {
+                let has_primary = merged
+                    .pointer("/agents/defaults/model/primary")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_primary {
                     let full_m = if m.contains('/') {
                         m.to_string()
                     } else {
@@ -191,6 +199,84 @@ impl ToolAdapter for OpenClawAdapter {
         crate::adapters::write_atomic(&path, &serde_json::to_string_pretty(&merged).unwrap())?;
         Ok(AppliedReport { files: vec![path] })
     }
+
+    fn read_current(&self, paths: &crate::paths::Paths) -> Result<serde_json::Value, ApplyError> {
+        let path = paths.primary_config(ToolId::OpenClaw);
+        if !path.exists() {
+            return Ok(serde_json::Value::Object(serde_json::Map::new()));
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        parse_openclaw_json5(&raw).map_err(ApplyError::Message)
+    }
+}
+
+/// Import all `models.providers` entries from `openclaw.json` into the store.
+pub fn import_into(
+    paths: &crate::paths::Paths,
+    providers: &mut Vec<crate::providers::ProviderRecord>,
+) -> Result<usize, String> {
+    let path = paths.primary_config(ToolId::OpenClaw);
+    if !path.exists() {
+        return Ok(0);
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let val = parse_openclaw_json5(&raw)?;
+    let Some(prov_map) = val
+        .get("models")
+        .and_then(|m| m.get("providers"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Ok(0);
+    };
+
+    let mut added = 0usize;
+    let mut next = providers.iter().map(|p| p.sort_index).max().unwrap_or(-1);
+    let mut active_keys = std::collections::HashSet::new();
+
+    for (key, entry) in prov_map {
+        let Some(mut obj) = entry.as_object().cloned() else {
+            continue;
+        };
+        active_keys.insert(key.clone());
+        let name = obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(key)
+            .to_string();
+        obj.insert("_providerKey".into(), serde_json::Value::String(key.clone()));
+        let stable_id = format!("openclaw:{key}");
+        if let Some(existing) = providers
+            .iter_mut()
+            .find(|p| p.id == stable_id || provider_key_for(p) == *key)
+        {
+            existing.name = name;
+            existing.settings_config =
+                serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default();
+            existing.is_applied = true;
+            existing.touch();
+        } else {
+            next += 1;
+            let mut rec = crate::providers::ProviderRecord::new(name, "custom");
+            rec.id = stable_id;
+            rec.sort_index = next;
+            rec.is_applied = true;
+            rec.settings_config =
+                serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default();
+            providers.push(rec);
+            added += 1;
+        }
+    }
+
+    for rec in providers.iter_mut() {
+        let pk = provider_key_for(rec);
+        if !active_keys.contains(&pk) {
+            rec.is_applied = false;
+        }
+    }
+
+    Ok(added)
 }
 
 /// Split an OpenClaw `<provider_key>/<model_id>` model reference on the FIRST slash only.
@@ -651,7 +737,22 @@ pub fn remove_provider(paths: &crate::paths::Paths, provider_id: &str) -> Result
         }
     }
 
+    if let Some(catalog) = config
+        .get_mut("agents")
+        .and_then(|a| a.get_mut("defaults"))
+        .and_then(|d| d.get_mut("models"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let prefix = format!("{key}/");
+        let before = catalog.len();
+        catalog.retain(|k, _| !k.starts_with(&prefix) && k != key);
+        if catalog.len() != before {
+            changed = true;
+        }
+    }
+
     if changed {
+        backup_file(paths, ToolId::OpenClaw, &path);
         crate::adapters::write_atomic(&path, &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         Ok(vec![path])

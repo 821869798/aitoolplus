@@ -142,6 +142,7 @@ pub struct PiModelDraft {
     pub force_adaptive_thinking: bool,
     pub raw_compat: Option<serde_json::Map<String, Value>>,
     pub raw_thinking_level_map: Option<serde_json::Map<String, Value>>,
+    pub raw_model_json: Option<serde_json::Map<String, Value>>,
     pub is_thinking_map_expanded: bool,
     pub context_window: String,
     pub max_tokens: String,
@@ -163,6 +164,7 @@ impl PiModelDraft {
             force_adaptive_thinking: false,
             raw_compat: None,
             raw_thinking_level_map: None,
+            raw_model_json: None,
             is_thinking_map_expanded: false,
             context_window: if optional_limits { String::new() } else { "1000000".into() },
             max_tokens: if optional_limits { String::new() } else { "128000".into() },
@@ -239,6 +241,7 @@ pub struct ProviderDialogDraft {
     pub fable_1m: bool,
     pub subagent_model: String,
     pub subagent_1m: bool,
+    pub claude_api_key_field: String,
     // Pi & multi-model tools
     pub pi_provider_key: String,
     pub pi_api_format: String,
@@ -310,16 +313,25 @@ pub(crate) fn provider_key_for(rec: &ProviderRecord) -> String {
     rec.id.clone()
 }
 
+fn default_api_format_for_tool(tool: ToolId) -> &'static str {
+    match tool {
+        ToolId::Codex => "openai_responses",
+        ToolId::ClaudeCode | ToolId::ClaudeDesktop => "anthropic",
+        ToolId::Grok | ToolId::Kimi => "openai",
+        _ => "",
+    }
+}
+
 fn slugify_provider_key(name: &str) -> String {
     let mut out = String::new();
     for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
             out.push(ch.to_ascii_lowercase());
-        } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '.') && !out.ends_with('-') && !out.is_empty() {
+        } else if (ch == ' ' || ch == '-' || ch == '.') && !out.ends_with('-') && !out.is_empty() {
             out.push('-');
         }
     }
-    let trimmed = out.trim_matches('-').to_owned();
+    let trimmed = out.trim_matches(|c| c == '-' || c == '_').to_owned();
     if trimmed.is_empty() { "custom".into() } else { trimmed }
 }
 
@@ -331,6 +343,28 @@ fn parse_pi_models_from_settings(tool: ToolId, settings: &Value) -> Vec<PiModelD
     );
     if let Some(arr) = settings.get("models").and_then(Value::as_array) {
         for item in arr {
+            if let Some(s) = item.as_str() {
+                let id = s.trim().to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                out.push(PiModelDraft {
+                    uid: next_row_uid(),
+                    id,
+                    name: String::new(),
+                    reasoning: false,
+                    image_input: false,
+                    force_adaptive_thinking: false,
+                    raw_compat: None,
+                    raw_thinking_level_map: None,
+                    raw_model_json: None,
+                    is_thinking_map_expanded: false,
+                    context_window: String::new(),
+                    max_tokens: String::new(),
+                    is_expanded: false,
+                });
+                continue;
+            }
             let Some(obj) = item.as_object() else { continue };
             let id = obj.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
             let name = obj.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -352,11 +386,13 @@ fn parse_pi_models_from_settings(tool: ToolId, settings: &Value) -> Vec<PiModelD
                 .cloned();
             let context_window = obj
                 .get("contextWindow")
+                .or_else(|| obj.get("context_length"))
                 .and_then(Value::as_u64)
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             let max_tokens = obj
                 .get("maxTokens")
+                .or_else(|| obj.get("max_tokens"))
                 .and_then(Value::as_u64)
                 .map(|v| v.to_string())
                 .unwrap_or_default();
@@ -369,6 +405,7 @@ fn parse_pi_models_from_settings(tool: ToolId, settings: &Value) -> Vec<PiModelD
                 force_adaptive_thinking,
                 raw_compat,
                 raw_thinking_level_map,
+                raw_model_json: Some(obj.clone()),
                 is_thinking_map_expanded: false,
                 context_window,
                 max_tokens,
@@ -391,32 +428,31 @@ fn parse_pi_models_from_settings(tool: ToolId, settings: &Value) -> Vec<PiModelD
                 .and_then(|o| o.get("modalities"))
                 .and_then(|m| m.get("input"))
                 .and_then(Value::as_array)
-                .is_some_and(|xs| xs.iter().any(|x| x.as_str() == Some("image")));
+                .is_some_and(|xs| xs.iter().any(|x| x.as_str() == Some("image")))
+                || obj
+                    .and_then(|o| o.get("image_input"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             let context_window = obj
                 .and_then(|o| o.get("limit"))
                 .and_then(|l| l.get("context"))
                 .and_then(Value::as_u64)
                 .or_else(|| obj.and_then(|o| o.get("context_length")).and_then(Value::as_u64))
+                .or_else(|| obj.and_then(|o| o.get("contextWindow")).and_then(Value::as_u64))
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             let max_tokens = obj
                 .and_then(|o| o.get("limit"))
                 .and_then(|l| l.get("output"))
                 .and_then(Value::as_u64)
+                .or_else(|| obj.and_then(|o| o.get("max_tokens")).and_then(Value::as_u64))
+                .or_else(|| obj.and_then(|o| o.get("maxTokens")).and_then(Value::as_u64))
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             let raw_thinking_level_map = if tool == ToolId::OpenCode {
                 obj.and_then(|o| o.get("variants"))
                     .and_then(Value::as_object)
-                    .map(|vars| {
-                        let mut m = serde_json::Map::new();
-                        for (k, v) in vars {
-                            if v.is_object() || v.is_string() {
-                                m.insert(k.clone(), Value::String(k.clone()));
-                            }
-                        }
-                        m
-                    })
+                    .cloned()
             } else {
                 None
             };
@@ -429,6 +465,7 @@ fn parse_pi_models_from_settings(tool: ToolId, settings: &Value) -> Vec<PiModelD
                 force_adaptive_thinking: false,
                 raw_compat: None,
                 raw_thinking_level_map,
+                raw_model_json: obj.cloned(),
                 is_thinking_map_expanded: false,
                 context_window,
                 max_tokens,
@@ -477,7 +514,7 @@ impl ProviderDialogDraft {
             base_url: String::new(),
             api_key: String::new(),
             show_api_key: false,
-            api_format: "anthropic".into(),
+            api_format: default_api_format_for_tool(tool).into(),
             model: String::new(),
             sonnet_model: String::new(),
             sonnet_name: String::new(),
@@ -493,6 +530,7 @@ impl ProviderDialogDraft {
             fable_1m: false,
             subagent_model: String::new(),
             subagent_1m: false,
+            claude_api_key_field: "ANTHROPIC_AUTH_TOKEN".into(),
             pi_provider_key: String::new(),
             pi_api_format: default_pi_api_format(tool).into(),
             pi_auth_header: false,
@@ -547,6 +585,13 @@ impl ProviderDialogDraft {
         self.base_url = u;
         self.model = tmp.resolve_model(self.tool);
 
+        if self.tool == ToolId::ClaudeCode {
+            self.claude_api_key_field = if preset.api_key_field == "ANTHROPIC_API_KEY" {
+                "ANTHROPIC_API_KEY".into()
+            } else {
+                "ANTHROPIC_AUTH_TOKEN".into()
+            };
+        }
         if let Some(env) = settings.get("env").and_then(Value::as_object) {
             let get_s = |k: &str| env.get(k).and_then(Value::as_str).unwrap_or("");
             let (s_m, s_1m) = strip_1m_suffix(get_s("ANTHROPIC_DEFAULT_SONNET_MODEL"));
@@ -609,6 +654,52 @@ impl ProviderDialogDraft {
                     self.pi_models.push(PiModelDraft::new_default(self.tool));
                 }
             }
+            ToolId::Codex => {
+                let mut wire_api = settings
+                    .get("wire_api")
+                    .and_then(Value::as_str)
+                    .unwrap_or("responses")
+                    .to_owned();
+                let mut effort = settings
+                    .get("reasoningEffort")
+                    .or_else(|| settings.get("reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("default")
+                    .to_owned();
+                if let Some(toml_str) = settings
+                    .get("toml")
+                    .or_else(|| settings.get("config"))
+                    .and_then(Value::as_str)
+                    && let Ok(doc) = toml_str.parse::<toml_edit::DocumentMut>()
+                {
+                    if let Some(re) = doc.get("model_reasoning_effort").and_then(|v| v.as_str()) {
+                        effort = re.to_owned();
+                    }
+                    if let Some(mp) = doc.get("model_providers").and_then(|v| v.as_table_like())
+                        && let Some(tbl) = doc
+                            .get("model_provider")
+                            .and_then(|v| v.as_str())
+                            .and_then(|sel| mp.get(sel))
+                            .or_else(|| mp.iter().next().map(|(_, t)| t))
+                        && let Some(wa) = tbl
+                            .as_table_like()
+                            .and_then(|t| t.get("wire_api"))
+                            .and_then(|v| v.as_str())
+                    {
+                        wire_api = wa.to_owned();
+                    }
+                }
+                self.codex_wire_api = match wire_api.trim() {
+                    "chat" | "openai_chat" => "chat".to_owned(),
+                    _ => "responses".to_owned(),
+                };
+                self.codex_reasoning_effort = effort;
+                self.api_format = if self.codex_wire_api == "chat" {
+                    "openai_chat".to_owned()
+                } else {
+                    "openai_responses".to_owned()
+                };
+            }
             _ => {}
         }
 
@@ -623,7 +714,28 @@ impl ProviderDialogDraft {
     pub fn from_record(tool: ToolId, rec: &ProviderRecord) -> Self {
         let settings = rec.settings();
         let meta = rec.parsed_meta();
-        let (base_url, api_key) = rec.resolve_credentials(tool);
+        let (base_url, api_key) = if tool == ToolId::ClaudeDesktop {
+            let bu = settings
+                .get("inferenceGatewayBaseUrl")
+                .or_else(|| settings.get("baseUrl"))
+                .or_else(|| settings.get("base_url"))
+                .or_else(|| settings.get("env").and_then(|e| e.get("ANTHROPIC_BASE_URL")))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let ak = settings
+                .get("inferenceGatewayApiKey")
+                .or_else(|| settings.get("apiKey"))
+                .or_else(|| settings.get("api_key"))
+                .or_else(|| settings.get("env").and_then(|e| e.get("ANTHROPIC_AUTH_TOKEN")))
+                .or_else(|| settings.get("env").and_then(|e| e.get("ANTHROPIC_API_KEY")))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            (bu, ak)
+        } else {
+            rec.resolve_credentials(tool)
+        };
         let model = rec.resolve_model(tool);
         let raw_settings =
             serde_json::to_string_pretty(&settings).unwrap_or_else(|_| "{}".into());
@@ -691,7 +803,8 @@ impl ProviderDialogDraft {
             .unwrap_or("responses")
             .to_owned();
         let mut codex_reasoning_effort = settings
-            .get("reasoning_effort")
+            .get("reasoningEffort")
+            .or_else(|| settings.get("reasoning_effort"))
             .and_then(Value::as_str)
             .unwrap_or("default")
             .to_owned();
@@ -704,9 +817,16 @@ impl ProviderDialogDraft {
             if let Some(re) = doc.get("model_reasoning_effort").and_then(|v| v.as_str()) {
                 codex_reasoning_effort = re.to_owned();
             }
-            if let Some(mp) = doc.get("model_providers").and_then(|v| v.as_table())
-                && let Some((_, tbl)) = mp.iter().next()
-                && let Some(wa) = tbl.get("wire_api").and_then(|v| v.as_str())
+            if let Some(mp) = doc.get("model_providers").and_then(|v| v.as_table_like())
+                && let Some(tbl) = doc
+                    .get("model_provider")
+                    .and_then(|v| v.as_str())
+                    .and_then(|sel| mp.get(sel))
+                    .or_else(|| mp.iter().next().map(|(_, t)| t))
+                && let Some(wa) = tbl
+                    .as_table_like()
+                    .and_then(|t| t.get("wire_api"))
+                    .and_then(|v| v.as_str())
             {
                 codex_wire_api = wa.to_owned();
             }
@@ -786,7 +906,10 @@ impl ProviderDialogDraft {
             base_url,
             api_key,
             show_api_key: false,
-            api_format: meta.api_format.clone().unwrap_or_else(|| "anthropic".into()),
+            api_format: meta
+                .api_format
+                .clone()
+                .unwrap_or_else(|| default_api_format_for_tool(tool).into()),
             model,
             sonnet_model,
             sonnet_name: get_env("ANTHROPIC_DEFAULT_SONNET_MODEL_NAME").to_owned(),
@@ -802,6 +925,15 @@ impl ProviderDialogDraft {
             fable_1m,
             subagent_model,
             subagent_1m,
+            claude_api_key_field: {
+                let has_auth_tok = !get_env("ANTHROPIC_AUTH_TOKEN").trim().is_empty();
+                let has_api_k = !get_env("ANTHROPIC_API_KEY").trim().is_empty();
+                if !has_auth_tok && has_api_k {
+                    "ANTHROPIC_API_KEY".into()
+                } else {
+                    "ANTHROPIC_AUTH_TOKEN".into()
+                }
+            },
             pi_provider_key,
             pi_api_format,
             pi_auth_header,
@@ -863,18 +995,47 @@ impl ProviderDialogDraft {
         let hdrs_map = self.build_headers_map();
 
         match self.tool {
-            ToolId::ClaudeCode | ToolId::ClaudeDesktop => {
+            ToolId::ClaudeCode => {
+                let is_true_official = self
+                    .editing_id
+                    .as_deref()
+                    .is_some_and(|id| providers::is_official_provider(ToolId::ClaudeCode, id))
+                    || (self.category == "official" && self.base_url.trim().is_empty());
                 let env_val = obj
                     .entry("env")
                     .or_insert_with(|| Value::Object(serde_json::Map::new()));
                 if let Some(env) = env_val.as_object_mut() {
-                    if self.category == "official" {
+                    if is_true_official {
                         env.remove("ANTHROPIC_AUTH_TOKEN");
                         env.remove("ANTHROPIC_API_KEY");
                         env.remove("ANTHROPIC_BASE_URL");
                     } else {
                         set_or_remove_str(env, "ANTHROPIC_BASE_URL", &self.base_url);
-                        set_or_remove_str(env, "ANTHROPIC_AUTH_TOKEN", &self.api_key);
+                        let prefer_api_key = self.claude_api_key_field == "ANTHROPIC_API_KEY"
+                            || (env
+                                .get("ANTHROPIC_API_KEY")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty())
+                                && !env
+                                    .get("ANTHROPIC_AUTH_TOKEN")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.trim().is_empty()));
+                        if self.api_key.trim().is_empty() {
+                            env.remove("ANTHROPIC_AUTH_TOKEN");
+                            env.remove("ANTHROPIC_API_KEY");
+                        } else if prefer_api_key {
+                            env.insert(
+                                "ANTHROPIC_API_KEY".into(),
+                                Value::String(self.api_key.trim().into()),
+                            );
+                            env.remove("ANTHROPIC_AUTH_TOKEN");
+                        } else {
+                            env.insert(
+                                "ANTHROPIC_AUTH_TOKEN".into(),
+                                Value::String(self.api_key.trim().into()),
+                            );
+                            env.remove("ANTHROPIC_API_KEY");
+                        }
                     }
                     set_or_remove_str(env, "ANTHROPIC_MODEL", &self.model);
                     set_or_remove_str(
@@ -910,11 +1071,74 @@ impl ProviderDialogDraft {
                     set_or_remove_str(env, "ANTHROPIC_USER_AGENT", &self.custom_user_agent);
                 }
             }
+            ToolId::ClaudeDesktop => {
+                let is_true_official = self
+                    .editing_id
+                    .as_deref()
+                    .is_some_and(|id| providers::is_official_provider(ToolId::ClaudeDesktop, id))
+                    || (self.category == "official" && self.base_url.trim().is_empty());
+                if is_true_official {
+                    for k in [
+                        "inferenceGatewayBaseUrl",
+                        "inferenceGatewayApiKey",
+                        "inferenceModels",
+                        "env",
+                    ] {
+                        obj.remove(k);
+                    }
+                } else {
+                    set_or_remove_str(obj, "inferenceGatewayBaseUrl", &self.base_url);
+                    set_or_remove_str(obj, "inferenceGatewayApiKey", &self.api_key);
+                    let mut models = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for (raw_m, lbl, is_1m) in [
+                        (&self.sonnet_model, &self.sonnet_name, self.sonnet_1m),
+                        (&self.opus_model, &self.opus_name, self.opus_1m),
+                        (&self.haiku_model, &self.haiku_name, self.haiku_1m),
+                        (&self.fable_model, &self.fable_name, self.fable_1m),
+                        (&self.model, &String::new(), false),
+                    ] {
+                        let m = raw_m.trim();
+                        if m.is_empty() || !seen.insert(m.to_owned()) {
+                            continue;
+                        }
+                        if !lbl.trim().is_empty() || is_1m {
+                            let mut entry = serde_json::Map::new();
+                            entry.insert("name".into(), Value::String(m.into()));
+                            if !lbl.trim().is_empty() {
+                                entry.insert("labelOverride".into(), Value::String(lbl.trim().into()));
+                            }
+                            if is_1m {
+                                entry.insert("supports1m".into(), Value::Bool(true));
+                                entry.insert("prefer1m".into(), Value::Bool(true));
+                            }
+                            models.push(Value::Object(entry));
+                        } else {
+                            models.push(Value::String(m.into()));
+                        }
+                    }
+                    if !models.is_empty() {
+                        obj.insert("inferenceModels".into(), Value::Array(models));
+                    } else {
+                        obj.remove("inferenceModels");
+                    }
+                    obj.remove("env");
+                }
+            }
             ToolId::Pi => {
                 set_or_remove_str(obj, "_providerKey", &self.pi_provider_key);
                 set_or_remove_str(obj, "name", &self.name);
                 set_or_remove_str(obj, "baseUrl", &self.base_url);
                 set_or_remove_str(obj, "apiKey", &self.api_key);
+                if self.api_key.trim().is_empty()
+                    && obj
+                        .get("_auth")
+                        .and_then(|a| a.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("api_key")
+                {
+                    obj.remove("_auth");
+                }
                 set_or_remove_str(obj, "api", &self.pi_api_format);
                 if self.pi_auth_header {
                     obj.insert("authHeader".into(), Value::Bool(true));
@@ -939,10 +1163,12 @@ impl ProviderDialogDraft {
                     .iter()
                     .filter(|m| !m.id.trim().is_empty())
                     .map(|m| {
-                        let mut mo = serde_json::Map::new();
+                        let mut mo = m.raw_model_json.clone().unwrap_or_default();
                         mo.insert("id".into(), Value::String(m.id.trim().into()));
                         if !m.name.trim().is_empty() {
                             mo.insert("name".into(), Value::String(m.name.trim().into()));
+                        } else {
+                            mo.remove("name");
                         }
                         mo.insert("reasoning".into(), Value::Bool(m.reasoning));
                         let mut inputs = vec![Value::String("text".into())];
@@ -956,7 +1182,11 @@ impl ProviderDialogDraft {
                         if let Ok(mt) = m.max_tokens.trim().parse::<u64>() {
                             mo.insert("maxTokens".into(), Value::Number(mt.into()));
                         }
-                        let mut compat = m.raw_compat.clone().unwrap_or_default();
+                        let mut compat = m
+                            .raw_compat
+                            .clone()
+                            .or_else(|| mo.get("compat").and_then(Value::as_object).cloned())
+                            .unwrap_or_default();
                         if m.force_adaptive_thinking {
                             compat.insert("forceAdaptiveThinking".into(), Value::Bool(true));
                         } else {
@@ -964,6 +1194,8 @@ impl ProviderDialogDraft {
                         }
                         if !compat.is_empty() {
                             mo.insert("compat".into(), Value::Object(compat));
+                        } else {
+                            mo.remove("compat");
                         }
                         if let Some(ref tm) = m.raw_thinking_level_map
                             && !tm.is_empty()
@@ -1013,57 +1245,93 @@ impl ProviderDialogDraft {
                     );
                 }
                 obj.insert("options".into(), Value::Object(opts));
+                let is_anthropic_npm = self.pi_api_format.contains("anthropic");
                 let mut models_map = serde_json::Map::new();
                 for m in &self.pi_models {
                     let mid = m.id.trim();
                     if mid.is_empty() {
                         continue;
                     }
-                    let mut mo = serde_json::Map::new();
+                    let mut mo = m.raw_model_json.clone().unwrap_or_default();
                     if !m.name.trim().is_empty() {
                         mo.insert("name".into(), Value::String(m.name.trim().into()));
                     }
                     if m.reasoning {
                         mo.insert("reasoning".into(), Value::Bool(true));
+                    } else {
+                        mo.remove("reasoning");
                     }
                     if m.image_input {
-                        mo.insert(
-                            "modalities".into(),
-                            serde_json::json!({ "input": ["text", "image"], "output": ["text"] }),
-                        );
+                        let mut mod_obj = mo
+                            .get("modalities")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut inputs: Vec<Value> = mod_obj
+                            .get("input")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_else(|| vec![Value::String("text".into())]);
+                        if !inputs.iter().any(|x| x.as_str() == Some("image")) {
+                            inputs.push(Value::String("image".into()));
+                        }
+                        mod_obj.insert("input".into(), Value::Array(inputs));
+                        mod_obj
+                            .entry("output")
+                            .or_insert_with(|| serde_json::json!(["text"]));
+                        mo.insert("modalities".into(), Value::Object(mod_obj));
                     }
                     if let Some(ref tm) = m.raw_thinking_level_map {
                         let mut vars = serde_json::Map::new();
                         for (k, v) in tm {
-                            if !v.is_null() {
+                            if v.is_object() {
+                                vars.insert(k.clone(), v.clone());
+                            } else if !v.is_null() {
                                 let eff = v.as_str().unwrap_or(k.as_str());
                                 if !eff.trim().is_empty() {
-                                    vars.insert(
-                                        k.clone(),
-                                        serde_json::json!({ "reasoningEffort": eff }),
-                                    );
+                                    let entry = if is_anthropic_npm {
+                                        serde_json::json!({ "effort": eff })
+                                    } else {
+                                        serde_json::json!({ "reasoningEffort": eff })
+                                    };
+                                    vars.insert(k.clone(), entry);
                                 }
                             }
                         }
                         if !vars.is_empty() {
                             mo.insert("variants".into(), Value::Object(vars));
+                        } else {
+                            mo.remove("variants");
                         }
                     }
-                    let mut lim = serde_json::Map::new();
+                    let mut lim = mo
+                        .get("limit")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
                     if let Ok(cw) = m.context_window.trim().parse::<u64>() {
                         lim.insert("context".into(), Value::Number(cw.into()));
+                    } else if m.context_window.trim().is_empty() {
+                        lim.remove("context");
                     }
                     if let Ok(mt) = m.max_tokens.trim().parse::<u64>() {
                         lim.insert("output".into(), Value::Number(mt.into()));
+                    } else if m.max_tokens.trim().is_empty() {
+                        lim.remove("output");
                     }
                     if !lim.is_empty() {
                         mo.insert("limit".into(), Value::Object(lim));
+                    } else {
+                        mo.remove("limit");
                     }
                     models_map.insert(mid.to_owned(), Value::Object(mo));
                 }
                 obj.insert("models".into(), Value::Object(models_map));
             }
             ToolId::OpenClaw => {
+                for legacy in ["base_url", "api_key", "model"] {
+                    obj.remove(legacy);
+                }
                 set_or_remove_str(obj, "_providerKey", &self.pi_provider_key);
                 set_or_remove_str(obj, "baseUrl", &self.base_url);
                 set_or_remove_str(obj, "apiKey", &self.api_key);
@@ -1086,13 +1354,15 @@ impl ProviderDialogDraft {
                     .iter()
                     .filter(|m| !m.id.trim().is_empty())
                     .map(|m| {
-                        let mut mo = serde_json::Map::new();
+                        let mut mo = m.raw_model_json.clone().unwrap_or_default();
                         mo.insert("id".into(), Value::String(m.id.trim().into()));
                         if !m.name.trim().is_empty() {
                             mo.insert("name".into(), Value::String(m.name.trim().into()));
                         }
                         if m.reasoning {
                             mo.insert("reasoning".into(), Value::Bool(true));
+                        } else {
+                            mo.remove("reasoning");
                         }
                         let mut inputs = vec![Value::String("text".into())];
                         if m.image_input {
@@ -1111,15 +1381,24 @@ impl ProviderDialogDraft {
                 obj.insert("models".into(), Value::Array(arr));
             }
             ToolId::Mcode => {
+                obj.remove("headers");
                 set_or_remove_str(obj, "_providerKey", &self.pi_provider_key);
                 set_or_remove_str(obj, "name", &self.name);
                 obj.insert("kind".into(), Value::String("custom".into()));
-                obj.insert("enabled".into(), Value::Bool(true));
+                if !obj.get("enabled").is_some_and(Value::is_boolean) {
+                    obj.insert("enabled".into(), Value::Bool(true));
+                }
                 set_or_remove_str(obj, "api", &self.pi_api_format);
-                let mut opts = serde_json::Map::new();
+                let mut opts = obj
+                    .get("options")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
                 set_or_remove_str(&mut opts, "baseURL", &self.base_url);
                 set_or_remove_str(&mut opts, "apiKey", &self.api_key);
-                if !hdrs_map.is_empty() {
+                if hdrs_map.is_empty() {
+                    opts.remove("headers");
+                } else {
                     opts.insert(
                         "headers".into(),
                         Value::Object(
@@ -1137,20 +1416,40 @@ impl ProviderDialogDraft {
                     if mid.is_empty() {
                         continue;
                     }
-                    let mut mo = serde_json::Map::new();
+                    let mut mo = m.raw_model_json.clone().unwrap_or_default();
                     if !m.name.trim().is_empty() {
                         mo.insert("name".into(), Value::String(m.name.trim().into()));
                     }
                     if m.reasoning {
                         mo.insert("reasoning".into(), Value::Bool(true));
+                    } else {
+                        mo.remove("reasoning");
                     }
                     if m.image_input {
-                        mo.insert(
-                            "modalities".into(),
-                            serde_json::json!({ "input": ["text", "image"], "output": ["text"] }),
-                        );
+                        let mut mod_obj = mo
+                            .get("modalities")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut inputs: Vec<Value> = mod_obj
+                            .get("input")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_else(|| vec![Value::String("text".into())]);
+                        if !inputs.iter().any(|x| x.as_str() == Some("image")) {
+                            inputs.push(Value::String("image".into()));
+                        }
+                        mod_obj.insert("input".into(), Value::Array(inputs));
+                        mod_obj
+                            .entry("output")
+                            .or_insert_with(|| serde_json::json!(["text"]));
+                        mo.insert("modalities".into(), Value::Object(mod_obj));
                     }
-                    let mut lim = serde_json::Map::new();
+                    let mut lim = mo
+                        .get("limit")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
                     if let Ok(cw) = m.context_window.trim().parse::<u64>() {
                         lim.insert("context".into(), Value::Number(cw.into()));
                     }
@@ -1185,6 +1484,8 @@ impl ProviderDialogDraft {
                 }
                 if let Some(first) = self.pi_models.iter().find(|m| !m.id.trim().is_empty()) {
                     obj.insert("model".into(), Value::String(first.id.trim().into()));
+                } else {
+                    obj.remove("model");
                 }
                 let mut models_map = serde_json::Map::new();
                 for m in &self.pi_models {
@@ -1192,18 +1493,26 @@ impl ProviderDialogDraft {
                     if mid.is_empty() {
                         continue;
                     }
-                    let mut mo = serde_json::Map::new();
+                    let mut mo = m.raw_model_json.clone().unwrap_or_default();
                     if let Ok(cw) = m.context_window.trim().parse::<u64>() {
                         mo.insert("context_length".into(), Value::Number(cw.into()));
+                    } else if m.context_window.trim().is_empty() {
+                        mo.remove("context_length");
                     }
                     if let Ok(mt) = m.max_tokens.trim().parse::<u64>() {
                         mo.insert("max_tokens".into(), Value::Number(mt.into()));
+                    } else if m.max_tokens.trim().is_empty() {
+                        mo.remove("max_tokens");
                     }
                     if m.reasoning {
                         mo.insert("reasoning".into(), Value::Bool(true));
+                    } else {
+                        mo.remove("reasoning");
                     }
                     if m.image_input {
                         mo.insert("image_input".into(), Value::Bool(true));
+                    } else {
+                        mo.remove("image_input");
                     }
                     models_map.insert(mid.to_owned(), Value::Object(mo));
                 }
@@ -1211,13 +1520,52 @@ impl ProviderDialogDraft {
             }
             ToolId::Dsh => {
                 set_or_remove_str(obj, "_providerKey", &self.pi_provider_key);
-                set_or_remove_str(obj, "name", &self.name);
-                set_or_remove_str(obj, "api", &self.pi_api_format);
-                let mut opts = serde_json::Map::new();
-                set_or_remove_str(&mut opts, "baseURL", &self.base_url);
-                set_or_remove_str(&mut opts, "apiKey", &self.api_key);
-                if !hdrs_map.is_empty() {
-                    opts.insert(
+                obj.remove("name");
+                obj.remove("options");
+                obj.remove("baseUrl");
+                obj.remove("base_url");
+                obj.remove("api_key");
+                set_or_remove_str(obj, "displayName", &self.name);
+                let safe_api = match self.pi_api_format.trim() {
+                    "openai-responses" => "openai-responses",
+                    "anthropic-messages" => "anthropic-messages",
+                    _ => "openai-completions",
+                };
+                obj.insert("api".into(), Value::String(safe_api.into()));
+                set_or_remove_str(obj, "baseURL", &self.base_url);
+                set_or_remove_str(obj, "apiKey", &self.api_key);
+                if !self.api_key.trim().is_empty() {
+                    let has_env = obj
+                        .get("apiKeyEnv")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_env {
+                        let route_upper: String = self
+                            .pi_provider_key
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() {
+                                    c.to_ascii_uppercase()
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let ref_name = format!(
+                            "DSH_{}_API_KEY",
+                            if route_upper.trim_matches('_').is_empty() {
+                                "CUSTOM"
+                            } else {
+                                route_upper.trim_matches('_')
+                            }
+                        );
+                        obj.insert("apiKeyEnv".into(), Value::String(ref_name));
+                    }
+                }
+                if hdrs_map.is_empty() {
+                    obj.remove("headers");
+                } else {
+                    obj.insert(
                         "headers".into(),
                         Value::Object(
                             hdrs_map
@@ -1227,7 +1575,6 @@ impl ProviderDialogDraft {
                         ),
                     );
                 }
-                obj.insert("options".into(), Value::Object(opts));
                 if let Some(first) = self.pi_models.iter().find(|m| !m.id.trim().is_empty()) {
                     obj.insert("defaultModel".into(), Value::String(first.id.trim().into()));
                 } else {
@@ -1236,45 +1583,40 @@ impl ProviderDialogDraft {
                 if !self.codex_reasoning_effort.trim().is_empty()
                     && self.codex_reasoning_effort != "default"
                 {
-                    obj.insert(
-                        "reasoningEffort".into(),
-                        Value::String(self.codex_reasoning_effort.trim().into()),
-                    );
+                    let eff = if self.codex_reasoning_effort == "none" {
+                        "off"
+                    } else {
+                        self.codex_reasoning_effort.trim()
+                    };
+                    obj.insert("reasoningEffort".into(), Value::String(eff.into()));
                 } else {
                     obj.remove("reasoningEffort");
                 }
-                let mut models_map = serde_json::Map::new();
-                for m in &self.pi_models {
-                    let mid = m.id.trim();
-                    if mid.is_empty() {
-                        continue;
-                    }
-                    let mut mo = serde_json::Map::new();
-                    if !m.name.trim().is_empty() {
-                        mo.insert("name".into(), Value::String(m.name.trim().into()));
-                    }
-                    if m.reasoning {
-                        mo.insert("reasoning".into(), Value::Bool(true));
-                    }
-                    if m.image_input {
-                        mo.insert(
-                            "modalities".into(),
-                            serde_json::json!({ "input": ["text", "image"], "output": ["text"] }),
-                        );
-                    }
-                    let mut lim = serde_json::Map::new();
-                    if let Ok(cw) = m.context_window.trim().parse::<u64>() {
-                        lim.insert("context".into(), Value::Number(cw.into()));
-                    }
-                    if let Ok(mt) = m.max_tokens.trim().parse::<u64>() {
-                        lim.insert("output".into(), Value::Number(mt.into()));
-                    }
-                    if !lim.is_empty() {
-                        mo.insert("limit".into(), Value::Object(lim));
-                    }
-                    models_map.insert(mid.to_owned(), Value::Object(mo));
-                }
-                obj.insert("models".into(), Value::Object(models_map));
+                let models_arr: Vec<Value> = self
+                    .pi_models
+                    .iter()
+                    .filter(|m| !m.id.trim().is_empty())
+                    .map(|m| {
+                        let mut mo = m.raw_model_json.clone().unwrap_or_default();
+                        mo.insert("id".into(), Value::String(m.id.trim().into()));
+                        if !m.name.trim().is_empty() {
+                            mo.insert("name".into(), Value::String(m.name.trim().into()));
+                        }
+                        if m.image_input {
+                            mo.insert("input".into(), serde_json::json!(["text", "image"]));
+                        } else {
+                            mo.insert("input".into(), serde_json::json!(["text"]));
+                        }
+                        if let Ok(cw) = m.context_window.trim().parse::<u64>() {
+                            mo.insert("contextWindow".into(), Value::Number(cw.into()));
+                        }
+                        if let Ok(mt) = m.max_tokens.trim().parse::<u64>() {
+                            mo.insert("maxTokens".into(), Value::Number(mt.into()));
+                        }
+                        Value::Object(mo)
+                    })
+                    .collect();
+                obj.insert("models".into(), Value::Array(models_arr));
             }
             ToolId::Codex => {
                 set_or_remove_str(obj, "base_url", &self.base_url);
@@ -1291,18 +1633,47 @@ impl ProviderDialogDraft {
                 } else {
                     obj.remove("reasoning_effort");
                 }
-                if self.category == "official" {
+                let is_true_official = self
+                    .editing_id
+                    .as_deref()
+                    .is_some_and(|id| providers::is_official_provider(ToolId::Codex, id))
+                    || (self.category == "official" && self.base_url.trim().is_empty());
+                if is_true_official {
                     for k in ["toml", "config", "auth", "base_url", "api_key"] {
                         obj.remove(k);
                     }
                 } else {
-                    let pkey = slugify_provider_key(&self.name);
                     let mut doc = obj
                         .get("toml")
                         .or_else(|| obj.get("config"))
                         .and_then(Value::as_str)
                         .and_then(|s| s.parse::<toml_edit::DocumentMut>().ok())
                         .unwrap_or_default();
+                    aitoolplus_core::adapters::codex::normalize_model_providers_tables(&mut doc);
+                    let old_pkey = doc
+                        .get("model_provider")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let reserved = aitoolplus_core::adapters::codex::RESERVED_CODEX_PROVIDER_IDS;
+                    let pkey = if let Some(ref existing_k) = old_pkey
+                        && !reserved.contains(&existing_k.as_str())
+                    {
+                        existing_k.clone()
+                    } else {
+                        let slug = slugify_provider_key(&self.name);
+                        if reserved.contains(&slug.as_str()) {
+                            format!("{slug}-custom")
+                        } else {
+                            slug
+                        }
+                    };
+                    let display_name = if !self.name.trim().is_empty() {
+                        self.name.trim()
+                    } else {
+                        pkey.as_str()
+                    };
                     if !self.model.trim().is_empty() {
                         doc["model"] = toml_edit::value(self.model.trim());
                     } else {
@@ -1316,25 +1687,61 @@ impl ProviderDialogDraft {
                     } else {
                         doc.remove("model_reasoning_effort");
                     }
-                    let old_pkey = doc
-                        .get("model_provider")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    if let Some(old_k) = old_pkey
-                        && old_k != pkey
-                        && let Some(tbl) = doc.get_mut("model_providers").and_then(|v| v.as_table_mut())
-                    {
-                        tbl.remove(&old_k);
-                    }
                     doc["model_provider"] = toml_edit::value(pkey.as_str());
-                    if !self.base_url.trim().is_empty() {
-                        doc["model_providers"][pkey.as_str()]["base_url"] =
-                            toml_edit::value(self.base_url.trim());
+                    if doc.get("model_providers").is_none() {
+                        let mut parent = toml_edit::Table::new();
+                        parent.set_implicit(true);
+                        doc.as_table_mut()
+                            .insert("model_providers", toml_edit::Item::Table(parent));
                     }
-                    if !self.codex_wire_api.trim().is_empty() {
-                        doc["model_providers"][pkey.as_str()]["wire_api"] =
-                            toml_edit::value(self.codex_wire_api.trim());
+                    if let Some(providers) =
+                        doc.get_mut("model_providers").and_then(|v| v.as_table_mut())
+                    {
+                        let migrated_old = old_pkey
+                            .as_deref()
+                            .filter(|old_k| *old_k != pkey)
+                            .and_then(|old_k| providers.remove(old_k));
+                        if !providers.contains_key(pkey.as_str()) {
+                            let new_tbl = migrated_old
+                                .and_then(|item| match item {
+                                    toml_edit::Item::Table(t) => Some(t),
+                                    toml_edit::Item::Value(toml_edit::Value::InlineTable(it)) => {
+                                        Some(it.into_table())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            providers.insert(pkey.as_str(), toml_edit::Item::Table(new_tbl));
+                        }
+                        if let Some(provider_tbl) =
+                            providers.get_mut(pkey.as_str()).and_then(|v| v.as_table_mut())
+                        {
+                            provider_tbl.insert("name", toml_edit::value(display_name));
+                            if !self.base_url.trim().is_empty() {
+                                provider_tbl.insert("base_url", toml_edit::value(self.base_url.trim()));
+                            }
+                            let safe_wire = match self.codex_wire_api.trim() {
+                                "chat" | "openai_chat" => "chat",
+                                _ => "responses",
+                            };
+                            provider_tbl.insert("wire_api", toml_edit::value(safe_wire));
+                            if !self.api_key.trim().is_empty() {
+                                if provider_tbl.contains_key("experimental_bearer_token") {
+                                    provider_tbl.insert(
+                                        "experimental_bearer_token",
+                                        toml_edit::value(self.api_key.trim()),
+                                    );
+                                }
+                            } else {
+                                provider_tbl.remove("experimental_bearer_token");
+                                provider_tbl.remove("api_key");
+                            }
+                        }
                     }
+                    aitoolplus_core::adapters::codex::ensure_model_provider_names(
+                        &mut doc,
+                        Some(display_name),
+                    );
                     let rendered = doc.to_string();
                     obj.insert("toml".into(), Value::String(rendered.clone()));
                     obj.insert("config".into(), Value::String(rendered));
@@ -1343,6 +1750,8 @@ impl ProviderDialogDraft {
                             "auth".into(),
                             serde_json::json!({ "OPENAI_API_KEY": self.api_key.trim() }),
                         );
+                    } else {
+                        obj.remove("auth");
                     }
                 }
                 let cat_arr: Vec<Value> = self
@@ -1381,35 +1790,164 @@ impl ProviderDialogDraft {
                 }
             }
             ToolId::Grok => {
-                set_or_remove_str(obj, "base_url", &self.base_url);
-                set_or_remove_str(obj, "api_key", &self.api_key);
-                set_or_remove_str(obj, "model", &self.model);
-                if let Some(cfg_str) = obj.get("config").and_then(Value::as_str).map(str::to_owned)
-                    && let Ok(mut doc) = cfg_str.parse::<toml_edit::DocumentMut>()
-                {
-                    if !self.base_url.trim().is_empty() {
-                        doc["base_url"] = toml_edit::value(self.base_url.trim());
-                    } else {
+                let is_true_official = self
+                    .editing_id
+                    .as_deref()
+                    .is_some_and(|id| providers::is_official_provider(ToolId::Grok, id))
+                    || (self.category == "official" && self.base_url.trim().is_empty());
+                if is_true_official {
+                    for k in ["base_url", "api_key", "model", "config", "toml", "modelCatalog"] {
+                        obj.remove(k);
+                    }
+                } else {
+                    set_or_remove_str(obj, "base_url", &self.base_url);
+                    set_or_remove_str(obj, "api_key", &self.api_key);
+                    set_or_remove_str(obj, "model", &self.model);
+                    if let Some(arr) = obj.get_mut("modelCatalog").and_then(Value::as_array_mut)
+                        && let Some(first) = arr.first_mut().and_then(Value::as_object_mut)
+                    {
+                        if !self.name.trim().is_empty() {
+                            first.insert("name".into(), Value::String(self.name.trim().into()));
+                        }
+                        if !self.model.trim().is_empty() {
+                            first.insert("key".into(), Value::String(self.model.trim().into()));
+                            first.insert("model".into(), Value::String(self.model.trim().into()));
+                        }
+                        set_or_remove_str(first, "base_url", &self.base_url);
+                        set_or_remove_str(first, "api_key", &self.api_key);
+                        if !hdrs_map.is_empty() {
+                            first.insert(
+                                "extra_headers".into(),
+                                Value::Object(
+                                    hdrs_map
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                                        .collect(),
+                                ),
+                            );
+                        }
+                    }
+                    if let Some(cfg_str) = obj
+                        .get("config")
+                        .or_else(|| obj.get("toml"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        && let Ok(mut doc) = cfg_str.parse::<toml_edit::DocumentMut>()
+                    {
+                        let has_model_entries = doc
+                            .get("model")
+                            .and_then(|v| v.as_table_like())
+                            .is_some_and(|t| !t.is_empty());
+                        if has_model_entries {
+                            let target_key = doc
+                                .get("models")
+                                .and_then(|v| v.as_table_like())
+                                .and_then(|t| t.get("default"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && doc
+                                            .get("model")
+                                            .and_then(|v| v.as_table_like())
+                                            .is_some_and(|m| m.contains_key(s))
+                                })
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    doc.get("model")
+                                        .and_then(|v| v.as_table_like())
+                                        .and_then(|m| m.iter().next().map(|(k, _)| k.to_owned()))
+                                });
+                            if let Some(tk) = target_key {
+                                if let Some(model_tbl) =
+                                    doc.get_mut("model").and_then(|v| v.as_table_like_mut())
+                                    && let Some(entry_tbl) =
+                                        model_tbl.get_mut(&tk).and_then(|v| v.as_table_like_mut())
+                                {
+                                    let display = if !self.name.trim().is_empty() {
+                                        self.name.trim()
+                                    } else {
+                                        tk.as_str()
+                                    };
+                                    entry_tbl.insert("name", toml_edit::value(display));
+                                    if !self.base_url.trim().is_empty() {
+                                        entry_tbl.insert(
+                                            "base_url",
+                                            toml_edit::value(self.base_url.trim()),
+                                        );
+                                    } else {
+                                        entry_tbl.remove("base_url");
+                                    }
+                                    if !self.api_key.trim().is_empty() {
+                                        entry_tbl
+                                            .insert("api_key", toml_edit::value(self.api_key.trim()));
+                                    } else {
+                                        entry_tbl.remove("api_key");
+                                    }
+                                    if !self.model.trim().is_empty() {
+                                        entry_tbl
+                                            .insert("model", toml_edit::value(self.model.trim()));
+                                    } else {
+                                        entry_tbl.remove("model");
+                                    }
+                                    if !hdrs_map.is_empty() {
+                                        let mut ht = toml_edit::Table::new();
+                                        for (hk, hv) in &hdrs_map {
+                                            ht.insert(hk, toml_edit::value(hv.as_str()));
+                                        }
+                                        entry_tbl.insert("extra_headers", toml_edit::Item::Table(ht));
+                                    }
+                                }
+                                let has_default = doc
+                                    .get("models")
+                                    .and_then(|v| v.as_table_like())
+                                    .and_then(|t| t.get("default"))
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|s| !s.trim().is_empty());
+                                if !has_default {
+                                    if doc.get("models").is_none() {
+                                        doc.as_table_mut().insert(
+                                            "models",
+                                            toml_edit::Item::Table(toml_edit::Table::new()),
+                                        );
+                                    }
+                                    if let Some(models_tbl) =
+                                        doc.get_mut("models").and_then(|v| v.as_table_like_mut())
+                                    {
+                                        models_tbl.insert("default", toml_edit::value(tk.as_str()));
+                                    }
+                                }
+                            }
+                        }
                         doc.remove("base_url");
-                    }
-                    if !self.api_key.trim().is_empty() {
-                        doc["api_key"] = toml_edit::value(self.api_key.trim());
-                    } else {
                         doc.remove("api_key");
+                        if doc.get("model").is_some_and(|v| !v.is_table_like()) {
+                            doc.remove("model");
+                        }
+                        obj.insert("config".into(), Value::String(doc.to_string()));
                     }
-                    if !self.model.trim().is_empty() {
-                        doc["model"] = toml_edit::value(self.model.trim());
-                    } else {
-                        doc.remove("model");
-                    }
-                    obj.insert("config".into(), Value::String(doc.to_string()));
                 }
             }
             ToolId::Kimi => {
                 set_or_remove_str(obj, "base_url", &self.base_url);
                 set_or_remove_str(obj, "api_key", &self.api_key);
                 set_or_remove_str(obj, "model", &self.model);
-                if let Some(cat) = obj.get_mut("modelCatalog").and_then(Value::as_object_mut)
+                if let Some(arr) = obj.get_mut("modelCatalog").and_then(Value::as_array_mut) {
+                    if let Some(first) = arr.first_mut().and_then(Value::as_object_mut) {
+                        if !self.model.trim().is_empty() {
+                            first.insert("key".into(), Value::String(self.model.trim().into()));
+                            first.insert("model".into(), Value::String(self.model.trim().into()));
+                        }
+                        if !self.name.trim().is_empty() {
+                            first.insert(
+                                "display_name".into(),
+                                Value::String(self.name.trim().into()),
+                            );
+                        }
+                        set_or_remove_str(first, "base_url", &self.base_url);
+                        set_or_remove_str(first, "api_key", &self.api_key);
+                    }
+                } else if let Some(cat) = obj.get_mut("modelCatalog").and_then(Value::as_object_mut)
                     && let Some(provs) = cat.get_mut("providers").and_then(Value::as_object_mut)
                 {
                     for (_, pv) in provs.iter_mut() {
@@ -1428,7 +1966,17 @@ impl ProviderDialogDraft {
         }
 
         let mut meta = self.base_meta.clone();
-        meta.api_format = opt_string(&self.api_format);
+        meta.api_format = if self.tool == ToolId::Codex && self.api_format != "anthropic" {
+            Some(
+                match self.codex_wire_api.trim() {
+                    "chat" | "openai_chat" => "openai_chat",
+                    _ => "openai_responses",
+                }
+                .to_owned(),
+            )
+        } else {
+            opt_string(&self.api_format)
+        };
         meta.custom_user_agent = opt_string(&self.custom_user_agent);
         let ch: Vec<CustomHeaderItem> = self
             .custom_headers_list
@@ -2706,6 +3254,46 @@ impl AppStore {
             self.show_toast(msg, true);
             return;
         }
+        let tool = draft.tool;
+        let is_new = draft.editing_id.is_none();
+        let is_additive = crate::pages::tool_page::is_additive_tool(tool);
+
+        // Pre-disambiguate key for new keyed providers BEFORE calling into_settings_and_meta()
+        // so `_providerKey` always matches the `rec.id` suffix.
+        let mut new_rec_id: Option<String> = None;
+        if is_new && (is_additive || tool == ToolId::ClaudeDesktop) {
+            let prefix = match tool {
+                ToolId::Pi => "pi:",
+                ToolId::OpenCode => "opencode:",
+                ToolId::OpenClaw => "openclaw:",
+                ToolId::Mcode => "mcode:",
+                ToolId::Hermes => "hermes:",
+                ToolId::Dsh => "dsh:",
+                ToolId::ClaudeDesktop => "cd:",
+                _ => "",
+            };
+            let raw_base = if !draft.pi_provider_key.trim().is_empty() {
+                draft.pi_provider_key.clone()
+            } else {
+                name.clone()
+            };
+            let base = slugify_provider_key(&raw_base);
+            let final_key = self.store.with_untracked(|s| {
+                let list = &s.tool(tool).providers;
+                let mut key = base.clone();
+                let mut n = 2usize;
+                while list.iter().any(|p| {
+                    p.id == format!("{prefix}{key}") || provider_key_for(p) == key
+                }) {
+                    key = format!("{base}-{n}");
+                    n += 1;
+                }
+                key
+            });
+            draft.pi_provider_key = final_key.clone();
+            new_rec_id = Some(format!("{prefix}{final_key}"));
+        }
+
         let (settings, meta) = match draft.into_settings_and_meta() {
             Ok(res) => res,
             Err(err) => {
@@ -2713,8 +3301,66 @@ impl AppStore {
                 return;
             }
         };
-        let tool = draft.tool;
-        let is_new = draft.editing_id.is_none();
+
+        let candidate_rec = if let Some(ref editing_id) = draft.editing_id {
+            let mut existing = self.store.with_untracked(|s| {
+                s.tool(tool)
+                    .providers
+                    .iter()
+                    .find(|p| &p.id == editing_id)
+                    .cloned()
+            });
+            if let Some(ref mut rec) = existing {
+                rec.name = name.clone();
+                rec.category = draft.category.clone();
+                rec.notes = opt_string(&draft.notes);
+                rec.website_url = opt_string(&draft.website);
+                rec.set_settings(&settings);
+                rec.set_meta(&meta);
+            }
+            existing
+        } else {
+            let mut rec = ProviderRecord::new(name.clone(), draft.category.clone());
+            if let Some(rid) = new_rec_id {
+                rec.id = rid;
+            }
+            rec.notes = opt_string(&draft.notes);
+            rec.website_url = opt_string(&draft.website);
+            rec.set_settings(&settings);
+            rec.set_meta(&meta);
+            rec.sort_index = self.store.with_untracked(|s| s.tool(tool).providers.len() as i32);
+            Some(rec)
+        };
+
+        let paths = self.paths();
+        // For additive tools, sync to live config BEFORE committing store.json so failed
+        // validation/locks never leave store.json diverged from disk.
+        if is_additive
+            && let Some(ref rec) = candidate_rec
+            && !rec.is_disabled
+            && (is_new || rec.is_applied)
+        {
+            let sync_res = match tool {
+                ToolId::Pi => aitoolplus_core::pi_runtime::set_provider_enabled(&paths, rec, true).map(|_| ()),
+                ToolId::OpenCode => aitoolplus_core::adapters::opencode::set_provider_enabled(&paths, rec, true).map(|_| ()),
+                ToolId::OpenClaw => aitoolplus_core::adapters::openclaw::set_provider_enabled(&paths, rec, true).map(|_| ()),
+                ToolId::Mcode => aitoolplus_core::adapters::mcode::set_provider_enabled(&paths, rec, true).map(|_| ()),
+                ToolId::Hermes => {
+                    let h = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&paths);
+                    aitoolplus_core::hermes::set_provider_enabled(&h, rec, true).map(|_| ())
+                }
+                ToolId::Dsh => {
+                    let d = aitoolplus_core::dsh::DshRuntimePaths::from_paths(&paths);
+                    aitoolplus_core::dsh::set_provider_enabled(&d, rec, true).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = sync_res {
+                self.show_toast(e, true);
+                return;
+            }
+        }
+
         let mut saved_rec: Option<ProviderRecord> = None;
         self.store.update(|store| {
             let section = store.tool_mut(tool);
@@ -2728,34 +3374,10 @@ impl AppStore {
                     rec.set_meta(&meta);
                     saved_rec = Some(rec.clone());
                 });
-            } else {
-                let mut rec = ProviderRecord::new(name.clone(), draft.category.clone());
-                if crate::pages::tool_page::is_additive_tool(tool)
-                    && !draft.pi_provider_key.trim().is_empty()
-                {
-                    let base = slugify_provider_key(&draft.pi_provider_key);
-                    let prefix = match tool {
-                        ToolId::Pi => "pi:",
-                        ToolId::OpenCode => "opencode:",
-                        ToolId::OpenClaw => "openclaw:",
-                        ToolId::Mcode => "mcode:",
-                        ToolId::Hermes => "hermes:",
-                        ToolId::Dsh => "dsh:",
-                        _ => "",
-                    };
-                    let mut candidate = format!("{prefix}{base}");
-                    let mut n = 2usize;
-                    while section.providers.iter().any(|p| p.id == candidate) {
-                        candidate = format!("{prefix}{base}-{n}");
-                        n += 1;
-                    }
-                    rec.id = candidate;
+            } else if let Some(mut rec) = candidate_rec {
+                if is_additive && !rec.is_disabled {
+                    rec.is_applied = true;
                 }
-                rec.notes = opt_string(&draft.notes);
-                rec.website_url = opt_string(&draft.website);
-                rec.set_settings(&settings);
-                rec.set_meta(&meta);
-                rec.sort_index = section.providers.len() as i32;
                 saved_rec = Some(rec.clone());
                 section.providers.push(rec);
             }
@@ -2765,84 +3387,43 @@ impl AppStore {
         // Sync saved provider to live runtime config when active/applied/enabled or first provider.
         let mut live_err: Option<String> = None;
         if let Some(rec) = saved_rec {
-            let paths = self.paths();
-            let is_additive = crate::pages::tool_page::is_additive_tool(tool);
             if is_additive {
-                let should_sync = !rec.is_disabled && (is_new || rec.is_applied);
-                if should_sync {
-                    let sync_res = match tool {
-                        ToolId::Pi => aitoolplus_core::pi_runtime::set_provider_enabled(&paths, &rec, true).map(|_| ()),
-                        ToolId::OpenCode => aitoolplus_core::adapters::opencode::set_provider_enabled(&paths, &rec, true).map(|_| ()),
-                        ToolId::OpenClaw => aitoolplus_core::adapters::openclaw::set_provider_enabled(&paths, &rec, true).map(|_| ()),
-                        ToolId::Mcode => aitoolplus_core::adapters::mcode::set_provider_enabled(&paths, &rec, true).map(|_| ()),
-                        ToolId::Hermes => {
-                            let h = aitoolplus_core::hermes::HermesRuntimePaths::from_paths(&paths);
-                            aitoolplus_core::hermes::set_provider_enabled(&h, &rec, true).map(|_| ())
-                        }
-                        ToolId::Dsh => {
-                            let d = aitoolplus_core::dsh::DshRuntimePaths::from_paths(&paths);
-                            aitoolplus_core::dsh::set_provider_enabled(&d, &rec, true).map(|_| ())
-                        }
-                        _ => Ok(()),
-                    };
-                    if let Err(e) = sync_res {
-                        live_err = Some(e);
-                    } else if is_new {
-                        self.store.update(|store| {
-                            if let Some(p) = store.tool_mut(tool).providers.iter_mut().find(|p| p.id == rec.id) {
-                                p.is_applied = true;
-                            }
-                        });
-                        self.persist_store();
-                    }
-                    if tool == ToolId::Pi
-                        && let Ok(ms) = aitoolplus_core::pi_pages::read_model_settings(&paths)
-                    {
-                        self.pi_model_settings.set(ms);
-                    }
+                if tool == ToolId::Pi
+                    && let Ok(ms) = aitoolplus_core::pi_pages::read_model_settings(&paths)
+                {
+                    self.pi_model_settings.set(ms);
                 }
             } else {
                 let is_only = self.store.with_untracked(|s| s.tool(tool).providers.len() == 1);
-                if rec.is_applied || is_only {
+                let cli_key = match tool {
+                    ToolId::ClaudeCode => Some(GatewayCliKey::Claude),
+                    ToolId::Codex => Some(GatewayCliKey::Codex),
+                    _ => None,
+                };
+                let manifest = cli_key.and_then(|cli| gateway::CliProxyManifest::read(&paths, cli));
+                if let Some(cli) = cli_key
+                    && let Some(manifest) = manifest
+                    && manifest.enabled
+                {
                     let common_config = self.store.with_untracked(|s| s.tool(tool).common_config.clone());
-                    let cli_key = match tool {
-                        ToolId::ClaudeCode => Some(GatewayCliKey::Claude),
-                        ToolId::Codex => Some(GatewayCliKey::Codex),
-                        _ => None,
-                    };
-                    if let Some(cli) = cli_key
-                        && let Some(manifest) = gateway::CliProxyManifest::read(&paths, cli)
-                        && manifest.enabled
-                    {
+                    if manifest.primary_provider_id == rec.id || rec.is_applied || is_only {
                         let _ = gateway::update_live_backup_from_provider(&paths, cli, &rec, &common_config);
-                        let port = self
-                            .gateway_handle
-                            .with(|h| h.as_ref().map(|x| x.status().port))
-                            .unwrap_or_else(|| self.gw_settings.with_untracked(|s| s.port));
-                        if manifest.primary_provider_id == rec.id
-                            && let Err(e) = gateway::engage_cli_proxy(
-                                &paths,
-                                cli,
-                                port,
-                                manifest.mode,
-                                Some(rec.id.clone()),
-                                Some(rec.name.clone()),
-                            )
-                        {
-                            live_err = Some(e);
-                        }
-                    } else {
-                        let adapter = adapters::adapter_for(tool);
-                        let ctx = ApplyCtx {
-                            paths: &paths,
-                            common_config: &common_config,
-                            provider: &rec,
-                            strategy: MergeStrategy::default(),
-                            provider_optional: false,
-                        };
-                        if let Err(e) = adapter.apply(&ctx) {
-                            live_err = Some(e.to_string());
-                        }
+                    }
+                    if manifest.primary_provider_id == rec.id || manifest.mode == gateway::GatewayProxyMode::Aggregate {
+                        live_err = self.refresh_gateway_proxy_if_needed(tool);
+                    }
+                } else if rec.is_applied || is_only {
+                    let common_config = self.store.with_untracked(|s| s.tool(tool).common_config.clone());
+                    let adapter = adapters::adapter_for(tool);
+                    let ctx = ApplyCtx {
+                        paths: &paths,
+                        common_config: &common_config,
+                        provider: &rec,
+                        strategy: MergeStrategy::default(),
+                        provider_optional: false,
+                    };
+                    if let Err(e) = adapter.apply(&ctx) {
+                        live_err = Some(e.to_string());
                     }
                 }
             }
@@ -2959,17 +3540,78 @@ impl AppStore {
         });
     }
 
+    fn refresh_gateway_proxy_if_needed(&self, tool: ToolId) -> Option<String> {
+        let cli = match tool {
+            ToolId::ClaudeCode => GatewayCliKey::Claude,
+            ToolId::Codex => GatewayCliKey::Codex,
+            _ => return None,
+        };
+        let paths = self.paths();
+        let manifest = gateway::CliProxyManifest::read(&paths, cli)?;
+        if !manifest.enabled {
+            return None;
+        }
+        let port = self
+            .gateway_handle
+            .with(|h| h.as_ref().map(|x| x.status().port))
+            .unwrap_or_else(|| self.gw_settings.with_untracked(|s| s.port));
+
+        let (primary_alive, next_rec, common_config) = self.store.with_untracked(|s| {
+            let sec = s.tool(tool);
+            let alive = sec
+                .providers
+                .iter()
+                .find(|p| p.id == manifest.primary_provider_id && !p.is_disabled)
+                .cloned();
+            let next = sec
+                .providers
+                .iter()
+                .find(|p| !p.is_disabled)
+                .cloned();
+            (alive, next, sec.common_config.clone())
+        });
+
+        let err = if let Some(primary) = primary_alive {
+            gateway::engage_cli_proxy(
+                &paths,
+                cli,
+                port,
+                manifest.mode,
+                Some(primary.id),
+                Some(primary.name),
+            )
+            .err()
+        } else if let Some(next_p) = next_rec {
+            let nid = next_p.id.clone();
+            self.store.update(|store| {
+                providers::select(&mut store.tool_mut(tool).providers, &nid);
+            });
+            self.persist_store();
+            let _ = gateway::update_live_backup_from_provider(&paths, cli, &next_p, &common_config);
+            gateway::engage_cli_proxy(
+                &paths,
+                cli,
+                port,
+                manifest.mode,
+                Some(next_p.id),
+                Some(next_p.name),
+            )
+            .err()
+        } else {
+            gateway::restore_cli_direct(&paths, cli).err()
+        };
+        self.refresh_gateway_state();
+        err
+    }
+
     pub fn apply_provider(&self, tool: ToolId, id: &str) {
         let paths = self.paths();
-        let selected = {
-            let mut applied = None;
-            self.store.update(|store| {
-                let section = store.tool_mut(tool);
-                applied = providers::select(&mut section.providers, id);
-            });
-            applied
-        };
-        let Some(provider) = selected else {
+        let (provider, common_config) = self.store.with_untracked(|s| {
+            let sec = s.tool(tool);
+            let p = sec.providers.iter().find(|p| p.id == id).cloned();
+            (p, sec.common_config.clone())
+        });
+        let Some(provider) = provider else {
             return;
         };
 
@@ -2983,6 +3625,7 @@ impl AppStore {
             && let Some(manifest) = gateway::CliProxyManifest::read(&paths, cli)
             && manifest.enabled
         {
+            let _ = gateway::update_live_backup_from_provider(&paths, cli, &provider, &common_config);
             let port = self
                 .gateway_handle
                 .with(|h| h.as_ref().map(|x| x.status().port))
@@ -2997,6 +3640,10 @@ impl AppStore {
             );
             match res {
                 Ok(_) => {
+                    self.store.update(|store| {
+                        let section = store.tool_mut(tool);
+                        providers::select(&mut section.providers, id);
+                    });
                     self.persist_store();
                     self.refresh_gateway_state();
                     let name = provider.name;
@@ -3011,9 +3658,6 @@ impl AppStore {
             return;
         }
 
-        let common_config = self
-            .store
-            .with_untracked(|s| s.tool(tool).common_config.clone());
         let adapter = adapters::adapter_for(tool);
         let ctx = ApplyCtx {
             paths: &paths,
@@ -3024,6 +3668,10 @@ impl AppStore {
         };
         match adapter.apply(&ctx) {
             Ok(_) => {
+                self.store.update(|store| {
+                    let section = store.tool_mut(tool);
+                    providers::select(&mut section.providers, id);
+                });
                 self.persist_store();
                 let name = provider.name;
                 let msg = self.raw(&format!("已切换：{name}"), &format!("Applied: {name}"));
@@ -3039,8 +3687,49 @@ impl AppStore {
         self.store.update(|store| {
             let section = store.tool_mut(tool);
             if let Some(orig) = section.providers.iter().find(|p| p.id == id).cloned() {
-                let mut copy = ProviderRecord::new(format!("{} (Copy)", orig.name), orig.category);
-                copy.settings_config = orig.settings_config;
+                let copy_cat = if orig.category == "official" {
+                    "custom".to_owned()
+                } else {
+                    orig.category.clone()
+                };
+                let mut copy = ProviderRecord::new(format!("{} (Copy)", orig.name), copy_cat);
+                copy.settings_config = orig.settings_config.clone();
+                let prefix = match tool {
+                    ToolId::Pi => Some("pi:"),
+                    ToolId::OpenCode => Some("opencode:"),
+                    ToolId::OpenClaw => Some("openclaw:"),
+                    ToolId::Mcode => Some("mcode:"),
+                    ToolId::Hermes => Some("hermes:"),
+                    ToolId::Dsh => Some("dsh:"),
+                    ToolId::ClaudeDesktop => Some("cd:"),
+                    _ => None,
+                };
+                if let Some(pfx) = prefix {
+                    let base_key = provider_key_for(&orig);
+                    let base_slug = slugify_provider_key(base_key.strip_prefix(pfx).unwrap_or(&base_key));
+                    let mut new_key = format!("{base_slug}-copy");
+                    let mut n = 2usize;
+                    while section.providers.iter().any(|p| {
+                        p.id == format!("{pfx}{new_key}") || provider_key_for(p) == new_key
+                    }) {
+                        new_key = format!("{base_slug}-copy-{n}");
+                        n += 1;
+                    }
+                    copy.id = format!("{pfx}{new_key}");
+                    if let Ok(mut val) = serde_json::from_str::<Value>(&copy.settings_config)
+                        && let Some(obj) = val.as_object_mut()
+                    {
+                        obj.insert("_providerKey".into(), Value::String(new_key));
+                        if obj.contains_key("name") {
+                            obj.insert("name".into(), Value::String(copy.name.clone()));
+                        }
+                        if obj.contains_key("displayName") {
+                            obj.insert("displayName".into(), Value::String(copy.name.clone()));
+                        }
+                        copy.settings_config =
+                            serde_json::to_string_pretty(&val).unwrap_or(copy.settings_config);
+                    }
+                }
                 copy.meta = orig.meta;
                 copy.notes = orig.notes;
                 copy.website_url = orig.website_url;
@@ -3072,6 +3761,7 @@ impl AppStore {
         });
         if changed {
             self.persist_store();
+            self.refresh_gateway_proxy_if_needed(tool);
             self.refresh_gateway_state();
             self.show_toast(self.raw("已调整供应商顺序", "Provider order updated"), false);
         }
@@ -3094,6 +3784,7 @@ impl AppStore {
         });
         if changed {
             self.persist_store();
+            self.refresh_gateway_proxy_if_needed(tool);
             self.refresh_gateway_state();
             self.show_toast(self.raw("已调整供应商顺序", "Provider order updated"), false);
         }
@@ -3105,6 +3796,7 @@ impl AppStore {
             providers::toggle_disabled(&mut section.providers, id);
         });
         self.persist_store();
+        self.refresh_gateway_proxy_if_needed(tool);
     }
 
     /// Toggle an additive tool provider (`Pi`, `OpenCode`, `OpenClaw`, `Mcode`, `Hermes`, `Dsh`)
@@ -3635,13 +4327,21 @@ impl AppStore {
                     .as_ref()
                     .map(provider_key_for)
                     .unwrap_or_else(|| id.clone());
+                let paths = self.paths();
+                // For MCode, remove from config.yaml FIRST so defaultModel guard / lock errors
+                // abort cleanly without desyncing store.json from disk.
+                if tool == ToolId::Mcode
+                    && let Err(e) = aitoolplus_core::adapters::mcode::remove_provider(&paths, &remove_key)
+                {
+                    self.show_toast(e, true);
+                    return;
+                }
                 self.store.update(|store| {
                     providers::delete(&mut store.tool_mut(tool).providers, &id);
                 });
                 self.persist_store();
                 self.runtime_rev.update(|r| *r = r.wrapping_add(1));
 
-                let paths = self.paths();
                 match tool {
                     ToolId::Pi => {
                         let _ = aitoolplus_core::pi_runtime::remove_provider(&paths, &remove_key);
@@ -3652,12 +4352,7 @@ impl AppStore {
                             self.pi_model_settings.set(ms);
                         }
                     }
-                    ToolId::Mcode => {
-                        let _ = aitoolplus_core::adapters::mcode::remove_provider(&paths, &remove_key);
-                        if remove_key != id {
-                            let _ = aitoolplus_core::adapters::mcode::remove_provider(&paths, &id);
-                        }
-                    }
+                    ToolId::Mcode => {}
                     ToolId::OpenCode => {
                         let _ = aitoolplus_core::adapters::opencode::remove_provider(&paths, &remove_key);
                         if remove_key != id {
@@ -3691,37 +4386,16 @@ impl AppStore {
                     }
                     ToolId::ClaudeDesktop => {
                         let cd = aitoolplus_core::claude_desktop::ClaudeDesktopPaths::from_paths(&paths);
-                        let _ = aitoolplus_core::claude_desktop::remove_provider(&cd, &remove_key);
+                        let cd_key = deleted_rec
+                            .as_ref()
+                            .map(aitoolplus_core::claude_desktop::profile_key_for)
+                            .unwrap_or(remove_key);
+                        let _ = aitoolplus_core::claude_desktop::remove_provider(&cd, &cd_key);
                     }
                     _ => {}
                 }
 
-                let cli_key = match tool {
-                    ToolId::ClaudeCode => Some(GatewayCliKey::Claude),
-                    ToolId::Codex => Some(GatewayCliKey::Codex),
-                    _ => None,
-                };
-                if let Some(cli) = cli_key
-                    && let Some(mut manifest) = gateway::CliProxyManifest::read(&paths, cli)
-                    && manifest.enabled
-                    && manifest.primary_provider_id == id
-                {
-                    let next_id = self.store.with_untracked(|s| {
-                        s.tool(tool)
-                            .providers
-                            .iter()
-                            .find(|p| !p.is_disabled)
-                            .map(|p| p.id.clone())
-                    });
-                    if let Some(nid) = next_id {
-                        manifest.primary_provider_id = nid.clone();
-                        let _ = manifest.write(&paths);
-                        self.store.update(|store| {
-                            providers::select(&mut store.tool_mut(tool).providers, &nid);
-                        });
-                        self.persist_store();
-                    }
-                }
+                let _ = self.refresh_gateway_proxy_if_needed(tool);
                 self.refresh_gateway_state();
                 let msg = self.raw("已删除供应商", "Provider deleted");
                 self.show_toast(msg, false);
@@ -4614,5 +5288,269 @@ mod tests {
             false,
             false,
         ));
+    }
+
+    #[test]
+    fn codex_dialog_draft_writes_standard_named_table_and_migrates_custom_key() {
+        // Brand-new provider named gt-token
+        let mut draft = ProviderDialogDraft::for_new(ToolId::Codex);
+        draft.name = "gt-token".into();
+        draft.base_url = "https://gt-token.example/v1".into();
+        draft.api_key = "sk-new".into();
+        draft.model = "gpt-5.4".into();
+        draft.codex_wire_api = "responses".into();
+
+        let (settings, _) = draft.into_settings_and_meta().unwrap();
+        let rendered = settings["config"].as_str().unwrap();
+        assert!(
+            rendered.contains("[model_providers.gt-token]"),
+            "expected standard table header: {rendered}"
+        );
+        assert!(
+            !rendered.contains("model_providers = {"),
+            "must not emit inline table: {rendered}"
+        );
+        let doc = rendered.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["model_provider"].as_str(), Some("gt-token"));
+        assert_eq!(doc["model_providers"]["gt-token"]["name"].as_str(), Some("gt-token"));
+        assert_eq!(
+            doc["model_providers"]["gt-token"]["base_url"].as_str(),
+            Some("https://gt-token.example/v1")
+        );
+        assert_eq!(
+            doc["model_providers"]["gt-token"]["wire_api"].as_str(),
+            Some("responses")
+        );
+
+        // Editing an existing `[model_providers.custom]` record named `gt-token`
+        // preserves `model_provider = "custom"` (Codex 0.168+ session continuity)
+        // while updating name, base_url, requires_openai_auth, and experimental_bearer_token.
+        let mut rec = ProviderRecord::new("gt-token", "custom");
+        rec.settings_config = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-old" },
+            "config": "model_provider = \"custom\"\nmodel = \"gpt-5.3\"\n\n[model_providers.custom]\nname = \"gt-token\"\nbase_url = \"https://old.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\nexperimental_bearer_token = \"sk-old\"\n"
+        })
+        .to_string();
+
+        let mut edit_draft = ProviderDialogDraft::from_record(ToolId::Codex, &rec);
+        edit_draft.base_url = "https://new.example/v1".into();
+        edit_draft.api_key = "sk-updated".into();
+        let (edit_settings, _) = edit_draft.into_settings_and_meta().unwrap();
+        let edit_rendered = edit_settings["config"].as_str().unwrap();
+        assert!(
+            edit_rendered.contains("[model_providers.custom]"),
+            "expected preserved [model_providers.custom] table: {edit_rendered}"
+        );
+        let edit_doc = edit_rendered.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(edit_doc["model_provider"].as_str(), Some("custom"));
+        assert_eq!(edit_doc["model_providers"]["custom"]["name"].as_str(), Some("gt-token"));
+        assert_eq!(
+            edit_doc["model_providers"]["custom"]["requires_openai_auth"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            edit_doc["model_providers"]["custom"]["experimental_bearer_token"].as_str(),
+            Some("sk-updated")
+        );
+        assert_eq!(
+            edit_doc["model_providers"]["custom"]["base_url"].as_str(),
+            Some("https://new.example/v1")
+        );
+
+        // Verify reserved IDs (`openai`, `ollama`, `lmstudio`) are suffixed `-custom`.
+        let mut reserved_draft = ProviderDialogDraft::for_new(ToolId::Codex);
+        reserved_draft.name = "openai".into();
+        reserved_draft.base_url = "https://relay.example/v1".into();
+        reserved_draft.api_key = "sk-res".into();
+        let (res_settings, res_meta) = reserved_draft.into_settings_and_meta().unwrap();
+        assert_eq!(res_meta.api_format.as_deref(), Some("openai_responses"));
+        let res_doc = res_settings["config"].as_str().unwrap().parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(res_doc["model_provider"].as_str(), Some("openai-custom"));
+        assert!(res_doc["model_providers"].get("openai").is_none());
+
+        // Verify CodexAdapter::apply accepts the serialized record cleanly
+        let tmp_root = std::env::temp_dir().join(format!(
+            "aitoolplus-codex-dialog-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = aitoolplus_core::paths::Paths::new(tmp_root.join("home"), tmp_root.join("data"));
+        let mut applied_rec = ProviderRecord::new("gt-token", "custom");
+        applied_rec.set_settings(&edit_settings);
+        let adapter = aitoolplus_core::adapters::adapter_for(ToolId::Codex);
+        let ctx = aitoolplus_core::adapters::ApplyCtx {
+            paths: &paths,
+            common_config: "",
+            provider: &applied_rec,
+            strategy: aitoolplus_core::config::MergeStrategy::default(),
+            provider_optional: false,
+        };
+        adapter.apply(&ctx).unwrap();
+        let disk_toml = std::fs::read_to_string(paths.primary_config(ToolId::Codex)).unwrap();
+        let disk_doc = disk_toml.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(disk_doc["model_providers"]["custom"]["name"].as_str(), Some("gt-token"));
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn grok_dialog_draft_updates_model_table_instead_of_root_scalars() {
+        let mut rec = ProviderRecord::new("My Grok", "custom");
+        rec.settings_config = serde_json::json!({
+            "config": "[models]\ndefault = \"grok-4\"\n\n[model.grok-4]\nname = \"My Grok\"\nmodel = \"grok-4\"\nbase_url = \"https://old.grok.example/v1\"\napi_key = \"gk-old\"\napi_backend = \"responses\"\n"
+        })
+        .to_string();
+
+        let mut draft = ProviderDialogDraft::from_record(ToolId::Grok, &rec);
+        draft.base_url = "https://new.grok.example/v1".into();
+        draft.api_key = "gk-new".into();
+        draft.model = "grok-4.1".into();
+
+        let (settings, _) = draft.into_settings_and_meta().unwrap();
+        let rendered = settings["config"].as_str().unwrap();
+        let doc = rendered.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(doc.get("base_url").is_none());
+        assert!(doc.get("api_key").is_none());
+        assert!(doc.get("model").is_some_and(|v| v.is_table_like()));
+        assert_eq!(
+            doc["model"]["grok-4"]["base_url"].as_str(),
+            Some("https://new.grok.example/v1")
+        );
+        assert_eq!(doc["model"]["grok-4"]["api_key"].as_str(), Some("gk-new"));
+        assert_eq!(doc["model"]["grok-4"]["model"].as_str(), Some("grok-4.1"));
+    }
+
+    #[test]
+    fn all_agents_dialog_roundtrip_preserves_critical_fields() {
+        // 1. Cross-cutting: vendor API presets must NOT be tagged "official"
+        for tool in [ToolId::ClaudeCode, ToolId::Codex, ToolId::Pi, ToolId::Mcode] {
+            for preset in aitoolplus_core::presets::presets_for(tool) {
+                if !preset.name.contains("Claude 官方") && preset.name != "OpenAI 官方" {
+                    assert_ne!(
+                        preset.category, "official",
+                        "preset '{}' for {tool} must not be tagged official",
+                        preset.name
+                    );
+                } else if tool == ToolId::Pi {
+                    assert_ne!(preset.category, "official", "Pi preset '{}' must be editable", preset.name);
+                }
+            }
+        }
+
+        // 2. Claude Code: subagent, User-Agent, and x-api-key preserved
+        let mut cc_rec = ProviderRecord::new("Go", "custom");
+        cc_rec.settings_config = serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://opencode.ai/zen/go",
+                "ANTHROPIC_API_KEY": "sk-xapikey"
+            }
+        })
+        .to_string();
+        let mut cc_draft = ProviderDialogDraft::from_record(ToolId::ClaudeCode, &cc_rec);
+        cc_draft.subagent_model = "claude-haiku-5-5".into();
+        cc_draft.custom_user_agent = "custom-ua/1.0".into();
+        let (cc_settings, _) = cc_draft.into_settings_and_meta().unwrap();
+        assert_eq!(cc_settings["env"]["ANTHROPIC_API_KEY"], "sk-xapikey");
+        assert!(cc_settings["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
+        assert_eq!(cc_settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "claude-haiku-5-5");
+        assert_eq!(cc_settings["env"]["USER_AGENT"], "custom-ua/1.0");
+
+        // 3. Claude Desktop: dialog fields persist directly to inferenceGateway* & inferenceModels
+        let mut cd_draft = ProviderDialogDraft::for_new(ToolId::ClaudeDesktop);
+        cd_draft.name = "My Desktop".into();
+        cd_draft.base_url = "https://desktop.example/anthropic".into();
+        cd_draft.api_key = "sk-desk".into();
+        cd_draft.sonnet_model = "claude-sonnet-4".into();
+        cd_draft.sonnet_1m = true;
+        let (cd_settings, _) = cd_draft.into_settings_and_meta().unwrap();
+        assert_eq!(cd_settings["inferenceGatewayBaseUrl"], "https://desktop.example/anthropic");
+        assert_eq!(cd_settings["inferenceGatewayApiKey"], "sk-desk");
+        assert_eq!(cd_settings["inferenceModels"][0]["prefer1m"], true);
+        assert!(cd_settings.get("env").is_none());
+
+        // 4. OpenCode: preserves cost and Anthropic thinking variant objects verbatim
+        let mut oc_rec = ProviderRecord::new("Anthro OC", "custom");
+        oc_rec.id = "opencode:anthro".into();
+        oc_rec.settings_config = serde_json::json!({
+            "_providerKey": "anthro",
+            "npm": "@ai-sdk/anthropic",
+            "name": "Anthro OC",
+            "options": { "baseURL": "https://oc.example", "apiKey": "sk-oc" },
+            "models": {
+                "claude-sonnet-4": {
+                    "name": "Sonnet 4",
+                    "cost": { "input": 3.0, "output": 15.0 },
+                    "variants": { "think": { "thinking": { "type": "enabled", "budgetTokens": 8000 } } }
+                }
+            }
+        })
+        .to_string();
+        let oc_draft = ProviderDialogDraft::from_record(ToolId::OpenCode, &oc_rec);
+        let (oc_settings, _) = oc_draft.into_settings_and_meta().unwrap();
+        assert_eq!(oc_settings["models"]["claude-sonnet-4"]["cost"]["input"], 3.0);
+        assert_eq!(
+            oc_settings["models"]["claude-sonnet-4"]["variants"]["think"]["thinking"]["budgetTokens"],
+            8000
+        );
+
+        // 5. MCode: preserves options.*, compat, and enabled: false
+        let mut mc_rec = ProviderRecord::new("MC", "custom");
+        mc_rec.id = "mcode:mc".into();
+        mc_rec.settings_config = serde_json::json!({
+            "_providerKey": "mc",
+            "name": "MC",
+            "kind": "custom",
+            "enabled": false,
+            "api": "openai-completions",
+            "options": { "baseURL": "https://mc.example/v1", "apiKey": "sk-mc", "customOpt": 42 },
+            "models": { "m1": { "name": "M1", "compat": { "supportsStore": false } } }
+        })
+        .to_string();
+        let mc_draft = ProviderDialogDraft::from_record(ToolId::Mcode, &mc_rec);
+        let (mc_settings, _) = mc_draft.into_settings_and_meta().unwrap();
+        assert_eq!(mc_settings["enabled"], false);
+        assert_eq!(mc_settings["options"]["customOpt"], 42);
+        assert_eq!(mc_settings["models"]["m1"]["compat"]["supportsStore"], false);
+
+        // 6. Hermes: max_tokens & image_input round-trip cleanly without loss
+        let mut h_draft = ProviderDialogDraft::for_new(ToolId::Hermes);
+        h_draft.name = "Hermes Relay".into();
+        h_draft.pi_provider_key = "hrelay".into();
+        h_draft.base_url = "https://h.example/v1".into();
+        h_draft.api_key = "sk-h".into();
+        let mut hm = PiModelDraft::new_default(ToolId::Hermes);
+        hm.id = "m1".into();
+        hm.max_tokens = "16384".into();
+        hm.image_input = true;
+        h_draft.pi_models = vec![hm];
+        let (h_settings, _) = h_draft.into_settings_and_meta().unwrap();
+        let mut h_rec = ProviderRecord::new("Hermes Relay", "custom");
+        h_rec.set_settings(&h_settings);
+        let h_reopened = ProviderDialogDraft::from_record(ToolId::Hermes, &h_rec);
+        assert_eq!(h_reopened.pi_models[0].max_tokens, "16384");
+        assert!(h_reopened.pi_models[0].image_input);
+
+        // 7. DSH: real schema (displayName, baseURL, apiKeyEnv, models array, reasoningEffort)
+        let mut d_draft = ProviderDialogDraft::for_new(ToolId::Dsh);
+        d_draft.name = "DSH Test".into();
+        d_draft.pi_provider_key = "dsh-test".into();
+        d_draft.base_url = "https://dsh.example/v1".into();
+        d_draft.api_key = "sk-dsh".into();
+        d_draft.codex_reasoning_effort = "high".into();
+        let mut dm = PiModelDraft::new_default(ToolId::Dsh);
+        dm.id = "deepseek-chat".into();
+        dm.context_window = "64000".into();
+        d_draft.pi_models = vec![dm];
+        let (d_settings, _) = d_draft.into_settings_and_meta().unwrap();
+        assert_eq!(d_settings["displayName"], "DSH Test");
+        assert_eq!(d_settings["baseURL"], "https://dsh.example/v1");
+        assert_eq!(d_settings["apiKeyEnv"], "DSH_DSH_TEST_API_KEY");
+        assert!(d_settings["models"].is_array());
+        assert!(d_settings.get("options").is_none());
+        let mut d_rec = ProviderRecord::new("DSH Test", "custom");
+        d_rec.set_settings(&d_settings);
+        let d_reopened = ProviderDialogDraft::from_record(ToolId::Dsh, &d_rec);
+        assert_eq!(d_reopened.codex_reasoning_effort, "high");
     }
 }

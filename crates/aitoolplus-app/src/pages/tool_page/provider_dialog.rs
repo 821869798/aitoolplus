@@ -11,6 +11,7 @@ use aitoolplus_core::ToolId;
 use aitoolplus_core::api_hub::FetchedModel;
 use aitoolplus_core::pi_runtime;
 use aitoolplus_core::presets;
+use aitoolplus_core::providers;
 use nsh_base::{PopoverEvent, button, popover, theme};
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -858,7 +859,15 @@ pub fn provider_dialog_overlay(app: AppStore) -> impl IntoElement {
 // ---------------------------------------------------------------------------
 
 fn connection_tab(app: AppStore, tool: ToolId) -> View {
-    let official_sig = computed(move || read_draft(app, false, |x| x.category == "official"));
+    let official_sig = computed(move || {
+        providers::official_provider_id(tool).is_some()
+            && read_draft(app, false, |x| {
+                x.editing_id
+                    .as_deref()
+                    .is_some_and(|id| providers::is_official_provider(tool, id))
+                    || (x.editing_id.is_none() && x.category == "official")
+            })
+    });
 
     view()
         .w_full()
@@ -1455,15 +1464,32 @@ fn tool_protocol_controls(app: AppStore, tool: ToolId) -> View {
         }
         ToolId::Codex => {
             let mut wire_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
-            for (val, zh, en) in [
-                ("responses", "Responses（原生直连）", "Responses (Native)"),
-                ("openai_chat", "Chat Completions（需开启路由）", "Chat Completions (Routed)"),
-                ("anthropic", "Anthropic Messages", "Anthropic Messages"),
+            for (val, wire_val, api_fmt, zh, en) in [
+                ("responses", "responses", "openai_responses", "Responses（原生直连）", "Responses (Native)"),
+                ("openai_chat", "chat", "openai", "Chat Completions（需开启路由）", "Chat Completions (Routed)"),
+                ("anthropic", "responses", "anthropic", "Anthropic Messages", "Anthropic Messages"),
             ] {
                 wire_row = wire_row.child(ui::app_pill_button(
                     move || app.raw(zh, en),
-                    move || read_draft(app, false, |x| x.codex_wire_api == val),
-                    move || update_draft(app, |x| x.codex_wire_api = val.to_owned()),
+                    move || {
+                        read_draft(app, false, |x| match val {
+                            "openai_chat" => {
+                                x.api_format == "openai" || x.codex_wire_api == "chat"
+                            }
+                            "anthropic" => x.api_format == "anthropic",
+                            _ => {
+                                x.api_format != "openai"
+                                    && x.api_format != "anthropic"
+                                    && x.codex_wire_api != "chat"
+                            }
+                        })
+                    },
+                    move || {
+                        update_draft(app, |x| {
+                            x.codex_wire_api = wire_val.to_owned();
+                            x.api_format = api_fmt.to_owned();
+                        })
+                    },
                 ));
             }
             let mut eff_row = view().flex_row().flex_wrap().items_center().gap(px(5.0));
@@ -1496,8 +1522,20 @@ fn tool_protocol_controls(app: AppStore, tool: ToolId) -> View {
                 ))
         }
         ToolId::Dsh => {
+            let mut api_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+            for (val, label) in [
+                ("openai-completions", "OpenAI Completions"),
+                ("openai-responses", "OpenAI Responses"),
+                ("anthropic-messages", "Anthropic Messages"),
+            ] {
+                api_row = api_row.child(ui::app_pill_button(
+                    label,
+                    move || read_draft(app, false, |x| x.pi_api_format == val),
+                    move || update_draft(app, |x| x.pi_api_format = val.to_owned()),
+                ));
+            }
             let mut eff_row = view().flex_row().flex_wrap().items_center().gap(px(5.0));
-            for val in ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            for val in ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"] {
                 eff_row = eff_row.child(ui::app_pill_button(
                     val,
                     move || read_draft(app, false, |x| x.codex_reasoning_effort == val),
@@ -1509,7 +1547,7 @@ fn tool_protocol_controls(app: AppStore, tool: ToolId) -> View {
                 .gap(px(10.0))
                 .child(ui::field_group(
                     move || app.raw("API 格式", "API Format"),
-                    pi_format_pills(app, false),
+                    api_row,
                 ))
                 .child(ui::field_group(
                     move || app.raw("推理强度", "Reasoning Effort"),
@@ -1532,10 +1570,23 @@ fn tool_protocol_controls(app: AppStore, tool: ToolId) -> View {
             }
             ui::field_group(move || app.raw("API 模式 (api_mode)", "API Mode"), row)
         }
-        ToolId::OpenClaw => ui::field_group(
-            move || app.raw("API 格式", "API Format"),
-            pi_format_pills(app, false),
-        ),
+        ToolId::OpenClaw => {
+            let mut row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+            for (val, label) in [
+                ("openai-completions", "OpenAI Completions"),
+                ("openai-responses", "OpenAI Responses"),
+                ("anthropic-messages", "Anthropic Messages"),
+                ("google-generative-ai", "Google Generative AI"),
+                ("bedrock-converse-stream", "Bedrock Converse"),
+            ] {
+                row = row.child(ui::app_pill_button(
+                    label,
+                    move || read_draft(app, false, |x| x.pi_api_format == val),
+                    move || update_draft(app, |x| x.pi_api_format = val.to_owned()),
+                ));
+            }
+            ui::field_group(move || app.raw("API 格式", "API Format"), row)
+        }
         ToolId::Mcode => {
             let mut row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
             for (val, label) in [

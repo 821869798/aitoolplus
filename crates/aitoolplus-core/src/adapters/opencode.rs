@@ -119,6 +119,7 @@ pub fn remove_provider(paths: &Paths, provider_id: &str) -> Result<Vec<std::path
     }
 
     if changed {
+        backup_file(paths, ToolId::OpenCode, &path);
         write_atomic(&path, &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         Ok(vec![path])
@@ -376,13 +377,15 @@ pub fn models_catalog(paths: &Paths) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Parse JSONC (strip line/block comments outside strings).
-fn parse_jsonc(raw: &str) -> Result<Value, String> {
+/// Parse JSONC (strip line/block comments outside strings, allow trailing commas).
+pub fn parse_jsonc(raw: &str) -> Result<Value, String> {
     if raw.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
     let cleaned = strip_jsonc_comments(raw);
-    serde_json::from_str(&cleaned).map_err(|e| format!("failed to parse config: {e}"))
+    json5::from_str::<Value>(&cleaned)
+        .or_else(|_| serde_json::from_str(&cleaned))
+        .map_err(|e| format!("failed to parse config: {e}"))
 }
 
 fn strip_jsonc_comments(input: &str) -> String {
@@ -471,7 +474,10 @@ impl ToolAdapter for OpenCodeAdapter {
                 || payload.get("options").is_some()
                 || payload.get("models").is_some()
                 || payload.get("baseUrl").is_some()
-                || payload.get("base_url").is_some());
+                || payload.get("base_url").is_some()
+                || payload.get("apiKey").is_some()
+                || payload.get("api_key").is_some()
+                || payload.get("name").is_some());
         if is_single_provider {
             if let Some(obj) = merged.as_object_mut() {
                 if !obj.contains_key("$schema") {
@@ -604,9 +610,6 @@ impl ToolAdapter for OpenCodeAdapter {
             let new_ids = opencode_provider_model_ids(&provider_entry);
             if let Some(providers) = merged.get_mut("provider").and_then(Value::as_object_mut) {
                 providers.insert(provider_key.clone(), provider_entry);
-            }
-            if let Some(legacy_providers) = merged.get_mut("providers").and_then(Value::as_object_mut) {
-                legacy_providers.remove(&provider_key);
             }
             if let Some(obj) = merged.as_object_mut() {
                 for (top_key, fallback_on_delete) in [("model", true), ("small_model", false)] {
@@ -749,6 +752,7 @@ mod tests {
         .unwrap();
 
         let mut p = ProviderRecord::new("Custom", "custom");
+        p.id = "opencode:anthropic".into();
         p.set_settings(&json!({
             "provider": "anthropic",
             "apiKey": "sk-1",
@@ -760,10 +764,13 @@ mod tests {
         let v: Value =
             serde_json::from_str(&std::fs::read_to_string(root.join("opencode.json")).unwrap())
                 .unwrap();
-        // provider payload landed
-        assert_eq!(v["apiKey"], "sk-1");
-        assert_eq!(v["model"], "anthropic/claude-sonnet-4");
-        assert_eq!(v["small_model"], "anthropic/claude-haiku");
+        // Single-provider payload is nested under provider.<key> (no root apiKey pollution)
+        assert!(v.get("apiKey").is_none());
+        assert_eq!(v["provider"]["anthropic"]["options"]["apiKey"], "sk-1");
+        assert_eq!(
+            v["provider"]["anthropic"]["models"]["claude-sonnet-4"]["name"],
+            "claude-sonnet-4"
+        );
         // unknown sections survive
         assert_eq!(v["agents"]["coder"]["mode"], "primary");
         assert_eq!(v["tools"]["web"], true);

@@ -154,10 +154,47 @@ fn write_json_atomic(path: &PathBuf, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Canonical profile key for Claude Desktop `configLibrary/<key>.json`.
+pub fn profile_key_for(record: &ProviderRecord) -> String {
+    if let Some(pk) = record
+        .settings()
+        .get("_providerKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return pk.to_string();
+    }
+    if let Some(stripped) = record.id.strip_prefix("cd:") {
+        let s = stripped.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    let key: String = record
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = key.trim_matches('-').to_lowercase();
+    if trimmed.is_empty() {
+        record.id.clone()
+    } else {
+        trimmed
+    }
+}
+
 /// Build a canonical Claude Desktop 3P profile object from stored provider settings.
 fn normalize_3p_profile(raw: &Value, display_name: &str) -> Value {
     let mut obj = raw.as_object().cloned().unwrap_or_default();
-    let env = obj.get("env").cloned();
+    let env = obj.remove("env");
+    obj.remove("_providerKey");
 
     let base_url = obj
         .get("inferenceGatewayBaseUrl")
@@ -231,6 +268,7 @@ fn normalize_3p_profile(raw: &Value, display_name: &str) -> Value {
                             }
                             if is_1m {
                                 entry.insert("supports1m".into(), Value::Bool(true));
+                                entry.insert("prefer1m".into(), Value::Bool(true));
                             }
                             models.push(Value::Object(entry));
                         } else {
@@ -240,7 +278,19 @@ fn normalize_3p_profile(raw: &Value, display_name: &str) -> Value {
                 }
             }
         }
-        obj.insert("inferenceModels".into(), Value::Array(models));
+        if !models.is_empty() {
+            obj.insert("inferenceModels".into(), Value::Array(models));
+        } else {
+            obj.remove("inferenceModels");
+        }
+    } else if let Some(arr) = obj.get_mut("inferenceModels").and_then(Value::as_array_mut) {
+        for item in arr.iter_mut() {
+            if let Some(mobj) = item.as_object_mut()
+                && mobj.get("supports1m").and_then(Value::as_bool) == Some(true)
+            {
+                mobj.entry("prefer1m").or_insert_with(|| Value::Bool(true));
+            }
+        }
     }
     Value::Object(obj)
 }
@@ -386,6 +436,14 @@ pub fn restore_official(paths: &ClaudeDesktopPaths) -> Result<Vec<PathBuf>, Stri
         if let Some(obj) = live.as_object_mut() {
             for key in GATEWAY_KEYS {
                 obj.remove(key);
+            }
+            if let Some(ent) = obj.get_mut("enterpriseConfig").and_then(Value::as_object_mut) {
+                for key in GATEWAY_KEYS {
+                    ent.remove(key);
+                }
+                if ent.is_empty() {
+                    obj.remove("enterpriseConfig");
+                }
             }
             obj.insert("deploymentMode".into(), Value::String("1p".into()));
         }

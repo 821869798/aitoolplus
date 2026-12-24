@@ -26,6 +26,8 @@ pub struct GatewayRouteTarget {
     pub fable_model: Option<String>,
     pub target_protocol: AiProtocol,
     pub custom_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub custom_user_agent: Option<String>,
     pub model_rewrites: Vec<(String, String)>,
     pub timeout_seconds: u64,
 }
@@ -91,6 +93,33 @@ impl GatewayRouteTarget {
                     .and_then(Value::as_str)
                     .map(|s| crate::gateway::forwarder::strip_one_m_marker(s).to_string());
             }
+        } else if cli_key == GatewayCliKey::Codex {
+            let toml_model = settings
+                .get("config")
+                .or_else(|| settings.get("toml"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<toml_edit::DocumentMut>().ok())
+                .and_then(|doc| {
+                    doc.get("model")
+                        .and_then(toml_edit::Item::as_str)
+                        .or_else(|| {
+                            doc.get("chat")
+                                .and_then(toml_edit::Item::as_table_like)
+                                .and_then(|t| t.get("model"))
+                                .and_then(toml_edit::Item::as_str)
+                        })
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| crate::gateway::forwarder::strip_one_m_marker(s).to_string())
+                });
+            default_model = toml_model.or_else(|| {
+                settings
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| crate::gateway::forwarder::strip_one_m_marker(s).to_string())
+            });
         } else {
             default_model = settings.get("model")
                 .and_then(Value::as_str)
@@ -132,22 +161,51 @@ impl GatewayRouteTarget {
         };
 
         // Determine target protocol
-        let target_protocol = if let Some(meta) = &record.meta {
-            if let Some(format) = meta.get("apiFormat").or_else(|| meta.get("api_format")).and_then(Value::as_str) {
-                AiProtocol::from_api_format(format).unwrap_or_else(|| default_protocol_for_cli(cli_key))
-            } else if base_url.contains("/anthropic") {
-                AiProtocol::AnthropicMessages
-            } else if base_url.contains("v1/chat") || base_url.contains("chat/completions") {
-                AiProtocol::OpenAiChat
-            } else {
-                default_protocol_for_cli(cli_key)
-            }
+        let codex_wire_api_is_chat = if cli_key == GatewayCliKey::Codex {
+            settings
+                .get("wire_api")
+                .and_then(Value::as_str)
+                .is_some_and(|w| matches!(w.trim().to_ascii_lowercase().as_str(), "chat" | "openai_chat"))
+                || settings
+                    .get("config")
+                    .or_else(|| settings.get("toml"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<toml_edit::DocumentMut>().ok())
+                    .is_some_and(|doc| {
+                        let active = doc
+                            .get("model_provider")
+                            .and_then(toml_edit::Item::as_str)
+                            .map(str::trim);
+                        doc.get("model_providers")
+                            .and_then(toml_edit::Item::as_table_like)
+                            .and_then(|mp| {
+                                active
+                                    .and_then(|a| mp.get(a))
+                                    .or_else(|| mp.iter().next().map(|(_, v)| v))
+                            })
+                            .and_then(toml_edit::Item::as_table_like)
+                            .and_then(|t| t.get("wire_api"))
+                            .and_then(toml_edit::Item::as_str)
+                            .is_some_and(|w| matches!(w.trim().to_ascii_lowercase().as_str(), "chat" | "openai_chat"))
+                    })
+        } else {
+            false
+        };
+        let fallback_protocol = if codex_wire_api_is_chat {
+            AiProtocol::OpenAiChat
         } else if base_url.contains("/anthropic") {
             AiProtocol::AnthropicMessages
         } else if base_url.contains("v1/chat") || base_url.contains("chat/completions") {
             AiProtocol::OpenAiChat
         } else {
             default_protocol_for_cli(cli_key)
+        };
+        let target_protocol = if let Some(meta) = &record.meta
+            && let Some(format) = meta.get("apiFormat").or_else(|| meta.get("api_format")).and_then(Value::as_str)
+        {
+            AiProtocol::from_api_format(format).unwrap_or(fallback_protocol)
+        } else {
+            fallback_protocol
         };
 
         // Extract custom headers
@@ -161,6 +219,32 @@ impl GatewayRouteTarget {
                 }
             }
         }
+
+        // Extract custom User-Agent (meta takes precedence over Claude env USER_AGENT)
+        let custom_user_agent = record
+            .meta
+            .as_ref()
+            .and_then(|meta| {
+                meta.get("custom_user_agent")
+                    .or_else(|| meta.get("customUserAgent"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                if cli_key == GatewayCliKey::Claude {
+                    settings
+                        .get("env")
+                        .and_then(|e| e.get("USER_AGENT"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            });
 
         // Extract model rewrites
         let mut model_rewrites = Vec::new();
@@ -187,6 +271,7 @@ impl GatewayRouteTarget {
             fable_model,
             target_protocol,
             custom_headers,
+            custom_user_agent,
             model_rewrites,
             timeout_seconds: 60,
         })
@@ -213,13 +298,15 @@ pub fn cli_to_tool_id(cli: GatewayCliKey) -> ToolId {
 pub struct GatewayRouter;
 
 impl GatewayRouter {
-    /// Resolve candidate route targets for a CLI tool, in prioritized failover order.
-    pub fn resolve_candidates(
+    /// Resolve enabled provider records for a CLI tool in canonical prioritized order.
+    /// Used by both HTTP request routing and Codex Aggregate catalog generation so
+    /// colliding sanitized prefixes always map deterministically.
+    pub fn resolve_ordered_providers(
         paths: &Paths,
         cli_key: GatewayCliKey,
         mode: GatewayProxyMode,
         explicit_primary_id: Option<&str>,
-    ) -> Vec<GatewayRouteTarget> {
+    ) -> Vec<ProviderRecord> {
         let tool_id = cli_to_tool_id(cli_key);
         let store_handle = crate::store::StoreHandle::open(paths).ok();
         let tool_store = store_handle
@@ -253,6 +340,16 @@ impl GatewayRouter {
         }
 
         available
+    }
+
+    /// Resolve candidate route targets for a CLI tool, in prioritized failover order.
+    pub fn resolve_candidates(
+        paths: &Paths,
+        cli_key: GatewayCliKey,
+        mode: GatewayProxyMode,
+        explicit_primary_id: Option<&str>,
+    ) -> Vec<GatewayRouteTarget> {
+        Self::resolve_ordered_providers(paths, cli_key, mode, explicit_primary_id)
             .iter()
             .filter_map(|r| GatewayRouteTarget::from_provider(r, cli_key))
             .collect()
