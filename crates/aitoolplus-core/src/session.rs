@@ -4219,6 +4219,64 @@ pub fn delete_sessions_batch(sessions: &[SessionMeta]) -> (usize, usize) {
     (deleted, failed)
 }
 
+/// Delete a session using `paths` so multi-artifact runtimes like Antigravity
+/// remove every associated file (`brain/<id>`, `conversations/*.db|.pb`, `annotations/*.pbtxt`)
+/// alongside any toolbox-owned `toolbox-title.txt` sidecar.
+pub fn delete_session_with_paths(paths: &Paths, meta: &SessionMeta) -> Result<(), String> {
+    if meta.provider_id == "antigravity" || meta.provider_id.starts_with("antigravity:") {
+        let source = meta
+            .provider_id
+            .strip_prefix("antigravity:")
+            .unwrap_or("app")
+            .to_string();
+        let ag_meta = crate::antigravity::AntigravitySessionMeta {
+            session_id: meta.session_id.clone(),
+            source,
+            title: meta.title.clone().unwrap_or_default(),
+            preview: meta.summary.clone().unwrap_or_default(),
+            project_dir: meta.project_dir.clone(),
+            last_active_at: meta.last_active_at,
+            step_count: 0,
+            source_path: meta.source_path.clone(),
+            resume_command: meta.resume_command.clone(),
+        };
+        crate::antigravity::delete_antigravity_session(&paths.home, &ag_meta)?;
+        let sp = PathBuf::from(&meta.source_path);
+        let sidecar = if sp.is_dir() {
+            sp.join("toolbox-title.txt")
+        } else {
+            sp.with_extension("toolbox-title.txt")
+        };
+        if sidecar.is_file() {
+            let _ = std::fs::remove_file(&sidecar);
+        }
+        if sp.is_dir() {
+            let _ = std::fs::remove_dir_all(&sp);
+        } else if sp.is_file() {
+            let _ = std::fs::remove_file(&sp);
+        }
+        return Ok(());
+    }
+    delete_session(meta)
+}
+
+/// Delete multiple sessions using `paths` (handling multi-artifact Antigravity sessions)
+/// and invalidate the session cache when at least one succeeds.
+pub fn delete_sessions_batch_with_paths(paths: &Paths, sessions: &[SessionMeta]) -> (usize, usize) {
+    let mut deleted = 0usize;
+    let mut failed = 0usize;
+    for meta in sessions {
+        match delete_session_with_paths(paths, meta) {
+            Ok(()) => deleted += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    if deleted > 0 {
+        invalidate_cache();
+    }
+    (deleted, failed)
+}
+
 /// Rename: write a `title` into the sidecar `<file>.title` (toolbox-owned
 /// metadata that doesn't disturb tool runtimes); the list scan merges it.
 pub fn rename_session(meta: &SessionMeta, title: &str) -> Result<(), String> {
@@ -5028,6 +5086,77 @@ mod tests {
         assert_eq!(mc_msgs[0].content, "hello mcode");
         assert_eq!(mc_msgs[1].content, "mcode answer");
         assert!(delete_session(&mc[0]).is_err());
+    }
+
+    #[test]
+    fn delete_session_with_paths_cleans_all_antigravity_artifacts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"), tmp.path().join("data"));
+        let gemini = paths.home.join(".gemini");
+
+        // CLI session: brain/<id> + conversations/<id>.db + sidecar
+        let cli_id = "ag-cli-1234";
+        let cli_brain = gemini.join("antigravity-cli").join("brain").join(cli_id);
+        let cli_conv = gemini
+            .join("antigravity-cli")
+            .join("conversations")
+            .join(format!("{cli_id}.db"));
+        std::fs::create_dir_all(&cli_brain).unwrap();
+        std::fs::create_dir_all(cli_conv.parent().unwrap()).unwrap();
+        std::fs::write(cli_brain.join("note.md"), "cli").unwrap();
+        std::fs::write(&cli_conv, b"db").unwrap();
+        let cli_meta = SessionMeta {
+            provider_id: "antigravity:cli".into(),
+            session_id: cli_id.into(),
+            title: Some("CLI".into()),
+            summary: None,
+            project_dir: None,
+            created_at: Some(1_000),
+            last_active_at: Some(1_000),
+            source_path: cli_conv.to_string_lossy().into_owned(),
+            resume_command: None,
+        };
+        rename_session(&cli_meta, "Renamed CLI").unwrap();
+        assert_eq!(sidecar_title(&cli_meta).as_deref(), Some("Renamed CLI"));
+        delete_session_with_paths(&paths, &cli_meta).unwrap();
+        assert!(!cli_brain.exists());
+        assert!(!cli_conv.exists());
+        assert!(!cli_conv.with_extension("toolbox-title.txt").exists());
+
+        // App session: brain/<id> + conversations/<id>.pb + annotations/<id>.pbtxt + sidecar
+        let app_id = "ag-app-5678";
+        let app_brain = gemini.join("antigravity").join("brain").join(app_id);
+        let app_conv = gemini
+            .join("antigravity")
+            .join("conversations")
+            .join(format!("{app_id}.pb"));
+        let app_annot = gemini
+            .join("antigravity")
+            .join("annotations")
+            .join(format!("{app_id}.pbtxt"));
+        std::fs::create_dir_all(&app_brain).unwrap();
+        std::fs::create_dir_all(app_conv.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(app_annot.parent().unwrap()).unwrap();
+        std::fs::write(app_brain.join("task.md"), "app").unwrap();
+        std::fs::write(&app_conv, b"pb").unwrap();
+        std::fs::write(&app_annot, b"pbtxt").unwrap();
+        let app_meta = SessionMeta {
+            provider_id: "antigravity:app".into(),
+            session_id: app_id.into(),
+            title: Some("App".into()),
+            summary: None,
+            project_dir: None,
+            created_at: Some(2_000),
+            last_active_at: Some(2_000),
+            source_path: app_conv.to_string_lossy().into_owned(),
+            resume_command: None,
+        };
+        rename_session(&app_meta, "Renamed App").unwrap();
+        delete_session_with_paths(&paths, &app_meta).unwrap();
+        assert!(!app_brain.exists());
+        assert!(!app_conv.exists());
+        assert!(!app_annot.exists());
+        assert!(!app_conv.with_extension("toolbox-title.txt").exists());
     }
 }
 

@@ -110,20 +110,7 @@ impl AppStore {
     }
 
     pub fn load_antigravity_sessions(&self) {
-        if self.ag_sessions_loading.get_untracked() {
-            return;
-        }
-        self.ag_sessions_loading.set(true);
-        let paths = self.paths();
-        let list_sig = self.ag_sessions;
-        let loading_sig = self.ag_sessions_loading;
-        self.spawn_app(async move {
-            let res = blocking(move || antigravity::scan_antigravity_sessions(&paths.home, 200)).await;
-            if let Ok(list) = res {
-                list_sig.set(list);
-            }
-            loading_sig.set(false);
-        });
+        self.load_sessions(crate::store::SessionScope::Antigravity);
     }
 
     pub fn refresh_antigravity_account(&self, id: String) {
@@ -891,23 +878,6 @@ impl AppStore {
                 }
                 Ok(Err(e)) => app.show_toast(e, true),
                 Err(e) => app.show_toast(format!("{e}"), true),
-            }
-        });
-    }
-
-    pub fn cleanup_antigravity_sessions(&self, stale: Vec<SessionMeta>) {
-        let app = *self;
-        self.spawn_app(async move {
-            let res = blocking(move || aitoolplus_core::session::delete_sessions_batch(&stale)).await;
-            if let Ok((ok, fail)) = res {
-                app.show_toast(
-                    app.raw(
-                        &format!("已清理 {ok} 个旧会话，失败 {fail} 个"),
-                        &format!("Cleaned {ok} old sessions, {fail} failed"),
-                    ),
-                    fail > 0 && ok == 0,
-                );
-                app.load_antigravity_sessions();
             }
         });
     }
@@ -1876,6 +1846,10 @@ impl AppStore {
     // -----------------------------------------------------------------------
 
     pub fn load_tool_sessions(&self, tool: ToolId) {
+        self.load_sessions(crate::store::SessionScope::Tool(tool));
+    }
+
+    pub fn load_sessions(&self, scope: crate::store::SessionScope) {
         let seq = self.tool_sessions_gen.with(|v| {
             *v = v.wrapping_add(1);
             *v
@@ -1889,7 +1863,17 @@ impl AppStore {
         self.spawn_app(async move {
             let paths_for_idx = paths.clone();
             let res = blocking(move || {
-                let mut list = session::scan_sessions(&paths, tool, 300);
+                let mut list: Vec<SessionMeta> = match scope {
+                    crate::store::SessionScope::Tool(tool) => {
+                        session::scan_sessions(&paths, tool, 300)
+                    }
+                    crate::store::SessionScope::Antigravity => {
+                        antigravity::scan_antigravity_sessions(&paths.home, 300)
+                            .into_iter()
+                            .map(SessionMeta::from)
+                            .collect()
+                    }
+                };
                 for m in &mut list {
                     if let Some(st) = session::sidecar_title(m) {
                         m.title = Some(st);
@@ -1902,15 +1886,15 @@ impl AppStore {
             if is_latest {
                 if let Ok(list) = res {
                     let list_for_idx = list.clone();
-                    sig.set(Some((tool, list)));
+                    sig.set(Some((scope, list)));
                     loading_sig.set(false);
                     // Sync FTS5 content search index asynchronously so the 461 MB index never blocks rendering.
                     app.spawn_app(async move {
                         let _ = blocking(move || {
-                            let scope = [tool.key().to_owned()];
+                            let scopes = scope.search_scopes();
                             let _ = session_search::sync_sessions_with_progress(
                                 &paths_for_idx,
-                                &scope,
+                                &scopes,
                                 &list_for_idx,
                                 |_, _| {},
                             );
@@ -1925,6 +1909,10 @@ impl AppStore {
     }
 
     pub fn search_tool_sessions(&self, tool: ToolId, query: String) {
+        self.search_sessions(crate::store::SessionScope::Tool(tool), query);
+    }
+
+    pub fn search_sessions(&self, scope: crate::store::SessionScope, query: String) {
         self.session_search_query.set(query.clone());
         let seq = self.session_search_seq.with(|v| {
             *v = v.wrapping_add(1);
@@ -1939,9 +1927,9 @@ impl AppStore {
         let seq_store = self.session_search_seq;
         let q = query.trim().to_owned();
         self.spawn_app(async move {
-            let scope = [tool.key().to_owned()];
+            let scopes = scope.search_scopes();
             let res = blocking(move || {
-                session_search::search_sessions_content(&paths, Some(&scope), &q, 50)
+                session_search::search_sessions_content(&paths, Some(&scopes), &q, 50)
             })
             .await;
             if seq_store.with(|v| *v) != seq {
@@ -2046,9 +2034,9 @@ impl AppStore {
         match session::rename_session(&meta, title.trim()) {
             Ok(()) => {
                 self.show_toast(self.raw("会话已重命名", "Session renamed"), false);
-                if let Some((tool, _)) = self.tool_sessions.get_untracked() {
+                if let Some((scope, _)) = self.tool_sessions.get_untracked() {
                     session::invalidate_cache();
-                    self.load_tool_sessions(tool);
+                    self.load_sessions(scope);
                 }
             }
             Err(e) => self.show_toast(e, true),
@@ -2059,7 +2047,7 @@ impl AppStore {
         let paths = self.paths();
         let deleted_path = meta.source_path.clone();
         let deleted_provider = meta.provider_id.clone();
-        match session::delete_session(&meta) {
+        match session::delete_session_with_paths(&paths, &meta) {
             Ok(()) => {
                 session::invalidate_cache();
                 session_search::forget_indexed_sources(
@@ -2073,40 +2061,133 @@ impl AppStore {
                     self.close_session_detail();
                 }
                 self.show_toast(self.raw("会话已删除", "Session deleted"), false);
-                if meta.provider_id == "antigravity" {
+                if let Some((scope, _)) = self.tool_sessions.get_untracked() {
+                    self.load_sessions(scope);
+                } else if meta.provider_id == "antigravity"
+                    || meta.provider_id.starts_with("antigravity:")
+                {
                     self.load_antigravity_sessions();
-                } else if let Some((tool, _)) = self.tool_sessions.get_untracked() {
-                    self.load_tool_sessions(tool);
                 }
             }
             Err(e) => self.show_toast(e, true),
         }
     }
 
-    pub fn cleanup_stale_sessions(&self, tool: ToolId, days: u64) {
+    pub fn open_session_cleanup_modal(&self, scope: crate::store::SessionScope) {
+        let seq = self.session_cleanup_gen.with(|v| {
+            *v = v.wrapping_add(1);
+            *v
+        });
+        self.session_cleanup_candidates.set(None);
+        self.session_cleanup_scanning.set(true);
+        self.session_cleanup_modal.set(Some("30".into()));
+
         let paths = self.paths();
-        let list = self
-            .tool_sessions
-            .with_untracked(|o| o.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
-        let stale = session::filter_stale_sessions(&list, days as u32, chrono::Utc::now().timestamp_millis());
+        let candidates_sig = self.session_cleanup_candidates;
+        let scanning_sig = self.session_cleanup_scanning;
+        let modal_sig = self.session_cleanup_modal;
+        let gen_store = self.session_cleanup_gen;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let mut list: Vec<SessionMeta> = match scope {
+                    crate::store::SessionScope::Tool(tool) => {
+                        session::scan_all_sessions(&paths, tool)
+                    }
+                    crate::store::SessionScope::Antigravity => {
+                        antigravity::scan_antigravity_sessions(&paths.home, usize::MAX)
+                            .into_iter()
+                            .map(SessionMeta::from)
+                            .collect()
+                    }
+                };
+                for m in &mut list {
+                    if let Some(st) = session::sidecar_title(m) {
+                        m.title = Some(st);
+                    }
+                }
+                list
+            })
+            .await;
+            let is_latest = gen_store.with(|v| *v) == seq;
+            if is_latest {
+                if modal_sig.with_untracked(Option::is_some)
+                    && let Ok(list) = res
+                {
+                    candidates_sig.set(Some((scope, list)));
+                }
+                scanning_sig.set(false);
+            }
+        });
+    }
+
+    pub fn close_session_cleanup_modal(&self) {
+        self.session_cleanup_gen.with(|v| {
+            *v = v.wrapping_add(1);
+        });
+        self.session_cleanup_modal.set(None);
+        self.session_cleanup_scanning.set(false);
+        self.session_cleanup_candidates.set(None);
+    }
+
+    pub fn cleanup_stale_sessions(&self, scope: crate::store::SessionScope, days: u64) {
+        let paths = self.paths();
+        let source_filter = self.session_source_filter.get_untracked();
+        let list: Vec<SessionMeta> = self
+            .session_cleanup_candidates
+            .with_untracked(|o| {
+                o.as_ref()
+                    .filter(|(sc, _)| *sc == scope)
+                    .map(|(_, v)| v.clone())
+            })
+            .unwrap_or_else(|| {
+                self.tool_sessions.with_untracked(|o| {
+                    o.as_ref()
+                        .filter(|(sc, _)| *sc == scope)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                })
+            })
+            .into_iter()
+            .filter(|m| source_filter.as_deref().is_none_or(|f| m.provider_id == f))
+            .collect();
+        let stale = session::filter_stale_sessions(
+            &list,
+            days as u32,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        self.close_session_cleanup_modal();
+        if stale.is_empty() {
+            return;
+        }
         let forget: Vec<(String, String)> = stale
             .iter()
             .map(|m| (m.provider_id.clone(), m.source_path.clone()))
             .collect();
-        let (ok, fail) = session::delete_sessions_batch(&stale);
-        session::invalidate_cache();
-        if !forget.is_empty() {
-            session_search::forget_indexed_sources(&paths, &forget);
-        }
-        self.session_cleanup_modal.set(None);
-        self.show_toast(
-            self.raw(
-                &format!("已清理 {ok} 个会话（失败 {fail}）"),
-                &format!("Cleaned {ok} sessions ({fail} failed)"),
-            ),
-            fail > 0 && ok == 0,
-        );
-        self.load_tool_sessions(tool);
+        self.tool_sessions_loading.set(true);
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || {
+                let (ok, fail) = session::delete_sessions_batch_with_paths(&paths, &stale);
+                session::invalidate_cache();
+                if !forget.is_empty() {
+                    session_search::forget_indexed_sources(&paths, &forget);
+                }
+                (ok, fail)
+            })
+            .await;
+            if let Ok((ok, fail)) = res {
+                app.show_toast(
+                    app.raw(
+                        &format!("已清理 {ok} 个会话（失败 {fail}）"),
+                        &format!("Cleaned {ok} sessions ({fail} failed)"),
+                    ),
+                    fail > 0 && ok == 0,
+                );
+                app.load_sessions(scope);
+            } else {
+                app.tool_sessions_loading.set(false);
+            }
+        });
     }
 
     pub fn export_session_markdown(&self, meta: SessionMeta) {

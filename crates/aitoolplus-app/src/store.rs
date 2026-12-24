@@ -16,7 +16,7 @@ pub fn next_row_uid() -> u64 {
 use aitoolplus_core::ToolId;
 use aitoolplus_core::adapters::{self, ApplyCtx};
 use aitoolplus_core::antigravity::{
-    AntigravityAccount, AntigravitySessionMeta, AntigravityStore, DeviceProfile, OAuthServerSession,
+    AntigravityAccount, AntigravityStore, DeviceProfile, OAuthServerSession,
 };
 use aitoolplus_core::api_hub::{self, ConnectivityResult, FetchedModel};
 use aitoolplus_core::config::MergeStrategy;
@@ -2056,7 +2056,6 @@ pub enum ConfirmAction {
     DeleteMcpServer(String),
     DeleteSkill(String),
     DeleteSession(SessionMeta),
-    CleanupAntigravitySessions(Vec<SessionMeta>),
     DeletePricing(String),
     RebuildCodexUsage,
     DeleteBackupFile(PathBuf),
@@ -2100,12 +2099,60 @@ pub enum AntigravityQuotaWindow {
     Weekly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AntigravitySessionFilter {
-    #[default]
-    All,
-    Cli,
-    App,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionScope {
+    Tool(ToolId),
+    Antigravity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionSourceFilter {
+    pub value: Option<&'static str>,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub icon: Option<&'static str>,
+}
+
+impl SessionScope {
+    pub fn tool_id(self) -> Option<ToolId> {
+        match self {
+            Self::Tool(t) => Some(t),
+            Self::Antigravity => None,
+        }
+    }
+
+    pub fn search_scopes(self) -> Vec<String> {
+        match self {
+            Self::Tool(t) => vec![t.key().to_owned()],
+            Self::Antigravity => vec!["antigravity:cli".to_owned(), "antigravity:app".to_owned()],
+        }
+    }
+
+    pub fn source_filters(self) -> &'static [SessionSourceFilter] {
+        match self {
+            Self::Antigravity => &[
+                SessionSourceFilter {
+                    value: None,
+                    label_zh: "全部",
+                    label_en: "All",
+                    icon: None,
+                },
+                SessionSourceFilter {
+                    value: Some("antigravity:cli"),
+                    label_zh: "终端 CLI",
+                    label_en: "Terminal CLI",
+                    icon: Some(crate::ui::icons::TERMINAL_SVG),
+                },
+                SessionSourceFilter {
+                    value: Some("antigravity:app"),
+                    label_zh: "桌面应用 App",
+                    label_en: "Desktop App",
+                    icon: Some(crate::ui::icons::CODE_SVG),
+                },
+            ],
+            Self::Tool(_) => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2415,10 +2462,6 @@ pub struct AppStore {
     pub ag_details_account: Signal<Option<AntigravityAccount>>,
     pub ag_device_modal: Signal<Option<(AntigravityAccount, DeviceProfile)>>,
     pub ag_label_modal: Signal<Option<(String, String)>>,
-    pub ag_sessions: Signal<Vec<AntigravitySessionMeta>>,
-    pub ag_sessions_loading: Signal<bool>,
-    pub ag_session_filter: Signal<AntigravitySessionFilter>,
-    pub ag_session_search: Signal<String>,
 
     // Phase 2B: Usage Analytics (cc-switch v4 parity)
     pub usage_range: Signal<UsageRangeSelection>,
@@ -2483,9 +2526,10 @@ pub struct AppStore {
     pub usage_hovered_idx: Signal<Option<usize>>,
 
     // Phase 2C: Sessions & Detail
-    pub tool_sessions: Signal<Option<(ToolId, Vec<SessionMeta>)>>,
+    pub tool_sessions: Signal<Option<(SessionScope, Vec<SessionMeta>)>>,
     pub tool_sessions_loading: Signal<bool>,
     pub(crate) tool_sessions_gen: Stored<u64>,
+    pub session_source_filter: Signal<Option<String>>,
     pub session_search_query: Signal<String>,
     pub(crate) session_search_seq: Stored<u64>,
     pub session_content_hits: Signal<HashMap<String, ContentHit>>,
@@ -2497,6 +2541,9 @@ pub struct AppStore {
     pub session_expanded_blocks: Signal<HashSet<String>>,
     pub session_rename_modal: Signal<Option<(SessionMeta, String)>>,
     pub session_cleanup_modal: Signal<Option<String>>,
+    pub session_cleanup_candidates: Signal<Option<(SessionScope, Vec<SessionMeta>)>>,
+    pub session_cleanup_scanning: Signal<bool>,
+    pub(crate) session_cleanup_gen: Stored<u64>,
 
     // Phase 3A: Local Gateway
     pub gw_tab: Signal<GatewayTab>,
@@ -2694,10 +2741,6 @@ impl AppStore {
             ag_details_account: signal_with(None, SignalEquals::Never),
             ag_device_modal: signal_with(None, SignalEquals::Never),
             ag_label_modal: signal(None),
-            ag_sessions: signal_with(Vec::new(), SignalEquals::Never),
-            ag_sessions_loading: signal(false),
-            ag_session_filter: signal(AntigravitySessionFilter::All),
-            ag_session_search: signal(String::new()),
 
             usage_range: signal(UsageRangeSelection::Today),
             usage_app_filter: signal(None),
@@ -2763,6 +2806,7 @@ impl AppStore {
             tool_sessions: signal_with(None, SignalEquals::Never),
             tool_sessions_loading: signal(false),
             tool_sessions_gen: stored(0),
+            session_source_filter: signal(None),
             session_search_query: signal(String::new()),
             session_search_seq: stored(0),
             session_content_hits: signal_with(HashMap::new(), SignalEquals::Never),
@@ -2774,6 +2818,9 @@ impl AppStore {
             session_expanded_blocks: signal_with(HashSet::new(), SignalEquals::Never),
             session_rename_modal: signal_with(None, SignalEquals::Never),
             session_cleanup_modal: signal(None),
+            session_cleanup_candidates: signal_with(None, SignalEquals::Never),
+            session_cleanup_scanning: signal(false),
+            session_cleanup_gen: stored(0),
 
             gw_tab: signal(GatewayTab::Overview),
             gw_status: signal_with(None, SignalEquals::Never),
@@ -4499,9 +4546,6 @@ impl AppStore {
                 selected_subpaths,
             } => self.execute_install_git_candidates(cloned, selected_subpaths),
             ConfirmAction::DeleteSession(meta) => self.delete_session(meta),
-            ConfirmAction::CleanupAntigravitySessions(stale) => {
-                self.cleanup_antigravity_sessions(stale);
-            }
             ConfirmAction::DeletePricing(model_id) => self.delete_model_pricing(&model_id),
             ConfirmAction::RebuildCodexUsage => self.rebuild_codex_usage(),
             ConfirmAction::DeleteBackupFile(path) => self.delete_backup_file(path),

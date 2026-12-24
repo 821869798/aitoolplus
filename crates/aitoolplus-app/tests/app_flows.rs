@@ -3014,3 +3014,160 @@ fn skills_batch_delete_20_items_layout_search_and_selection_flow() {
     assert!(skills_root.join("skill-00").exists(), "skill-00 must survive");
     assert!(!skills_root.join("skill-19").exists(), "skill-19 must be deleted");
 }
+
+#[test]
+fn antigravity_unified_sessions_filter_and_multi_artifact_cleanup() {
+    let env = TempEnv::new("ag-unified-sessions");
+    let home = env.dir.join("home");
+    let gemini = home.join(".gemini");
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // Seed an old (45d) CLI session with brain/<id> + conversations/<id>.db + .pb + annotations/<id>.pbtxt
+    let cli_id = "11111111-1111-1111-1111-111111111111";
+    let cli_brain = gemini.join("antigravity-cli").join("brain").join(cli_id);
+    let cli_logs = cli_brain.join(".system_generated").join("logs");
+    let cli_conv = gemini
+        .join("antigravity-cli")
+        .join("conversations")
+        .join(format!("{cli_id}.db"));
+    let cli_pb = gemini
+        .join("antigravity-cli")
+        .join("conversations")
+        .join(format!("{cli_id}.pb"));
+    let cli_annot = gemini
+        .join("antigravity-cli")
+        .join("annotations")
+        .join(format!("{cli_id}.pbtxt"));
+    std::fs::create_dir_all(&cli_logs).unwrap();
+    std::fs::create_dir_all(cli_conv.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(cli_annot.parent().unwrap()).unwrap();
+    let old_iso = chrono::DateTime::from_timestamp((now_sec - 45 * 86_400) as i64, 0)
+        .unwrap()
+        .to_rfc3339();
+    std::fs::write(
+        cli_logs.join("transcript.jsonl"),
+        format!(r#"{{"type":"USER_INPUT","created_at":"{old_iso}","content":"Old CLI session task"}}"#),
+    )
+    .unwrap();
+    std::fs::write(&cli_conv, b"sqlite-placeholder").unwrap();
+    std::fs::write(&cli_pb, b"cli-pb-placeholder").unwrap();
+    std::fs::write(&cli_annot, b"cli-pbtxt-placeholder").unwrap();
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_sec - 45 * 86_400);
+    for p in [&cli_conv, &cli_pb, &cli_annot, &cli_logs.join("transcript.jsonl")] {
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+    }
+
+    // Seed a recent (2d) App session with brain/<id> + conversations/<id>.pb + annotations/<id>.pbtxt
+    let app_id = "22222222-2222-2222-2222-222222222222";
+    let app_brain = gemini.join("antigravity").join("brain").join(app_id);
+    let app_conv = gemini
+        .join("antigravity")
+        .join("conversations")
+        .join(format!("{app_id}.pb"));
+    let app_annot = gemini
+        .join("antigravity")
+        .join("annotations")
+        .join(format!("{app_id}.pbtxt"));
+    std::fs::create_dir_all(&app_brain).unwrap();
+    std::fs::create_dir_all(app_conv.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(app_annot.parent().unwrap()).unwrap();
+    std::fs::write(app_brain.join("task.md"), "# Recent App Task\n").unwrap();
+    std::fs::write(&app_conv, b"pb-placeholder").unwrap();
+    std::fs::write(&app_annot, b"pbtxt-placeholder").unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-antigravity").unwrap();
+    app.wait_for("id:ag-page-tab-2").unwrap();
+    app.press("id:ag-page-tab-2").unwrap();
+    app.wait_for("text:共 2 个会话").unwrap();
+    app.wait_for("id:sessions-cleanup-btn").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "ag-unified-sessions");
+
+    // Source filter pills work (All -> CLI -> App -> All)
+    app.press("id:session-source-filter-tab-1").unwrap();
+    app.wait_for("text:共 1 个会话").unwrap();
+    app.press("id:session-source-filter-tab-2").unwrap();
+    app.wait_for("text:共 1 个会话").unwrap();
+    app.press("id:session-source-filter-tab-0").unwrap();
+    app.wait_for("text:共 2 个会话").unwrap();
+
+    // Open unified 4-preset cleanup modal and remove the 45d-old CLI session completely
+    app.press("id:sessions-cleanup-btn").unwrap();
+    app.wait_for("id:session-cleanup-dialog").unwrap();
+    app.wait_for("text:将清理 1 / 2 个旧会话").unwrap();
+    app.press("id:session-cleanup-confirm-btn").unwrap();
+    app.wait_for_gone("id:session-cleanup-dialog", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for("text:共 1 个会话").unwrap();
+    assert!(!cli_brain.exists(), "CLI brain dir must be removed");
+    assert!(!cli_conv.exists(), "CLI .db must be removed");
+    assert!(!cli_pb.exists(), "CLI .pb must be removed");
+    assert!(!cli_annot.exists(), "CLI .pbtxt must be removed");
+    assert!(app_brain.exists(), "recent App brain must survive");
+    assert!(app_conv.exists(), "recent App .pb must survive");
+    assert!(app_annot.exists(), "recent App .pbtxt must survive");
+}
+
+#[test]
+fn antigravity_cleanup_scans_beyond_300_display_limit() {
+    let env = TempEnv::new("ag-cleanup-beyond-300");
+    let home = env.dir.join("home");
+    let conv_dir = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_sec - 45 * 86_400);
+
+    let mut recent_paths = Vec::with_capacity(302);
+    for i in 0..302 {
+        let p = conv_dir.join(format!("00000000-0000-0000-0000-{i:012}.pb"));
+        std::fs::write(&p, b"recent").unwrap();
+        recent_paths.push(p);
+    }
+    let old_a = conv_dir.join("99999999-9999-9999-9999-000000000001.pb");
+    let old_b = conv_dir.join("99999999-9999-9999-9999-000000000002.pb");
+    for p in [&old_a, &old_b] {
+        std::fs::write(p, b"old").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+    }
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-antigravity").unwrap();
+    app.wait_for("id:ag-page-tab-2").unwrap();
+    app.press("id:ag-page-tab-2").unwrap();
+    app.wait_for("text:最近 300 个会话").unwrap();
+
+    app.press("id:sessions-cleanup-btn").unwrap();
+    app.wait_for("id:session-cleanup-dialog").unwrap();
+    app.wait_for("text:将清理 2 / 304 个旧会话").unwrap();
+    app.press("id:session-cleanup-confirm-btn").unwrap();
+    app.wait_for_gone("id:session-cleanup-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    // Wait for reload toast / completion before checking filesystem
+    app.wait_for("text:已清理 2 个会话（失败 0）").unwrap();
+    assert!(!old_a.exists(), "old CLI .pb A must be deleted");
+    assert!(!old_b.exists(), "old CLI .pb B must be deleted");
+    for p in recent_paths {
+        assert!(p.exists(), "recent CLI .pb {} must survive", p.display());
+    }
+}

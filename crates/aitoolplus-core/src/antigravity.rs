@@ -4991,6 +4991,7 @@ fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySess
     }
 
     let mut summaries = read_antigravity_summaries(cli_dir);
+    let mut seen_cids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // Pass 1: collect cheap metadata only and keep top-K newest brain dirs.
     let brain_dir = cli_dir.join("brain");
@@ -5006,6 +5007,7 @@ fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySess
             if !valid_antigravity_session_id(&cid) {
                 continue;
             }
+            seen_cids.insert(cid.clone());
             let (mut ts, mut ws, prompt) = history_map
                 .remove(&cid)
                 .unwrap_or_else(|| (None, None, String::new()));
@@ -5096,7 +5098,9 @@ fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySess
     }
 
     // Any remaining items in history_map without brain folder
+    let conv_dir = cli_dir.join("conversations");
     for (cid, (ts, ws, display)) in history_map {
+        seen_cids.insert(cid.clone());
         let summary_row = summaries.remove(&cid);
         let title = summary_row
             .as_ref()
@@ -5114,7 +5118,12 @@ fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySess
             .map(|r| r.preview.clone())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| title.clone());
-        let db_path = cli_dir.join("conversations").join(format!("{cid}.db"));
+        let pb_path = conv_dir.join(format!("{cid}.pb"));
+        let source_path = if pb_path.is_file() {
+            pb_path
+        } else {
+            conv_dir.join(format!("{cid}.db"))
+        };
         out.push(AntigravitySessionMeta {
             session_id: cid.clone(),
             source: "cli".into(),
@@ -5123,9 +5132,80 @@ fn scan_cli_sessions(cli_dir: &Path, limit: usize, out: &mut Vec<AntigravitySess
             project_dir: ws.or_else(|| summary_row.and_then(|r| r.project_dir)),
             last_active_at: ts,
             step_count: 0,
-            source_path: db_path.to_string_lossy().to_string(),
+            source_path: source_path.to_string_lossy().to_string(),
             resume_command: Some(format!("agy --conversation={cid}")),
         });
+    }
+
+    // Orphan CLI conversation files (.pb preferred over .db) without brain folder or history entry
+    if let Ok(entries) = std::fs::read_dir(&conv_dir) {
+        let mut orphans: std::collections::BTreeMap<String, PathBuf> =
+            std::collections::BTreeMap::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path.extension().and_then(|e| e.to_str());
+            if !matches!(ext, Some("pb" | "db")) {
+                continue;
+            }
+            let Some(cid) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !valid_antigravity_session_id(cid) || seen_cids.contains(cid) {
+                continue;
+            }
+            let is_pb = ext == Some("pb");
+            match orphans.get(cid) {
+                None => {
+                    orphans.insert(cid.to_string(), path);
+                }
+                Some(existing)
+                    if is_pb && existing.extension().and_then(|e| e.to_str()) != Some("pb") =>
+                {
+                    orphans.insert(cid.to_string(), path);
+                }
+                _ => {}
+            }
+        }
+        for (cid, path) in orphans {
+            seen_cids.insert(cid.clone());
+            let summary_row = summaries.remove(&cid);
+            let mut ts = summary_row.as_ref().and_then(|r| r.last_active_at);
+            if ts.is_none() {
+                ts = path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64);
+            }
+            let title = summary_row
+                .as_ref()
+                .map(|r| r.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| {
+                    format!("CLI Session {}", if cid.len() >= 8 { &cid[..8] } else { &cid })
+                });
+            let preview = summary_row
+                .as_ref()
+                .map(|r| r.preview.clone())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| title.clone());
+            let project_dir = summary_row.and_then(|r| r.project_dir);
+            out.push(AntigravitySessionMeta {
+                session_id: cid.clone(),
+                source: "cli".into(),
+                title,
+                preview,
+                project_dir,
+                last_active_at: ts,
+                step_count: 0,
+                source_path: path.to_string_lossy().to_string(),
+                resume_command: Some(format!("agy --conversation={cid}")),
+            });
+        }
     }
 }
 
@@ -5261,9 +5341,18 @@ pub fn delete_antigravity_session(home: &Path, session: &AntigravitySessionMeta)
         if brain_path.exists() {
             let _ = std::fs::remove_dir_all(&brain_path);
         }
-        let conv_path = cli_dir.join("conversations").join(format!("{}.db", session.session_id));
-        if conv_path.exists() {
-            let _ = std::fs::remove_file(&conv_path);
+        let conv_dir = cli_dir.join("conversations");
+        for ext in ["db", "db-wal", "db-shm", "pb"] {
+            let conv_path = conv_dir.join(format!("{}.{ext}", session.session_id));
+            if conv_path.exists() {
+                let _ = std::fs::remove_file(&conv_path);
+            }
+        }
+        let annot_path = cli_dir
+            .join("annotations")
+            .join(format!("{}.pbtxt", session.session_id));
+        if annot_path.exists() {
+            let _ = std::fs::remove_file(&annot_path);
         }
         Ok(())
     } else {
@@ -6213,5 +6302,112 @@ mod tests {
             |_| panic!("missing account must not write keyring"),
         )
         .unwrap());
+    }
+
+    #[test]
+    fn cli_scan_discovers_orphan_pb_and_delete_cleans_all_artifacts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cli_dir = home.join(".gemini").join("antigravity-cli");
+        let brain_root = cli_dir.join("brain");
+        let conv_dir = cli_dir.join("conversations");
+        let annot_dir = cli_dir.join("annotations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&annot_dir).unwrap();
+
+        let full_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let full_brain = brain_root.join(full_id);
+        std::fs::create_dir_all(&full_brain).unwrap();
+        let full_db = conv_dir.join(format!("{full_id}.db"));
+        let full_db_wal = conv_dir.join(format!("{full_id}.db-wal"));
+        let full_db_shm = conv_dir.join(format!("{full_id}.db-shm"));
+        let full_pb = conv_dir.join(format!("{full_id}.pb"));
+        let full_annot = annot_dir.join(format!("{full_id}.pbtxt"));
+        std::fs::write(&full_db, b"db").unwrap();
+        std::fs::write(&full_db_wal, b"wal").unwrap();
+        std::fs::write(&full_db_shm, b"shm").unwrap();
+        std::fs::write(&full_pb, b"pb").unwrap();
+        std::fs::write(&full_annot, b"pbtxt").unwrap();
+
+        let orphan_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        let orphan_pb = conv_dir.join(format!("{orphan_id}.pb"));
+        std::fs::write(&orphan_pb, b"orphan-pb").unwrap();
+
+        let scanned = scan_antigravity_sessions(home, usize::MAX);
+        let full_meta = scanned
+            .iter()
+            .find(|s| s.session_id == full_id)
+            .expect("full CLI session discovered");
+        let orphan_meta = scanned
+            .iter()
+            .find(|s| s.session_id == orphan_id)
+            .expect("orphan CLI .pb session discovered");
+        assert_eq!(orphan_meta.source, "cli");
+        assert!(orphan_meta.source_path.ends_with(".pb"));
+
+        delete_antigravity_session(home, full_meta).unwrap();
+        assert!(!full_brain.exists(), "CLI brain dir must be removed");
+        assert!(!full_db.exists(), "CLI .db must be removed");
+        assert!(!full_db_wal.exists(), "CLI .db-wal must be removed");
+        assert!(!full_db_shm.exists(), "CLI .db-shm must be removed");
+        assert!(!full_pb.exists(), "CLI .pb must be removed");
+        assert!(!full_annot.exists(), "CLI .pbtxt must be removed");
+
+        delete_antigravity_session(home, orphan_meta).unwrap();
+        assert!(!orphan_pb.exists(), "orphan CLI .pb must be removed");
+    }
+
+    #[test]
+    fn scan_antigravity_sessions_unbounded_includes_old_sessions_beyond_300() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let conv_dir = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_sec - 45 * 86_400);
+
+        for i in 0..305 {
+            let p = conv_dir.join(format!("00000000-0000-0000-0000-{i:012}.pb"));
+            std::fs::write(&p, b"recent").unwrap();
+        }
+        let old_ids = [
+            "99999999-9999-9999-9999-000000000001",
+            "99999999-9999-9999-9999-000000000002",
+        ];
+        for id in old_ids {
+            let p = conv_dir.join(format!("{id}.pb"));
+            std::fs::write(&p, b"old").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old_time)
+                .unwrap();
+        }
+
+        let capped = scan_antigravity_sessions(home, 300);
+        assert_eq!(capped.len(), 300);
+        for id in old_ids {
+            assert!(
+                !capped.iter().any(|s| s.session_id == id),
+                "old session {id} must be outside top-300 cap"
+            );
+        }
+
+        let all = scan_antigravity_sessions(home, usize::MAX);
+        assert_eq!(all.len(), 307);
+        for id in old_ids {
+            assert!(
+                all.iter().any(|s| s.session_id == id),
+                "old session {id} must be included in unbounded scan"
+            );
+        }
     }
 }

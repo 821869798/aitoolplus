@@ -821,7 +821,6 @@ fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
                             c.as_ref().map(|m| match &m.action {
                                 ConfirmAction::RestoreBackup(_)
                                 | ConfirmAction::RestoreSkillsToPlain => 1u8,
-                                ConfirmAction::CleanupAntigravitySessions(_) => 2u8,
                                 ConfirmAction::OverwriteImportSkillDir(_)
                                 | ConfirmAction::OverwriteInstallSkillZip(_)
                                 | ConfirmAction::OverwriteGitSkills { .. } => 3u8,

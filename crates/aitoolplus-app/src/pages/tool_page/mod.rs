@@ -18,7 +18,7 @@ mod sessions;
 pub use prompts::prompt_dialog_overlay;
 pub use provider_dialog::provider_dialog_overlay;
 pub use runtime::runtime_edit_overlay;
-pub use sessions::sessions_modals_overlay;
+pub use sessions::{sessions_modals_overlay, sessions_section_for_scope};
 
 /// Additive tools keep multiple providers enabled simultaneously (Pi, OpenCode, OpenClaw, etc.).
 pub(crate) fn is_additive_tool(tool: ToolId) -> bool {

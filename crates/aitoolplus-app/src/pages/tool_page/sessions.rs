@@ -7,24 +7,39 @@ use aitoolplus_core::session::{self, SessionMeta};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::store::{AppStore, ConfirmAction, ConfirmModal};
+use crate::store::{AppStore, ConfirmAction, ConfirmModal, SessionScope};
 use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
+fn source_badge_for(provider_id: &str) -> Option<(&'static str, BadgeTone)> {
+    match provider_id {
+        "antigravity:cli" => Some(("CLI", BadgeTone::Accent)),
+        "antigravity:app" => Some(("App", BadgeTone::Neutral)),
+        _ => None,
+    }
+}
+
 pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
-    let loaded_for_tool = app
+    sessions_section_for_scope(app, SessionScope::Tool(tool))
+}
+
+pub fn sessions_section_for_scope(app: AppStore, scope: SessionScope) -> View {
+    let loaded_for_scope = app
         .tool_sessions
-        .with_untracked(|o| o.as_ref().is_some_and(|(t, _)| *t == tool));
-    if !loaded_for_tool {
+        .with_untracked(|o| o.as_ref().is_some_and(|(s, _)| *s == scope));
+    if !loaded_for_scope {
+        app.session_source_filter.set(None);
         app.session_search_query.set(String::new());
         app.session_content_hits.set(Default::default());
-        app.load_tool_sessions(tool);
+        app.load_sessions(scope);
     }
+
+    let source_filters = scope.source_filters();
 
     view()
         .w_full()
         .min_w(px(0.0))
         .gap(px(12.0))
-        // Single-row toolbar matching GPUI
+        // Single-row unified toolbar (optional source filter pills + adaptive search + actions)
         .child(
             view()
                 .w_full()
@@ -34,17 +49,50 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
                 .justify_between()
                 .gap(px(10.0))
                 .child(
-                    ui::app_search_input(
-                        Some("session-search"),
-                        32.0,
-                        move || app.session_search_query.get(),
-                        move || app.raw("搜索会话标题、目录或内容…", "Search sessions or content…").to_string(),
-                        move |v| app.search_tool_sessions(tool, v.to_owned()),
-                        move || app.search_tool_sessions(tool, String::new()),
-                        None,
-                    )
-                    .flex_1()
-                    .min_w(px(220.0)),
+                    view()
+                        .flex_1()
+                        .min_w(px(220.0))
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child((!source_filters.is_empty()).then(|| {
+                            let items: Vec<(Option<&'static str>, Option<&'static str>, SharedString, bool)> =
+                                source_filters
+                                    .iter()
+                                    .map(|f| (f.value, f.icon, app.raw(f.label_zh, f.label_en), false))
+                                    .collect();
+                            ui::segmented_tabs_icons(
+                                "session-source-filter",
+                                items,
+                                move || {
+                                    app.session_source_filter
+                                        .with(|cur| source_filters.iter().find_map(|f| (f.value == cur.as_deref()).then_some(f.value)).flatten())
+                                },
+                                move |val| {
+                                    app.session_source_filter.set(val.map(str::to_owned));
+                                },
+                            )
+                        }))
+                        .child(
+                            ui::app_search_input(
+                                Some("session-search"),
+                                32.0,
+                                move || app.session_search_query.get(),
+                                move || {
+                                    app.raw(
+                                        "搜索会话标题、目录或内容…",
+                                        "Search sessions or content…",
+                                    )
+                                    .to_string()
+                                },
+                                move |v| app.search_sessions(scope, v.to_owned()),
+                                move || app.search_sessions(scope, String::new()),
+                                None,
+                            )
+                            .flex_1()
+                            .min_w(px(200.0)),
+                        ),
                 )
                 .child(
                     view()
@@ -54,10 +102,32 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
                         .gap(px(8.0))
                         .child(
                             text(move || {
-                                let n = app
-                                    .tool_sessions
-                                    .with(|o| o.as_ref().filter(|(t, _)| *t == tool).map(|(_, v)| v.len()).unwrap_or(0));
-                                app.raw(&format!("共 {n} 个会话"), &format!("Total {n} sessions"))
+                                let sf = app.session_source_filter.get();
+                                let (unfiltered_len, n) = app.tool_sessions.with(|o| {
+                                    o.as_ref()
+                                        .filter(|(s, _)| *s == scope)
+                                        .map(|(_, v)| {
+                                            let count = v
+                                                .iter()
+                                                .filter(|m| {
+                                                    sf.as_deref().is_none_or(|f| m.provider_id == f)
+                                                })
+                                                .count();
+                                            (v.len(), count)
+                                        })
+                                        .unwrap_or((0, 0))
+                                });
+                                if sf.is_none() && unfiltered_len >= 300 {
+                                    app.raw(
+                                        &format!("最近 {n} 个会话"),
+                                        &format!("Latest {n} sessions"),
+                                    )
+                                } else {
+                                    app.raw(
+                                        &format!("共 {n} 个会话"),
+                                        &format!("Total {n} sessions"),
+                                    )
+                                }
                             })
                             .text_size(px(12.0))
                             .text_color(move || theme().muted_foreground)
@@ -75,20 +145,21 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
                             ButtonVariant::Secondary,
                             ButtonSize::Md,
                             move || app.tool_sessions_loading.get(),
-                            move || app.load_tool_sessions(tool),
+                            move || app.load_sessions(scope),
                         ))
                         .child(
                             ui::app_button_icon(
                                 icons::TRASH_SVG,
                                 move || app.raw("批量清理", "Cleanup Old"),
-                                ButtonVariant::Secondary,
+                                ButtonVariant::Danger,
                                 ButtonSize::Md,
-                                move || app.session_cleanup_modal.set(Some("30".into())),
+                                move || app.open_session_cleanup_modal(scope),
                             )
+                            .test_id("sessions-cleanup-btn")
                             .disabled(move || {
                                 app.tool_sessions.with(|o| {
                                     o.as_ref()
-                                        .filter(|(t, _)| *t == tool)
+                                        .filter(|(s, _)| *s == scope)
                                         .is_none_or(|(_, v)| v.is_empty())
                                 })
                             }),
@@ -98,12 +169,13 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
         // Recessed bordered viewport
         .child(dynamic(move || {
             let loading = app.tool_sessions_loading.get();
+            let sf = app.session_source_filter.get();
             let q = app.session_search_query.get().trim().to_lowercase();
             let hits = app.session_content_hits.get();
             let all_sessions: Vec<SessionMeta> = app
                 .tool_sessions
                 .get()
-                .filter(|(t, _)| *t == tool)
+                .filter(|(s, _)| *s == scope)
                 .map(|(_, list)| list)
                 .unwrap_or_default();
 
@@ -119,6 +191,11 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
             let filtered: Vec<SessionMeta> = all_sessions
                 .into_iter()
                 .filter(|s| {
+                    if let Some(ref f) = sf
+                        && s.provider_id != *f
+                    {
+                        return false;
+                    }
                     if q.is_empty() {
                         return true;
                     }
@@ -171,7 +248,7 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
                                 return view();
                             };
                             let hit = hits_rc.get(&meta.source_path).cloned();
-                            session_row(app, tool, meta, hit, !q.is_empty())
+                            session_row(app, scope, meta, hit, !q.is_empty())
                         })
                         .key_at(move |i| list_data_k.get(i).map(|m| m.source_path.clone()))
                         .viewport(nsh_core::ListViewport::Parent)
@@ -183,7 +260,7 @@ pub fn sessions_section(app: AppStore, tool: ToolId) -> View {
 
 fn session_row(
     app: AppStore,
-    tool: ToolId,
+    scope: SessionScope,
     meta: SessionMeta,
     hit: Option<aitoolplus_core::session_search::ContentHit>,
     has_query: bool,
@@ -194,6 +271,7 @@ fn session_row(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| meta.summary.clone().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| meta.session_id.clone());
+    let src_badge = source_badge_for(&meta.provider_id);
     let ts = meta
         .last_active_at
         .or(meta.created_at)
@@ -216,7 +294,7 @@ fn session_row(
 
     view().w_full().pb(px(8.0)).child(
         ui::interactive_card()
-            .on_press(move || app.open_session_detail(Some(tool), meta_open.clone()))
+            .on_press(move || app.open_session_detail(scope.tool_id(), meta_open.clone()))
             .w_full()
             .px(px(16.0))
             .py(px(12.0))
@@ -238,11 +316,22 @@ fn session_row(
                             .min_w(px(0.0))
                             .gap(px(4.0))
                             .child(
-                                text(title)
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground)
-                                    .number_of_lines(1),
+                                view()
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(src_badge.map(|(label, tone)| ui::badge(label, tone)))
+                                    .child(
+                                        text(title)
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
                             )
                             .child(
                                 view()
@@ -435,12 +524,23 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
                 (180u32, app.raw("6 个月前", "6m")),
             ];
 
+            let resolve_candidates = move || -> (Option<SessionScope>, Vec<SessionMeta>) {
+                app.session_cleanup_candidates
+                    .with(|o| o.as_ref().map(|(sc, v)| (Some(*sc), v.clone())))
+                    .unwrap_or_else(|| {
+                        app.tool_sessions.with(|o| match o {
+                            Some((sc, v)) => (Some(*sc), v.clone()),
+                            None => (None, Vec::new()),
+                        })
+                    })
+            };
+
             ui::modal_dialog(
                 "session-cleanup-dialog",
                 move || app.raw("批量清理旧会话", "Batch Cleanup Old Sessions"),
                 500.0,
                 420.0,
-                move || app.session_cleanup_modal.set(None),
+                move || app.close_session_cleanup_modal(),
                 view()
                     .w_full()
                     .gap(px(12.0))
@@ -451,15 +551,84 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
                         move |d| app.session_cleanup_modal.set(Some(d.to_string())),
                     ))
                     .child(dynamic(move || {
+                        if app.session_cleanup_scanning.get() {
+                            return untracked(|| {
+                                view()
+                                    .test_id("session-cleanup-scanning")
+                                    .w_full()
+                                    .min_h(px(140.0))
+                                    .p(px(20.0))
+                                    .gap(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(ut::tab_bar)
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        view()
+                                            .size(px(36.0))
+                                            .rounded(px(10.0))
+                                            .bg(ut::row_hover)
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icons::spinner(18.0, move || theme().primary)),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            app.raw(
+                                                "正在全量扫描本地会话…",
+                                                "Scanning all local sessions…",
+                                            )
+                                        })
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            app.raw(
+                                                "包含 300 条展示上限之外的历史会话",
+                                                "Including older history beyond the 300-item list limit",
+                                            )
+                                        })
+                                        .text_size(px(11.5))
+                                        .text_color(move || theme().muted_foreground),
+                                    )
+                            });
+                        }
+
                         let days = days_sig.get();
-                        let list = app
-                            .tool_sessions
-                            .with(|o| o.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
-                        let total = list.len();
+                        let sf = app.session_source_filter.get();
+                        let (scope_opt, list) = resolve_candidates();
+                        let filtered_list: Vec<SessionMeta> = list
+                            .into_iter()
+                            .filter(|m| sf.as_deref().is_none_or(|f| m.provider_id == f))
+                            .collect();
+                        let total = filtered_list.len();
                         let now_ms = chrono::Utc::now().timestamp_millis();
-                        let stale = session::filter_stale_sessions(&list, days, now_ms);
+                        let stale = session::filter_stale_sessions(&filtered_list, days, now_ms);
                         let matched = stale.len();
+                        let filter_label = scope_opt.and_then(|sc| {
+                            sf.as_deref().and_then(|f| {
+                                sc.source_filters()
+                                    .iter()
+                                    .find(|it| it.value == Some(f))
+                                    .map(|it| app.raw(it.label_zh, it.label_en))
+                            })
+                        });
                         untracked(|| {
+                            let summary_text = if let Some(fl) = filter_label {
+                                app.raw(
+                                    &format!("将清理 {matched} / {total} 个旧会话（{fl}）"),
+                                    &format!("{matched} of {total} sessions will be removed ({fl})"),
+                                )
+                            } else {
+                                app.raw(
+                                    &format!("将清理 {matched} / {total} 个旧会话"),
+                                    &format!("{matched} of {total} sessions will be removed"),
+                                )
+                            };
                             let mut preview = view()
                                 .w_full()
                                 .p(px(12.0))
@@ -469,14 +638,21 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
                                 .border_1()
                                 .border_color(move || theme().border)
                                 .child(
-                                    text(app.raw(
-                                        &format!("将清理 {matched} / {total} 个旧会话"),
-                                        &format!("{matched} of {total} sessions will be removed"),
-                                    ))
+                                    text(summary_text)
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme().foreground),
                                 );
+                            if matched == 0 {
+                                preview = preview.child(
+                                    text(app.raw(
+                                        "当前时间范围内没有可清理的旧会话",
+                                        "No sessions older than this threshold",
+                                    ))
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme().muted_foreground),
+                                );
+                            }
                             for s in stale.iter().take(5) {
                                 let t = s.title.clone().unwrap_or_else(|| s.session_id.clone());
                                 preview = preview.child(
@@ -507,15 +683,22 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
                         move || app.raw("取消", "Cancel"),
                         ButtonVariant::Secondary,
                         ButtonSize::Md,
-                        move || app.session_cleanup_modal.set(None),
+                        move || app.close_session_cleanup_modal(),
                     ))
                     .child(
-                        ui::app_button(
+                        ui::app_button_icon_loading(
+                            icons::TRASH_SVG,
                             move || {
+                                if app.session_cleanup_scanning.get() {
+                                    return app.raw("扫描中…", "Scanning…");
+                                }
                                 let days = days_sig.get();
-                                let list = app
-                                    .tool_sessions
-                                    .with(|o| o.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
+                                let sf = app.session_source_filter.get();
+                                let (_, raw_list) = resolve_candidates();
+                                let list: Vec<SessionMeta> = raw_list
+                                    .into_iter()
+                                    .filter(|m| sf.as_deref().is_none_or(|f| m.provider_id == f))
+                                    .collect();
                                 let n = session::filter_stale_sessions(
                                     &list,
                                     days,
@@ -526,20 +709,35 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
                             },
                             ButtonVariant::Danger,
                             ButtonSize::Md,
+                            move || app.session_cleanup_scanning.get(),
                             move || {
                                 let days = days_sig.get() as u64;
-                                if let Some((tool, _)) = app.tool_sessions.with_untracked(|o| o.clone()) {
-                                    app.cleanup_stale_sessions(tool, days);
+                                let scope_opt = app
+                                    .session_cleanup_candidates
+                                    .with_untracked(|o| o.as_ref().map(|(sc, _)| *sc))
+                                    .or_else(|| {
+                                        app.tool_sessions
+                                            .with_untracked(|o| o.as_ref().map(|(sc, _)| *sc))
+                                    });
+                                if let Some(scope) = scope_opt {
+                                    app.cleanup_stale_sessions(scope, days);
                                 } else {
-                                    app.session_cleanup_modal.set(None);
+                                    app.close_session_cleanup_modal();
                                 }
                             },
                         )
+                        .test_id("session-cleanup-confirm-btn")
                         .disabled(move || {
+                            if app.session_cleanup_scanning.get() {
+                                return true;
+                            }
                             let days = days_sig.get();
-                            let list = app.tool_sessions.with(|o| {
-                                o.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
-                            });
+                            let sf = app.session_source_filter.get();
+                            let (_, raw_list) = resolve_candidates();
+                            let list: Vec<SessionMeta> = raw_list
+                                .into_iter()
+                                .filter(|m| sf.as_deref().is_none_or(|f| m.provider_id == f))
+                                .collect();
                             session::filter_stale_sessions(
                                 &list,
                                 days,

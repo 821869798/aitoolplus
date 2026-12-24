@@ -13,15 +13,13 @@
 //! - Modals: Add Account (3 tabs: OAuth / Refresh Token / Import), Details (680px), Device Fingerprint, Edit Label
 //! - Sessions tab: filter, search, refresh, clean old, framed `sidebar` viewport, rich cards
 
-use aitoolplus_core::antigravity::{
-    self, AntigravityAccount, AntigravitySessionMeta, DeviceProfile,
-};
+use aitoolplus_core::antigravity::{self, AntigravityAccount, DeviceProfile};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::store::{
-    AntigravityAddDraft, AntigravityAddTab, AntigravityPageTab, AntigravitySessionFilter,
-    AntigravityTierFilter, AppStore, ConfirmAction, ConfirmModal,
+    AntigravityAddDraft, AntigravityAddTab, AntigravityPageTab, AntigravityTierFilter, AppStore,
+    ConfirmAction, ConfirmModal, SessionScope,
 };
 use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
@@ -48,7 +46,12 @@ pub fn render_antigravity_page(app: AppStore) -> View {
                                 AntigravityPageTab::Plugins => {
                                     crate::pages::plugins_page::embedded_antigravity_plugins(app)
                                 }
-                                AntigravityPageTab::Sessions => sessions_section(app),
+                                AntigravityPageTab::Sessions => {
+                                    crate::pages::tool_page::sessions_section_for_scope(
+                                        app,
+                                        SessionScope::Antigravity,
+                                    )
+                                }
                             })
                         })),
                 ),
@@ -84,7 +87,10 @@ fn header_tabs(app: AppStore) -> impl IntoElement {
         move |tab| {
             app.ag_tab.set(tab);
             if tab == AntigravityPageTab::Sessions
-                && app.ag_sessions.with_untracked(|s| s.is_empty())
+                && app.tool_sessions.with_untracked(|o| {
+                    !o.as_ref()
+                        .is_some_and(|(s, _)| *s == SessionScope::Antigravity)
+                })
             {
                 app.load_antigravity_sessions();
             }
@@ -1520,328 +1526,7 @@ fn client_switch_pill(
         )
 }
 
-// ---------------------------------------------------------------------------
-// Sessions Tab
-// ---------------------------------------------------------------------------
-
-fn sessions_section(app: AppStore) -> View {
-    let filter_items = vec![
-        (AntigravitySessionFilter::All, None, app.raw("全部", "All"), false),
-        (
-            AntigravitySessionFilter::Cli,
-            Some(icons::TERMINAL_SVG),
-            app.raw("终端 CLI", "Terminal CLI"),
-            false,
-        ),
-        (
-            AntigravitySessionFilter::App,
-            Some(icons::CODE_SVG),
-            app.raw("桌面应用 App", "Desktop App"),
-            false,
-        ),
-    ];
-
-    let total_sig = computed(move || app.ag_sessions.with(|v| v.len()));
-
-    view()
-        .w_full()
-        .min_w(px(0.0))
-        .gap(px(12.0))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(ui::segmented_tabs_icons(
-                            "ag-sess-filter",
-                            filter_items,
-                            move || app.ag_session_filter.get(),
-                            move |f| app.ag_session_filter.set(f),
-                        ))
-                        .child(
-                            ui::app_search_input(
-                                None,
-                                32.0,
-                                move || app.ag_session_search.get(),
-                                move || app.raw("搜索会话标题或目录…", "Search sessions…").to_string(),
-                                move |v| app.ag_session_search.set(v.to_owned()),
-                                move || app.ag_session_search.set(String::new()),
-                                None,
-                            )
-                            .w(px(280.0)),
-                        )
-                        .child(ui::app_button_icon_loading(
-                            icons::REFRESH_SVG,
-                            move || {
-                                if app.ag_sessions_loading.get() {
-                                    app.raw("刷新中…", "Refreshing…")
-                                } else {
-                                    app.raw("刷新", "Refresh")
-                                }
-                            },
-                            ButtonVariant::Secondary,
-                            ButtonSize::Md,
-                            move || app.ag_sessions_loading.get(),
-                            move || app.load_antigravity_sessions(),
-                        ))
-                        .child(ui::app_button_icon(
-                            icons::TRASH_SVG,
-                            move || app.raw("清理旧会话", "Clean Old"),
-                            ButtonVariant::Secondary,
-                            ButtonSize::Md,
-                            move || {
-                                let cutoff = chrono::Utc::now().timestamp_millis() - 30 * 86_400 * 1000;
-                                let stale: Vec<aitoolplus_core::session::SessionMeta> = app
-                                    .ag_sessions
-                                    .get_untracked()
-                                    .into_iter()
-                                    .filter(|s| s.last_active_at.is_some_and(|t| t > 0 && t < cutoff))
-                                    .map(Into::into)
-                                    .collect();
-                                if stale.is_empty() {
-                                    app.show_toast(
-                                        app.raw("暂无超过 30 天的旧会话", "No sessions older than 30 days"),
-                                        false,
-                                    );
-                                    return;
-                                }
-                                let count = stale.len();
-                                app.confirm_modal.set(Some(ConfirmModal {
-                                    title: app.raw("清理旧会话", "Clean Old Sessions"),
-                                    message: app.raw(
-                                        &format!("确定清理超过 30 天的 {count} 个旧会话吗？"),
-                                        &format!("Delete {count} sessions older than 30 days?"),
-                                    ),
-                                    action: ConfirmAction::CleanupAntigravitySessions(stale),
-                                }));
-                            },
-                        )),
-                )
-                .child(ui::badge(
-                    move || {
-                        let n = total_sig.get();
-                        app.raw(&format!("总计: {n}"), &format!("Total: {n}"))
-                    },
-                    BadgeTone::Neutral,
-                )),
-        )
-        .child(dynamic(move || {
-            let loading = app.ag_sessions_loading.get();
-            let filter = app.ag_session_filter.get();
-            let q = app.ag_session_search.get().trim().to_lowercase();
-            let filtered: Vec<AntigravitySessionMeta> = app
-                .ag_sessions
-                .get()
-                .into_iter()
-                .filter(|s| {
-                    let match_src = match filter {
-                        AntigravitySessionFilter::All => true,
-                        AntigravitySessionFilter::Cli => s.source == "cli",
-                        AntigravitySessionFilter::App => s.source == "app",
-                    };
-                    if !match_src {
-                        return false;
-                    }
-                    if q.is_empty() {
-                        return true;
-                    }
-                    s.title.to_lowercase().contains(&q)
-                        || s.preview.to_lowercase().contains(&q)
-                        || s.session_id.to_lowercase().contains(&q)
-                        || s.project_dir.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                })
-                .collect();
-
-            if loading && filtered.is_empty() {
-                return untracked(|| {
-                    ui::empty_state_loading(
-                        move || app.raw("正在扫描会话…", "Scanning sessions…"),
-                        move || app.raw("读取 CLI 与 App 会话目录中", "Scanning CLI and App session dirs"),
-                    )
-                });
-            }
-            if filtered.is_empty() {
-                return untracked(|| {
-                    ui::empty_state(
-                        icons::FILE_TEXT_SVG,
-                        move || app.raw("暂无 Antigravity 会话", "No Antigravity sessions"),
-                        move || app.raw("未找到符合筛选条件的会话记录", "No matching session records found"),
-                    )
-                });
-            }
-            let count = filtered.len();
-            let list_data = std::rc::Rc::new(filtered);
-            let list_data_k = std::rc::Rc::clone(&list_data);
-
-            untracked(|| {
-                view()
-                    .w_full()
-                    .p(px(12.0))
-                    .rounded(px(12.0))
-                    .bg(move || theme().sidebar)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .child(
-                        list(count, move |at| {
-                            let Some(s) = list_data.get(at.index()).cloned() else {
-                                return view();
-                            };
-                            let meta_for_open: aitoolplus_core::session::SessionMeta = s.clone().into();
-                            let meta_for_del = meta_for_open.clone();
-                            let is_cli = s.source == "cli";
-                            let title = if s.title.trim().is_empty() {
-                                s.session_id.clone()
-                            } else {
-                                s.title.clone()
-                            };
-                            let short_hash: String = s.session_id.chars().take(8).collect();
-                            let date_str = s
-                                .last_active_at
-                                .and_then(chrono::DateTime::from_timestamp_millis)
-                                .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-                                .unwrap_or_else(|| "—".into());
-                            let dir_str = s.project_dir.clone().unwrap_or_default();
-                            let resume_cmd = meta_for_open.resume_command.clone();
-
-                            view().w_full().pb(px(8.0)).child(
-                                ui::interactive_card()
-                                    .on_press(move || app.open_session_detail(None, meta_for_open.clone()))
-                                    .w_full()
-                                    .p(px(12.0))
-                                    .rounded(px(10.0))
-                                    .bg(move || theme().card)
-                                    .border_1()
-                                    .border_color(move || theme().border)
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .gap(px(5.0))
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .child(ui::badge(
-                                                        if is_cli { "CLI" } else { "App" },
-                                                        if is_cli { BadgeTone::Accent } else { BadgeTone::Neutral },
-                                                    ))
-                                                    .child(
-                                                        text(title.clone())
-                                                            .flex_1()
-                                                            .min_w(px(0.0))
-                                                            .text_size(px(13.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(move || theme().foreground)
-                                                            .number_of_lines(1),
-                                                    ),
-                                            )
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .gap(px(10.0))
-                                                    .child(
-                                                        view()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap(px(4.0))
-                                                            .child(icons::icon(icons::CLOCK_SVG, 11.0, || theme().muted_foreground))
-                                                            .child(
-                                                                text(date_str)
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(move || theme().muted_foreground),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        text(format!("#{short_hash}"))
-                                                            .text_size(px(11.0))
-                                                            .text_color(move || theme().muted_foreground),
-                                                    )
-                                                    .child((!dir_str.is_empty()).then(|| {
-                                                        view()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap(px(4.0))
-                                                            .child(icons::icon(icons::FOLDER_SVG, 11.0, || theme().muted_foreground))
-                                                            .child(
-                                                                text(dir_str)
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(move || theme().secondary)
-                                                                    .number_of_lines(1),
-                                                            )
-                                                    })),
-                                            ),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(resume_cmd.map(|cmd| {
-                                                ui::app_button_icon(
-                                                    icons::TERMINAL_SVG,
-                                                    move || app.raw("恢复命令", "Resume"),
-                                                    ButtonVariant::Secondary,
-                                                    ButtonSize::Sm,
-                                                    move || {
-                                                        let c = cmd.clone();
-                                                        app.spawn_app(async move {
-                                                            let _ = nsh_core::prelude::set_clipboard_text(c).await;
-                                                        });
-                                                        app.show_toast(
-                                                            app.raw("已复制恢复命令", "Resume command copied"),
-                                                            false,
-                                                        );
-                                                    },
-                                                )
-                                            }))
-                                            .child(ui::app_button_icon(
-                                                icons::TRASH_SVG,
-                                                move || app.raw("删除", "Delete"),
-                                                ButtonVariant::Danger,
-                                                ButtonSize::Sm,
-                                                move || {
-                                                    app.confirm_modal.set(Some(ConfirmModal {
-                                                        title: app.raw("删除会话", "Delete Session"),
-                                                        message: app.raw(
-                                                            &format!("确定删除会话「{title}」吗？"),
-                                                            &format!("Delete session \"{title}\"?"),
-                                                        ),
-                                                        action: ConfirmAction::DeleteSession(meta_for_del.clone()),
-                                                    }));
-                                                },
-                                            )),
-                                    ),
-                            )
-                        })
-                        .key_at(move |i| {
-                            list_data_k
-                                .get(i)
-                                .map(|s| format!("{}:{}", s.source, s.session_id))
-                        })
-                        .estimated_item_size(px(80.0))
-                        .viewport(nsh_core::ListViewport::Parent)
-                        .w_full(),
-                    )
-            })
-        }))
-}
+// Sessions tab now reuses `pages::tool_page::sessions_section_for_scope(app, SessionScope::Antigravity)`.
 
 // ---------------------------------------------------------------------------
 // Modals Overlay
