@@ -127,15 +127,25 @@ pub fn start_background_loops(app: AppStore) {
     // - completely skipped while hidden in tray (catches up on reopen above)
     struct DesktopAutoUpdateHost {
         app: AppStore,
+        startup_pending: bool,
     }
     impl aitoolplus_core::updater::AutoUpdateHost for DesktopAutoUpdateHost {
         async fn sleep(&mut self, duration: Duration) {
             timer(duration).await;
         }
         async fn run_check(&mut self) -> aitoolplus_core::updater::AutoUpdateStep {
-            self.app.check_updates_silent().await
+            let step = if self.startup_pending {
+                self.app.check_updates_silent_startup().await
+            } else {
+                self.app.check_updates_silent().await
+            };
+            if step != aitoolplus_core::updater::AutoUpdateStep::RetryableFailure {
+                self.startup_pending = false;
+            }
+            step
         }
         async fn should_poll(&mut self, check_interval: chrono::Duration) -> Option<bool> {
+            self.startup_pending = false;
             if !self.app.window_open().get_untracked() {
                 return Some(false);
             }
@@ -143,7 +153,10 @@ pub fn start_background_loops(app: AppStore) {
         }
     }
     app.spawn_app(async move {
-        let mut host = DesktopAutoUpdateHost { app };
+        let mut host = DesktopAutoUpdateHost {
+            app,
+            startup_pending: true,
+        };
         aitoolplus_core::updater::drive_auto_update_loop(
             aitoolplus_core::updater::AutoUpdateSchedule::production(),
             &mut host,

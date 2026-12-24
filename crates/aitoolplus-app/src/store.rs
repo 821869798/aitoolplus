@@ -4638,6 +4638,23 @@ impl AppStore {
 
     // --- Updates ---
 
+    pub fn can_run_silent_auto_update_untracked(&self) -> bool {
+        let enabled = self.settings.with_untracked(|s| s.auto_update_check_enabled);
+        let phase = self.update_phase.get_untracked();
+        let checking = self.update_checking.get_untracked();
+        let silent_in_flight = self.update_silent_in_flight.with(|v| *v);
+        let already_available = self
+            .update_info
+            .with_untracked(|info| info.as_ref().is_some_and(|i| i.update_available));
+        should_run_silent_auto_update_base(
+            enabled,
+            phase,
+            checking,
+            silent_in_flight,
+            already_available,
+        )
+    }
+
     pub fn is_auto_update_due_for_interval(&self, interval: chrono::Duration) -> bool {
         let (enabled, last_check) = self
             .settings
@@ -4667,9 +4684,25 @@ impl AppStore {
     }
 
     pub async fn check_updates_silent(&self) -> aitoolplus_core::updater::AutoUpdateStep {
+        self.check_updates_silent_with_options(false).await
+    }
+
+    pub async fn check_updates_silent_startup(&self) -> aitoolplus_core::updater::AutoUpdateStep {
+        self.check_updates_silent_with_options(true).await
+    }
+
+    async fn check_updates_silent_with_options(
+        &self,
+        ignore_cooldown: bool,
+    ) -> aitoolplus_core::updater::AutoUpdateStep {
         use aitoolplus_core::updater::AutoUpdateStep;
 
-        if !self.is_auto_update_due_untracked() {
+        let allowed = if ignore_cooldown {
+            self.can_run_silent_auto_update_untracked()
+        } else {
+            self.is_auto_update_due_untracked()
+        };
+        if !allowed {
             return AutoUpdateStep::Handled;
         }
         struct SilentCheckGuard(Stored<bool>);
@@ -5199,6 +5232,26 @@ fn reorder_subset_in_place(
     true
 }
 
+fn should_run_silent_auto_update_base(
+    enabled: bool,
+    phase: UpdatePhase,
+    checking: bool,
+    silent_in_flight: bool,
+    already_available: bool,
+) -> bool {
+    if !enabled || checking || silent_in_flight || already_available {
+        return false;
+    }
+    !matches!(
+        phase,
+        UpdatePhase::Checking
+            | UpdatePhase::Available
+            | UpdatePhase::Downloading
+            | UpdatePhase::Ready
+            | UpdatePhase::Installing
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn should_run_silent_auto_update(
     enabled: bool,
@@ -5210,20 +5263,17 @@ fn should_run_silent_auto_update(
     silent_in_flight: bool,
     already_available: bool,
 ) -> bool {
-    if !enabled || checking || silent_in_flight || already_available {
-        return false;
-    }
-    if matches!(
+    should_run_silent_auto_update_base(
+        enabled,
         phase,
-        UpdatePhase::Checking
-            | UpdatePhase::Available
-            | UpdatePhase::Downloading
-            | UpdatePhase::Ready
-            | UpdatePhase::Installing
-    ) {
-        return false;
-    }
-    aitoolplus_core::updater::is_auto_update_check_due_duration(last_check_rfc3339, now, interval)
+        checking,
+        silent_in_flight,
+        already_available,
+    ) && aitoolplus_core::updater::is_auto_update_check_due_duration(
+        last_check_rfc3339,
+        now,
+        interval,
+    )
 }
 
 #[cfg(test)]
@@ -5411,6 +5461,91 @@ mod tests {
             false,
             false,
         ));
+    }
+
+    #[test]
+    fn silent_auto_update_startup_ignores_cooldown_but_respects_enabled_and_active_phases() {
+        let now = chrono::Utc::now();
+        let interval = chrono::Duration::hours(4);
+        let very_recent = (now - chrono::Duration::seconds(30)).to_rfc3339();
+
+        // Background/tray check is skipped during cooldown...
+        assert!(!should_run_silent_auto_update(
+            true,
+            Some(&very_recent),
+            now,
+            interval,
+            UpdatePhase::Idle,
+            false,
+            false,
+            false,
+        ));
+        // ...while cold startup base check still runs and refreshes last_update_check_time.
+        assert!(should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Idle,
+            false,
+            false,
+            false,
+        ));
+        assert!(should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Current,
+            false,
+            false,
+            false,
+        ));
+        assert!(should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Failed,
+            false,
+            false,
+            false,
+        ));
+        // Still respects disabled / in-flight / already-available / active phases.
+        assert!(!should_run_silent_auto_update_base(
+            false,
+            UpdatePhase::Idle,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Idle,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Idle,
+            false,
+            true,
+            false,
+        ));
+        assert!(!should_run_silent_auto_update_base(
+            true,
+            UpdatePhase::Idle,
+            false,
+            false,
+            true,
+        ));
+        for active_phase in [
+            UpdatePhase::Checking,
+            UpdatePhase::Available,
+            UpdatePhase::Downloading,
+            UpdatePhase::Ready,
+            UpdatePhase::Installing,
+        ] {
+            assert!(!should_run_silent_auto_update_base(
+                true,
+                active_phase,
+                false,
+                false,
+                false,
+            ));
+        }
     }
 
     #[test]
