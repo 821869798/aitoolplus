@@ -50,7 +50,7 @@ fn kimi_plugins_section(app: AppStore) -> View {
                                 icons::REFRESH_SVG,
                                 move || app.raw("刷新", "Refresh"),
                                 ButtonVariant::Secondary,
-                                ButtonSize::Sm,
+                                ButtonSize::Md,
                                 move || rev.update(|v| *v += 1),
                             )
                             .test_id("kimi-plugins-refresh"),
@@ -60,7 +60,7 @@ fn kimi_plugins_section(app: AppStore) -> View {
                                 icons::FOLDER_SVG,
                                 move || app.raw("打开目录", "Open Folder"),
                                 ButtonVariant::Secondary,
-                                ButtonSize::Sm,
+                                ButtonSize::Md,
                                 move || {
                                     let paths = app.paths();
                                     let pdir = plugin_manager::kimi_plugins_dir(&paths);

@@ -1081,7 +1081,7 @@ fn opencode_model_settings_card(app: AppStore) -> View {
                 .child(ui::app_button(
                     move || app.raw("保存模型设置", "Save Model Settings"),
                     ButtonVariant::Primary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         let settings = opencode::OpenCodeModelSettings {
                             model: model
@@ -1230,7 +1230,7 @@ fn openclaw_model_settings_card(app: AppStore) -> View {
                 .child(ui::app_button(
                     move || app.raw("保存模型设置", "Save Model Settings"),
                     ButtonVariant::Primary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         let fbs: Vec<String> = fallbacks
                             .get_untracked()
@@ -1402,7 +1402,7 @@ fn pi_model_settings_card(app: AppStore) -> View {
                 .child(ui::app_button(
                     move || app.raw("保存设置", "Save Settings"),
                     ButtonVariant::Primary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || app.save_pi_model_settings(draft.get_untracked()),
                 )),
         )

@@ -202,7 +202,7 @@ pub fn pi_other_settings_section(app: AppStore) -> View {
                         .child(ui::app_button(
                             move || app.raw("格式化", "Format JSON"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 let raw = app.pi_other_json.get_untracked();
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -215,7 +215,7 @@ pub fn pi_other_settings_section(app: AppStore) -> View {
                         .child(ui::app_button(
                             move || app.raw("重载", "Reload"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 let val = aitoolplus_core::pi_pages::read_other_settings(&app.paths())
                                     .unwrap_or_else(|_| serde_json::json!({}));
@@ -225,7 +225,7 @@ pub fn pi_other_settings_section(app: AppStore) -> View {
                         .child(ui::app_button(
                             move || app.raw("保存设置", "Save Settings"),
                             ButtonVariant::Primary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 let raw = app.pi_other_json.get_untracked();
                                 let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -450,14 +450,14 @@ fn opencode_plugins_card(app: AppStore) -> View {
                             icons::REFRESH_SVG,
                             move || app.raw("刷新", "Refresh"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || rev.update(|v| *v += 1),
                         ))
                         .child(ui::app_button_icon(
                             icons::FOLDER_SVG,
                             move || app.raw("打开目录", "Open Folder"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 let paths = app.paths();
                                 let pdir = opencode_addons::opencode_plugins_dir(&paths);
@@ -680,7 +680,7 @@ fn opencode_plugins_card(app: AppStore) -> View {
                         icons::PLUS_SVG,
                         move || app.raw("添加插件", "Add Plugin"),
                         ButtonVariant::Primary,
-                        ButtonSize::Sm,
+                        ButtonSize::Md,
                         move || add_one(draft.get_untracked()),
                     )
                     .test_id("opencode-plugin-add-btn"),
@@ -870,7 +870,7 @@ fn addon_kind_card(app: AppStore, kind: AddonKind, title: &'static str) -> View 
                 .child(ui::app_button(
                     move || app.raw("清空运行时", "Clear Runtime"),
                     ButtonVariant::Danger,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         let paths = app.paths();
                         let mut snap = app.store_snapshot();
@@ -886,7 +886,7 @@ fn addon_kind_card(app: AppStore, kind: AddonKind, title: &'static str) -> View 
                 .child(ui::app_button(
                     move || app.raw("直接应用", "Apply Directly"),
                     ButtonVariant::Secondary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         let raw = draft_json.get_untracked();
                         let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -907,7 +907,7 @@ fn addon_kind_card(app: AppStore, kind: AddonKind, title: &'static str) -> View 
                 .child(ui::app_button(
                     move || app.raw("保存为档案", "Save as Profile"),
                     ButtonVariant::Primary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         let name = draft_name.get_untracked();
                         let raw = draft_json.get_untracked();

@@ -173,7 +173,7 @@ fn installed_tab(app: AppStore) -> View {
                                     icons::SPARKLES_SVG,
                                     move || app.raw("导入现有技能", "Import Existing"),
                                     ButtonVariant::Primary,
-                                    ButtonSize::Sm,
+                                    ButtonSize::Md,
                                     move || app.skills_busy_action.get() == Some("import"),
                                     move || app.import_existing_skills(),
                                 )
@@ -200,7 +200,7 @@ fn installed_tab(app: AppStore) -> View {
                                         }
                                     },
                                     ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
+                                    ButtonSize::Md,
                                     move || app.skills_busy_action.get() == Some("update_all"),
                                     move || app.update_all_skills(),
                                 )
@@ -218,7 +218,7 @@ fn installed_tab(app: AppStore) -> View {
                                     icons::GITHUB_SVG,
                                     move || app.raw("从 Git 安装", "Install from Git"),
                                     ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
+                                    ButtonSize::Md,
                                     move || app.skill_git_modal.set(Some(String::new())),
                                 )
                                 .test_id("skills-git-btn"),
@@ -234,8 +234,8 @@ fn installed_tab(app: AppStore) -> View {
                                     .test_id("skills-more-actions-btn")
                                     .role(AccessibilityRole::Button)
                                     .focusable(true)
-                                    .h(px(26.0))
-                                    .px(px(9.0))
+                                    .h(px(32.0))
+                                    .px(px(12.0))
                                     .rounded(px(7.0))
                                     .flex_row()
                                     .flex_shrink_0()
@@ -269,7 +269,7 @@ fn installed_tab(app: AppStore) -> View {
                                         let open = more_open.get();
                                         untracked(move || {
                                             if busy {
-                                                view().child(icons::spinner(12.5, move || {
+                                                view().child(icons::spinner(14.0, move || {
                                                     theme().secondary
                                                 }))
                                             } else {
@@ -279,7 +279,7 @@ fn installed_tab(app: AppStore) -> View {
                                                     } else {
                                                         icons::CHEVRON_DOWN_SVG
                                                     },
-                                                    12.5,
+                                                    14.0,
                                                     move || theme().secondary,
                                                 ))
                                             }
@@ -287,8 +287,8 @@ fn installed_tab(app: AppStore) -> View {
                                     }))
                                     .child(
                                         text(move || app.tr("skills.more_actions"))
-                                            .text_size(px(11.5))
-                                            .line_height(ui::safe_line_height(11.5))
+                                            .text_size(px(12.5))
+                                            .line_height(ui::safe_line_height(12.5))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(move || theme().foreground)
                                             .number_of_lines(1),

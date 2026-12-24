@@ -257,7 +257,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                         .child(
                             ui::app_search_input_submit(
                                 Some("usage-pricing-search"),
-                                30.0,
+                                32.0,
                                 move || app.usage_pricing_search.get(),
                                 move || app.raw("搜索模型（回车编辑/新增）…", "Search (Enter to edit/add)…").to_string(),
                                 move |v| app.usage_pricing_search.set(v.to_owned()),
@@ -287,7 +287,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                     )
                                 },
                                 ButtonVariant::Secondary,
-                                ButtonSize::Sm,
+                                ButtonSize::Md,
                                 move || {
                                     app.usage_pricing_picker_open.set(true);
                                     app.load_pricing_catalog(false);
@@ -300,7 +300,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                 icons::PLUS_SVG,
                                 move || app.raw("新增定价", "Add Pricing"),
                                 ButtonVariant::Primary,
-                                ButtonSize::Sm,
+                                ButtonSize::Md,
                                 move || {
                                     let q = app.usage_pricing_search.get_untracked().trim().to_owned();
                                     app.usage_pricing_dialog.set(Some(empty_pricing_draft(&q)));
@@ -631,7 +631,7 @@ fn auto_sync_card(app: AppStore) -> View {
                                 }
                             },
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 app.usage_pricing_sync_picker_open.set(true);
                                 app.load_pricing_catalog(false);
@@ -650,7 +650,7 @@ fn auto_sync_card(app: AppStore) -> View {
                                 }
                             },
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || app.usage_models_dev_syncing.get(),
                             move || app.sync_models_dev_pricing(),
                         )
@@ -665,7 +665,7 @@ fn auto_sync_card(app: AppStore) -> View {
                             }
                         },
                         ButtonVariant::Secondary,
-                        ButtonSize::Sm,
+                        ButtonSize::Md,
                         move || app.usage_backfilling.get(),
                         move || app.backfill_usage_costs(),
                     )),

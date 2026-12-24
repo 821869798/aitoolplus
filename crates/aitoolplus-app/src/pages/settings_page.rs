@@ -1283,7 +1283,7 @@ fn about_tab(app: AppStore) -> View {
                                                     } else {
                                                         ButtonVariant::Primary
                                                     },
-                                                    ButtonSize::Sm,
+                                                    ButtonSize::Md,
                                                     move || app.update_checking.get(),
                                                     move || app.check_updates(),
                                                 )
@@ -1294,7 +1294,7 @@ fn about_tab(app: AppStore) -> View {
                                                     icons::DOWNLOAD_SVG,
                                                     move || app.raw("下载更新", "Download"),
                                                     ButtonVariant::Primary,
-                                                    ButtonSize::Sm,
+                                                    ButtonSize::Md,
                                                     move || app.download_update(),
                                                 )
                                                 .test_id("settings-download-update-btn")
@@ -1303,7 +1303,7 @@ fn about_tab(app: AppStore) -> View {
                                                 ui::app_button(
                                                     move || app.raw("取消下载", "Cancel"),
                                                     ButtonVariant::Secondary,
-                                                    ButtonSize::Sm,
+                                                    ButtonSize::Md,
                                                     move || app.cancel_update_download(),
                                                 )
                                                 .test_id("settings-cancel-update-btn")
@@ -1313,7 +1313,7 @@ fn about_tab(app: AppStore) -> View {
                                                     icons::REFRESH_SVG,
                                                     move || app.raw("安装并重启", "Install & Restart"),
                                                     ButtonVariant::Primary,
-                                                    ButtonSize::Sm,
+                                                    ButtonSize::Md,
                                                     move || app.install_downloaded_update(),
                                                 )
                                                 .test_id("settings-install-update-btn")
@@ -1324,7 +1324,7 @@ fn about_tab(app: AppStore) -> View {
                                                     icons::EXTERNAL_LINK_SVG,
                                                     move || app.raw("发布页", "Release"),
                                                     ButtonVariant::Secondary,
-                                                    ButtonSize::Sm,
+                                                    ButtonSize::Md,
                                                     move || {
                                                         let _ = nsh_core::prelude::open_url(&url_open);
                                                     },

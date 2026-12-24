@@ -567,7 +567,7 @@ fn requests_tab(app: AppStore) -> View {
                                 icons::TRASH_SVG,
                                 move || app.raw("清空日志", "Clear Logs"),
                                 ButtonVariant::Danger,
-                                ButtonSize::Sm,
+                                ButtonSize::Md,
                                 move || app.clear_gateway_request_logs(),
                             )
                             .disabled(move || app.gw_requests.with(Vec::is_empty)),
@@ -576,7 +576,7 @@ fn requests_tab(app: AppStore) -> View {
                             icons::REFRESH_SVG,
                             move || app.raw("刷新日志", "Refresh"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || app.refresh_gateway_state(),
                         )),
                 ),
@@ -776,7 +776,7 @@ fn settings_tab(app: AppStore) -> View {
                         ui::app_button(
                             move || app.raw("保存", "Save"),
                             ButtonVariant::Primary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || save_port(),
                         )
                         .test_id("gw-port-save"),
@@ -834,7 +834,7 @@ fn settings_tab(app: AppStore) -> View {
                         ui::app_button(
                             move || app.raw("保存", "Save"),
                             ButtonVariant::Primary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || save_retryable(),
                         )
                         .test_id("gw-retryable-status-save"),
@@ -843,7 +843,7 @@ fn settings_tab(app: AppStore) -> View {
                         ui::app_button(
                             move || app.raw("恢复默认", "Reset"),
                             ButtonVariant::Secondary,
-                            ButtonSize::Sm,
+                            ButtonSize::Md,
                             move || {
                                 let def = aitoolplus_core::gateway::retryable_status::default_retryable_status_codes_compact();
                                 retry_draft.set(def.clone());

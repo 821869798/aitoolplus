@@ -65,7 +65,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                                         icons::ARROW_LEFT_SVG,
                                         move || app.raw("返回", "Back"),
                                         ButtonVariant::Secondary,
-                                        ButtonSize::Sm,
+                                        ButtonSize::Md,
                                         move || app.close_session_detail(),
                                     )
                                     .flex_shrink_0()
@@ -110,7 +110,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                                         icons::TERMINAL_SVG,
                                         move || app.raw("恢复命令", "Resume"),
                                         ButtonVariant::Secondary,
-                                        ButtonSize::Sm,
+                                        ButtonSize::Md,
                                         move || {
                                             let c = cmd.clone();
                                             app.spawn_app(async move {
@@ -124,7 +124,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                                     icons::COPY_SVG,
                                     move || app.raw("导出 Markdown", "Export MD"),
                                     ButtonVariant::Secondary,
-                                    ButtonSize::Sm,
+                                    ButtonSize::Md,
                                     move || app.export_session_markdown(meta_export.clone()),
                                 )),
                         ),

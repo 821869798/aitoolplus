@@ -136,7 +136,7 @@ pub fn embedded_antigravity_plugins(app: AppStore) -> View {
                     icons::REFRESH_SVG,
                     move || app.raw("刷新目录", "Refresh Catalog"),
                     ButtonVariant::Secondary,
-                    ButtonSize::Sm,
+                    ButtonSize::Md,
                     move || {
                         app.pm_busy_keys
                             .with(|s| s.contains(&format!("{}::mkt:refresh", papp.key())))
@@ -180,7 +180,7 @@ fn embedded_header(
                 }
             },
             ButtonVariant::Secondary,
-            ButtonSize::Sm,
+            ButtonSize::Md,
             move || {
                 app.pm_busy_keys
                     .with(|s| s.contains(&format!("{}::mkt:refresh", papp.key())))
@@ -196,7 +196,7 @@ fn embedded_header(
                 icons::PLUS_SVG,
                 move || app.raw("添加市场", "Add Marketplace"),
                 ButtonVariant::Primary,
-                ButtonSize::Sm,
+                ButtonSize::Md,
                 move || app.pm_add_market_modal.set(Some((papp, String::new()))),
             )
             .test_id("tool-plugins-add-market"),
