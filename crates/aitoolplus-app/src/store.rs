@@ -2062,6 +2062,11 @@ pub enum ConfirmAction {
     DeleteBackupFile(PathBuf),
     RestoreBackup(PathBuf),
     RestoreSkillsToPlain,
+    BatchDeleteSkills(Vec<String>),
+    OverwriteGitSkills {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+        selected_subpaths: Vec<String>,
+    },
     OverwriteImportSkillDir(PathBuf),
     OverwriteInstallSkillZip(PathBuf),
     UninstallPlugin(aitoolplus_core::plugin_manager::PluginApp, String, String),
@@ -2248,6 +2253,45 @@ pub struct McpDialogDraft {
     pub headers_json: String,
     pub group: String,
     pub enabled_tools: Vec<ToolId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillMultiSelectItem {
+    pub key: String,
+    pub name: String,
+    pub subtitle: String,
+    pub description: Option<String>,
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SkillMultiSelectMode {
+    BatchDelete,
+    InstallFromGit {
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillMultiSelectModalState {
+    pub title: String,
+    pub subtitle: String,
+    pub mode: SkillMultiSelectMode,
+    pub items: Vec<SkillMultiSelectItem>,
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillMetadataDraft {
+    pub skill_id: String,
+    pub group: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillAddTagDraft {
+    pub skill_id: String,
+    pub tag: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2472,6 +2516,11 @@ pub struct AppStore {
     pub skills_tool_filter: Signal<Option<ToolId>>,
     pub skill_git_modal: Signal<Option<String>>,
     pub skill_detail_modal: Signal<Option<SkillDetailDraft>>,
+    pub skill_multi_select_modal: Signal<Option<SkillMultiSelectModalState>>,
+    pub skill_multi_select_search: Signal<String>,
+    pub skill_multi_select_selected: Signal<std::collections::HashSet<String>>,
+    pub skill_metadata_modal: Signal<Option<SkillMetadataDraft>>,
+    pub skill_add_tag_modal: Signal<Option<SkillAddTagDraft>>,
     pub skill_store_source: Signal<SkillStoreSource>,
     pub skill_store_search: Signal<String>,
     pub skill_store_query: Signal<String>,
@@ -2742,6 +2791,14 @@ impl AppStore {
             skills_tool_filter: signal(None),
             skill_git_modal: signal(None),
             skill_detail_modal: signal_with(None, SignalEquals::Never),
+            skill_multi_select_modal: signal_with(None, SignalEquals::Never),
+            skill_multi_select_search: signal(String::new()),
+            skill_multi_select_selected: signal_with(
+                std::collections::HashSet::new(),
+                SignalEquals::Never,
+            ),
+            skill_metadata_modal: signal_with(None, SignalEquals::Never),
+            skill_add_tag_modal: signal_with(None, SignalEquals::Never),
             skill_store_source: signal(SkillStoreSource::SkillsSh),
             skill_store_search: signal(String::new()),
             skill_store_query: signal(String::new()),
@@ -4305,6 +4362,15 @@ impl AppStore {
 
     // --- Confirm modal ---
 
+    pub fn dismiss_confirm_modal(&self) {
+        if let Some(modal) = self.confirm_modal.get_untracked() {
+            self.confirm_modal.set(None);
+            if let ConfirmAction::OverwriteGitSkills { cloned, .. } = modal.action {
+                aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+            }
+        }
+    }
+
     pub fn execute_confirm(&self) {
         let Some(modal) = self.confirm_modal.get_untracked() else {
             return;
@@ -4427,6 +4493,11 @@ impl AppStore {
             ConfirmAction::DeleteAntigravityAccount(id) => self.delete_antigravity_account(&id),
             ConfirmAction::DeleteMcpServer(id) => self.delete_mcp_server(&id),
             ConfirmAction::DeleteSkill(id) => self.delete_skill(&id),
+            ConfirmAction::BatchDeleteSkills(ids) => self.batch_delete_skills(ids),
+            ConfirmAction::OverwriteGitSkills {
+                cloned,
+                selected_subpaths,
+            } => self.execute_install_git_candidates(cloned, selected_subpaths),
             ConfirmAction::DeleteSession(meta) => self.delete_session(meta),
             ConfirmAction::CleanupAntigravitySessions(stale) => {
                 self.cleanup_antigravity_sessions(stale);

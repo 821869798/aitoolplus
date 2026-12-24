@@ -10,7 +10,8 @@ use nsh_base::{PopoverEvent, SelectItem, button, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::store::{
-    AppStore, ConfirmAction, ConfirmModal, SkillDetailDraft, SkillStoreSource, SkillsPageTab,
+    AppStore, ConfirmAction, ConfirmModal, SkillAddTagDraft, SkillDetailDraft, SkillMetadataDraft,
+    SkillMultiSelectMode, SkillStoreSource, SkillsPageTab,
 };
 use crate::ui::{self, BadgeTone, ButtonSize, ButtonVariant, icons, theme as ut};
 
@@ -24,6 +25,55 @@ const STORE_CHIPS: &[(&str, &str, &str)] = &[
     ("Claude", "Claude", "claude"),
     ("文档助手", "Docs", "notion"),
 ];
+
+fn skill_matches_query(sk: &Skill, q: &str) -> bool {
+    q.is_empty()
+        || sk.name.to_lowercase().contains(q)
+        || sk
+            .description
+            .as_deref()
+            .is_some_and(|d| d.to_lowercase().contains(q))
+        || sk
+            .user_note
+            .as_deref()
+            .is_some_and(|n| n.to_lowercase().contains(q))
+        || sk
+            .user_group
+            .as_deref()
+            .is_some_and(|g| g.to_lowercase().contains(q))
+        || sk.central_path.to_lowercase().contains(q)
+        || sk.tags.iter().any(|tag| tag.to_lowercase().contains(q))
+}
+
+fn open_skill_dir_safely(app: AppStore, path: &std::path::Path) {
+    if !path.exists() {
+        app.show_toast(
+            app.raw("目录不存在或已被移除", "Directory does not exist"),
+            true,
+        );
+        return;
+    }
+    if let Err(e) = opener::open(path) {
+        app.show_toast(
+            app.raw(
+                &format!("打开目录失败：{e}"),
+                &format!("Failed to open directory: {e}"),
+            ),
+            true,
+        );
+    }
+}
+
+fn invert_selected_keys(
+    selected: &mut std::collections::HashSet<String>,
+    visible_keys: &[String],
+) {
+    for k in visible_keys {
+        if !selected.remove(k) {
+            selected.insert(k.clone());
+        }
+    }
+}
 
 fn format_installs(installs: u64) -> String {
     if installs >= 1_000_000 {
@@ -447,36 +497,49 @@ fn installed_tab(app: AppStore) -> View {
                     .w(px(300.0)),
                 )
                 .child(
-                    text(move || {
-                        let q = app.skill_search.get().trim().to_lowercase();
-                        app.with_store(|st| {
-                            let all = skills::list(&st.skills);
-                            let total = all.len();
-                            if q.is_empty() {
-                                return app.raw(
-                                    &format!("共 {total} 个已安装技能"),
-                                    &format!("Total {total} installed"),
-                                );
-                            }
-                            let matched = all
-                                .into_iter()
-                                .filter(|sk| {
-                                    sk.name.to_lowercase().contains(&q)
-                                        || sk.description
-                                            .as_deref()
-                                            .unwrap_or("")
-                                            .to_lowercase()
-                                            .contains(&q)
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            text(move || {
+                                let q = app.skill_search.get().trim().to_lowercase();
+                                app.with_store(|st| {
+                                    let all = skills::list(&st.skills);
+                                    let total = all.len();
+                                    if q.is_empty() {
+                                        return app.raw(
+                                            &format!("共 {total} 个已安装技能"),
+                                            &format!("Total {total} installed"),
+                                        );
+                                    }
+                                    let matched = all
+                                        .into_iter()
+                                        .filter(|sk| skill_matches_query(sk, &q))
+                                        .count();
+                                    app.raw(
+                                        &format!("匹配 {matched}/{total} 个技能"),
+                                        &format!("{matched}/{total} skills"),
+                                    )
                                 })
-                                .count();
-                            app.raw(
-                                &format!("匹配 {matched}/{total} 个技能"),
-                                &format!("{matched}/{total} skills"),
-                            )
-                        })
-                    })
-                    .text_size(px(12.0))
-                    .text_color(move || theme().muted_foreground),
+                            })
+                            .text_size(px(12.0))
+                            .text_color(move || theme().muted_foreground),
+                        )
+                        .child(when(
+                            move || app.with_store(|st| !st.skills.skills.is_empty()),
+                            move || {
+                                ui::app_button_icon(
+                                    icons::TRASH_SVG,
+                                    move || app.raw("批量删除", "Batch Delete"),
+                                    ButtonVariant::Danger,
+                                    ButtonSize::Md,
+                                    move || app.open_batch_delete_skills_modal(),
+                                )
+                                .test_id("skills-batch-delete-btn")
+                                .disabled(move || app.skills_busy.get())
+                            },
+                        )),
                 ),
         )
         .child({
@@ -489,15 +552,7 @@ fn installed_tab(app: AppStore) -> View {
                     app.with_store(|st| {
                         skills::list(&st.skills)
                             .into_iter()
-                            .filter(|sk| {
-                                q.is_empty()
-                                    || sk.name.to_lowercase().contains(&q)
-                                    || sk.description
-                                        .as_deref()
-                                        .unwrap_or("")
-                                        .to_lowercase()
-                                        .contains(&q)
-                            })
+                            .filter(|sk| skill_matches_query(sk, &q))
                             .collect::<Vec<Skill>>()
                     })
                 },
@@ -1736,6 +1791,9 @@ pub fn skills_modals_overlay(app: AppStore) -> View {
         .child(git_install_modal(app))
         .child(skill_repo_manager_modal(app))
         .child(skill_detail_drawer(app))
+        .child(skill_multi_select_modal(app))
+        .child(skill_metadata_modal(app))
+        .child(skill_add_tag_modal(app))
 }
 
 fn add_repo_action(app: AppStore) {
@@ -1977,7 +2035,7 @@ fn git_install_modal(app: AppStore) -> impl IntoElement {
                     move || app.raw("Git 仓库 URL", "Git Repository URL"),
                     ui::app_input(
                         move || app.skill_git_modal.get().unwrap_or_default(),
-                        "https://github.com/owner/repo",
+                        "https://github.com/owner/repo 或 .../tree/branch/skills/xxx",
                         move |v| app.skill_git_modal.set(Some(v.to_owned())),
                     )
                     .on_submit(move |_: &str| app.install_skill_from_git()),
@@ -2160,9 +2218,7 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                         icons::EXTERNAL_LINK_SVG,
                                         app.raw("打开", "Open"),
                                         false,
-                                        move || {
-                                            let _ = opener::open(&open_folder);
-                                        },
+                                        move || open_skill_dir_safely(app, &open_folder),
                                     )),
                             );
 
@@ -2385,10 +2441,142 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                             tool_grid = tool_grid.child(row);
                         }
 
-                        let mut tags_row = view().w_full().flex_row().flex_wrap().gap(px(4.0));
+                        let sid_for_meta = skill_id.clone();
+                        let group_str = live_skill.user_group.clone().unwrap_or_default();
+                        let note_str = live_skill.user_note.clone().unwrap_or_default();
+                        let group_for_edit = group_str.clone();
+                        let note_for_edit = note_str.clone();
+                        let meta_card = view()
+                            .w_full()
+                            .p(px(10.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme().sidebar)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                text(move || app.raw("分组", "Group"))
+                                                    .text_size(px(11.5))
+                                                    .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(
+                                                text(if group_str.is_empty() {
+                                                    app.raw("未分组", "Ungrouped").to_string()
+                                                } else {
+                                                    group_str
+                                                })
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || theme().foreground)
+                                                .number_of_lines(1),
+                                            ),
+                                    )
+                                    .child((!note_str.is_empty()).then(|| {
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                text(move || app.raw("备注", "Note"))
+                                                    .text_size(px(11.5))
+                                                    .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(
+                                                text(note_str)
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .text_size(px(12.0))
+                                                    .text_color(move || theme().secondary)
+                                                    .number_of_lines(2),
+                                            )
+                                    })),
+                            )
+                            .child(
+                                ui::app_compact_action_pill(
+                                    icons::PENCIL_SVG,
+                                    app.raw("编辑", "Edit"),
+                                    false,
+                                    move || {
+                                        app.skill_metadata_modal.set(Some(SkillMetadataDraft {
+                                            skill_id: sid_for_meta.clone(),
+                                            group: group_for_edit.clone(),
+                                            note: note_for_edit.clone(),
+                                        }));
+                                    },
+                                )
+                                .test_id("skill-drawer-edit-meta"),
+                            );
+
+                        let sid_for_add_tag = skill_id.clone();
+                        let mut tags_row = view().w_full().flex_row().flex_wrap().items_center().gap(px(5.0));
                         for tag in &live_skill.tags {
-                            tags_row = tags_row.child(ui::badge(tag.clone(), BadgeTone::Accent));
+                            let sid_rm = skill_id.clone();
+                            let tag_rm = tag.clone();
+                            let tag_label = tag.clone();
+                            tags_row = tags_row.child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(999.0))
+                                    .bg(ut::accent_subtle)
+                                    .border_1()
+                                    .border_color(ut::accent_border)
+                                    .child(
+                                        text(tag_label)
+                                            .text_size(px(11.0))
+                                            .text_color(ut::accent_text),
+                                    )
+                                    .child(
+                                        button()
+                                            .test_id(&format!("skill-drawer-rm-tag-{tag_rm}"))
+                                            .on_press(move || app.remove_skill_tag(&sid_rm, &tag_rm))
+                                            .p(px(1.0))
+                                            .cursor(Cursor::Pointer)
+                                            .child(icons::icon(icons::X_SVG, 10.0, ut::accent_text)),
+                                    ),
+                            );
                         }
+                        tags_row = tags_row.child(
+                            ui::app_compact_action_pill(
+                                icons::PLUS_SVG,
+                                app.raw("添加标签", "Add Tag"),
+                                false,
+                                move || {
+                                    app.skill_add_tag_modal.set(Some(SkillAddTagDraft {
+                                        skill_id: sid_for_add_tag.clone(),
+                                        tag: String::new(),
+                                    }));
+                                },
+                            )
+                            .test_id("skill-drawer-add-tag"),
+                        );
+
+                        let tags_section = view()
+                            .w_full()
+                            .gap(px(6.0))
+                            .child(
+                                text(move || app.raw("标签", "Tags"))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(tags_row);
 
                         view()
                             .w_full()
@@ -2402,8 +2590,9 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                             }))
                             .child(path_card)
                             .child(repo_card)
+                            .child(meta_card)
                             .child(local_only_card)
-                            .child((!live_skill.tags.is_empty()).then(|| tags_row))
+                            .child(tags_section)
                             .child(
                                 view()
                                     .w_full()
@@ -2646,9 +2835,7 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                     move || app.raw("打开目录", "Open Folder"),
                                     ButtonVariant::Secondary,
                                     ButtonSize::Md,
-                                    move || {
-                                        let _ = opener::open(&folder);
-                                    },
+                                    move || open_skill_dir_safely(app, &folder),
                                 ))
                                 .child(ui::app_button_icon(
                                     icons::POWER_SVG,
@@ -2700,6 +2887,578 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
     )
 }
 
+fn skill_multi_select_modal(app: AppStore) -> impl IntoElement {
+    when(
+        move || app.skill_multi_select_modal.with(Option::is_some),
+        move || {
+            let title = move || {
+                app.skill_multi_select_modal
+                    .with(|m| m.as_ref().map(|x| x.title.clone()).unwrap_or_default())
+            };
+            let subtitle = move || {
+                app.skill_multi_select_modal
+                    .with(|m| m.as_ref().map(|x| x.subtitle.clone()).unwrap_or_default())
+            };
+
+            let subbar = view()
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    text(subtitle)
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(move || theme().secondary),
+                )
+                .child(ui::app_search_input(
+                    Some("skill-multi-select-search"),
+                    32.0,
+                    move || app.skill_multi_select_search.get(),
+                    move || app.raw("搜索技能…", "Search skills…").to_string(),
+                    move |v| app.skill_multi_select_search.set(v.to_owned()),
+                    move || app.skill_multi_select_search.set(String::new()),
+                    None,
+                ))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    ui::app_button(
+                                        move || app.raw("全选", "Select All"),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let Some((items, busy)) =
+                                                app.skill_multi_select_modal.with_untracked(|m| {
+                                                    m.as_ref().map(|x| (x.items.clone(), x.busy))
+                                                })
+                                            else {
+                                                return;
+                                            };
+                                            if busy {
+                                                return;
+                                            }
+                                            let q = app
+                                                .skill_multi_select_search
+                                                .get_untracked()
+                                                .trim()
+                                                .to_lowercase();
+                                            app.skill_multi_select_selected.update(|sel| {
+                                                for it in &items {
+                                                    if q.is_empty()
+                                                        || it.name.to_lowercase().contains(&q)
+                                                        || it.subtitle.to_lowercase().contains(&q)
+                                                        || it
+                                                            .description
+                                                            .as_deref()
+                                                            .is_some_and(|d| {
+                                                                d.to_lowercase().contains(&q)
+                                                            })
+                                                    {
+                                                        sel.insert(it.key.clone());
+                                                    }
+                                                }
+                                            });
+                                        },
+                                    )
+                                    .test_id("skill-multi-select-all"),
+                                )
+                                .child(
+                                    ui::app_button(
+                                        move || app.raw("反选", "Invert"),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let Some((items, busy)) =
+                                                app.skill_multi_select_modal.with_untracked(|m| {
+                                                    m.as_ref().map(|x| (x.items.clone(), x.busy))
+                                                })
+                                            else {
+                                                return;
+                                            };
+                                            if busy {
+                                                return;
+                                            }
+                                            let q = app
+                                                .skill_multi_select_search
+                                                .get_untracked()
+                                                .trim()
+                                                .to_lowercase();
+                                            let visible: Vec<String> = items
+                                                .iter()
+                                                .filter(|it| {
+                                                    q.is_empty()
+                                                        || it.name.to_lowercase().contains(&q)
+                                                        || it.subtitle.to_lowercase().contains(&q)
+                                                        || it
+                                                            .description
+                                                            .as_deref()
+                                                            .is_some_and(|d| {
+                                                                d.to_lowercase().contains(&q)
+                                                            })
+                                                })
+                                                .map(|it| it.key.clone())
+                                                .collect();
+                                            app.skill_multi_select_selected.update(|sel| {
+                                                invert_selected_keys(sel, &visible);
+                                            });
+                                        },
+                                    )
+                                    .test_id("skill-multi-invert"),
+                                )
+                                .child(
+                                    ui::app_button(
+                                        move || app.raw("清空", "Clear"),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let busy = app.skill_multi_select_modal.with_untracked(|m| {
+                                                m.as_ref().is_some_and(|x| x.busy)
+                                            });
+                                            if !busy {
+                                                app.skill_multi_select_selected
+                                                    .set(std::collections::HashSet::new());
+                                            }
+                                        },
+                                    )
+                                    .test_id("skill-multi-clear"),
+                                ),
+                        )
+                        .child(
+                            text(move || {
+                                let sel = app.skill_multi_select_selected.with(|s| s.len());
+                                let tot = app
+                                    .skill_multi_select_modal
+                                    .with(|m| m.as_ref().map(|x| x.items.len()).unwrap_or(0));
+                                app.raw(
+                                    &format!("已选 {sel} / {tot}"),
+                                    &format!("Selected {sel} / {tot}"),
+                                )
+                            })
+                            .text_size(px(12.0))
+                            .text_color(move || theme().secondary),
+                        ),
+                );
+
+            // Track only modal items/mode/busy and search query — NEVER `selected_keys` —
+            // so toggling checkboxes never rebuilds the list DOM or resets scroll position.
+            let body = view()
+                .test_id("skill-multi-select-list")
+                .w_full()
+                .min_w(px(0.0))
+                .child(dynamic(move || {
+                    let Some((items, busy, del)) = app.skill_multi_select_modal.with(|m| {
+                        m.as_ref().map(|x| {
+                            (
+                                x.items.clone(),
+                                x.busy,
+                                matches!(x.mode, SkillMultiSelectMode::BatchDelete),
+                            )
+                        })
+                    }) else {
+                        return view();
+                    };
+                    let q = app.skill_multi_select_search.get().trim().to_lowercase();
+                    let filtered: Vec<_> = items
+                        .into_iter()
+                        .filter(|it| {
+                            q.is_empty()
+                                || it.name.to_lowercase().contains(&q)
+                                || it.subtitle.to_lowercase().contains(&q)
+                                || it
+                                    .description
+                                    .as_deref()
+                                    .is_some_and(|d| d.to_lowercase().contains(&q))
+                        })
+                        .collect();
+                    untracked(|| {
+                        let mut list = view().w_full().min_w(px(0.0)).gap(px(6.0));
+                        if filtered.is_empty() {
+                            return list.child(
+                                view()
+                                    .w_full()
+                                    .py(px(32.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        text(move || {
+                                            app.raw("没有匹配的技能", "No matching skills")
+                                        })
+                                        .text_size(px(12.5))
+                                        .text_color(move || theme().muted_foreground),
+                                    ),
+                            );
+                        }
+                        for (idx, item) in filtered.into_iter().enumerate() {
+                            let key_checked = item.key.clone();
+                            let key_box_border = item.key.clone();
+                            let key_box_bg = item.key.clone();
+                            let key_check_icon = item.key.clone();
+                            let key_row_bg = item.key.clone();
+                            let key_row_border = item.key.clone();
+                            let key_toggle = item.key.clone();
+
+                            let mut title_row = view()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    text(item.name)
+                                        .min_w(px(0.0))
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground)
+                                        .number_of_lines(1),
+                                );
+                            if let Some(b) = item.badge {
+                                title_row = title_row.child(ui::badge(b, BadgeTone::Accent));
+                            }
+                            let mut info = view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(2.0))
+                                .child(title_row)
+                                .child(
+                                    text(item.subtitle)
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.5))
+                                        .text_color(move || theme().muted_foreground)
+                                        .number_of_lines(1),
+                                );
+                            if let Some(desc) =
+                                item.description.filter(|d| !d.trim().is_empty())
+                            {
+                                info = info.child(
+                                    text(desc.trim().to_owned())
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.5))
+                                        .text_color(move || theme().secondary)
+                                        .number_of_lines(1),
+                                );
+                            }
+                            list = list.child(
+                                view()
+                                    .test_id(&format!("skill-multi-row-{idx}"))
+                                    .role(AccessibilityRole::Checkbox)
+                                    .focusable(true)
+                                    .on_press(move || {
+                                        if busy {
+                                            return;
+                                        }
+                                        app.skill_multi_select_selected.update(|sel| {
+                                            if !sel.remove(&key_toggle) {
+                                                sel.insert(key_toggle.clone());
+                                            }
+                                        });
+                                    })
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .rounded(px(8.0))
+                                    .cursor(Cursor::Pointer)
+                                    .bg(move || {
+                                        let on = app
+                                            .skill_multi_select_selected
+                                            .with(|s| s.contains(&key_row_bg));
+                                        if on {
+                                            if del {
+                                                ut::danger_subtle()
+                                            } else {
+                                                ut::accent_subtle()
+                                            }
+                                        } else {
+                                            theme().card
+                                        }
+                                    })
+                                    .border_1()
+                                    .border_color(move || {
+                                        let on = app
+                                            .skill_multi_select_selected
+                                            .with(|s| s.contains(&key_row_border));
+                                        if on {
+                                            if del {
+                                                theme().destructive
+                                            } else {
+                                                ut::accent_border()
+                                            }
+                                        } else {
+                                            theme().border
+                                        }
+                                    })
+                                    .hover(|s| s.bg(ut::row_hover))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.0)).outline_color(move || theme().ring)
+                                    })
+                                    .child(
+                                        view()
+                                            .size(px(16.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(4.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .border_1()
+                                            .border_color(move || {
+                                                let on = app
+                                                    .skill_multi_select_selected
+                                                    .with(|s| s.contains(&key_box_border));
+                                                if on {
+                                                    if del {
+                                                        theme().destructive
+                                                    } else {
+                                                        theme().primary
+                                                    }
+                                                } else {
+                                                    theme().border
+                                                }
+                                            })
+                                            .bg(move || {
+                                                let on = app
+                                                    .skill_multi_select_selected
+                                                    .with(|s| s.contains(&key_box_bg));
+                                                if on {
+                                                    if del {
+                                                        theme().destructive
+                                                    } else {
+                                                        theme().primary
+                                                    }
+                                                } else {
+                                                    theme().background
+                                                }
+                                            })
+                                            .child(when(
+                                                move || {
+                                                    app.skill_multi_select_selected
+                                                        .with(|s| s.contains(&key_check_icon))
+                                                },
+                                                move || {
+                                                    icons::icon(icons::CHECK_SVG, 11.0, move || {
+                                                        theme().primary_foreground
+                                                    })
+                                                },
+                                            )),
+                                    )
+                                    .child(info),
+                            );
+                            let _ = key_checked;
+                        }
+                        list
+                    })
+                }));
+
+            let footer = view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(ui::app_button(
+                    move || app.raw("取消", "Cancel"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Md,
+                    move || app.close_skill_multi_select_modal(),
+                ))
+                .child(dynamic(move || {
+                    let (del, busy) = app.skill_multi_select_modal.with(|m| {
+                        m.as_ref()
+                            .map(|x| (matches!(x.mode, SkillMultiSelectMode::BatchDelete), x.busy))
+                            .unwrap_or((true, false))
+                    });
+                    untracked(move || {
+                        if del {
+                            ui::app_button_icon(
+                                icons::TRASH_SVG,
+                                move || {
+                                    let sel = app.skill_multi_select_selected.with(|s| s.len());
+                                    app.raw(
+                                        &format!("删除选中 ({sel})"),
+                                        &format!("Delete selected ({sel})"),
+                                    )
+                                },
+                                ButtonVariant::Danger,
+                                ButtonSize::Md,
+                                move || app.confirm_skill_multi_select_action(),
+                            )
+                            .test_id("skill-multi-confirm-delete")
+                            .disabled(move || {
+                                busy || app.skill_multi_select_selected.with(|s| s.is_empty())
+                            })
+                        } else {
+                            ui::app_button_icon_loading(
+                                icons::DOWNLOAD_SVG,
+                                move || {
+                                    let sel = app.skill_multi_select_selected.with(|s| s.len());
+                                    app.raw(
+                                        &format!("安装选中 ({sel})"),
+                                        &format!("Install selected ({sel})"),
+                                    )
+                                },
+                                ButtonVariant::Primary,
+                                ButtonSize::Md,
+                                move || busy,
+                                move || app.confirm_skill_multi_select_action(),
+                            )
+                            .test_id("skill-multi-confirm-install")
+                            .disabled(move || {
+                                busy || app.skill_multi_select_selected.with(|s| s.is_empty())
+                            })
+                        }
+                    })
+                }));
+
+            ui::modal_dialog_with_subbar(
+                "skill-multi-select-dialog",
+                title,
+                580.0,
+                580.0,
+                move || app.close_skill_multi_select_modal(),
+                subbar,
+                body,
+                footer,
+            )
+        },
+    )
+}
+
+fn skill_metadata_modal(app: AppStore) -> impl IntoElement {
+    when(
+        move || app.skill_metadata_modal.with(Option::is_some),
+        move || {
+            let body = view()
+                .w_full()
+                .gap(px(12.0))
+                .child(ui::field_group(
+                    move || app.raw("分组", "Group"),
+                    ui::app_input(
+                        move || {
+                            app.skill_metadata_modal
+                                .with(|d| d.as_ref().map(|x| x.group.clone()).unwrap_or_default())
+                        },
+                        "例如：开发工具、设计规范",
+                        move |v| {
+                            app.skill_metadata_modal.update(|d| {
+                                if let Some(x) = d.as_mut() {
+                                    x.group = v.to_owned();
+                                }
+                            });
+                        },
+                    ),
+                ))
+                .child(ui::field_group(
+                    move || app.raw("备注", "Note"),
+                    ui::app_input(
+                        move || {
+                            app.skill_metadata_modal
+                                .with(|d| d.as_ref().map(|x| x.note.clone()).unwrap_or_default())
+                        },
+                        "添加个人使用备注…",
+                        move |v| {
+                            app.skill_metadata_modal.update(|d| {
+                                if let Some(x) = d.as_mut() {
+                                    x.note = v.to_owned();
+                                }
+                            });
+                        },
+                    )
+                    .on_submit(move |_: &str| app.save_skill_metadata()),
+                ));
+
+            ui::modal_dialog(
+                "skill-metadata-dialog",
+                move || app.raw("编辑分组与备注", "Edit Group & Note"),
+                440.0,
+                300.0,
+                move || app.skill_metadata_modal.set(None),
+                body,
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ui::app_button(
+                        move || app.raw("取消", "Cancel"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.skill_metadata_modal.set(None),
+                    ))
+                    .child(
+                        ui::app_button(
+                            move || app.raw("保存", "Save"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Md,
+                            move || app.save_skill_metadata(),
+                        )
+                        .test_id("skill-metadata-save"),
+                    ),
+            )
+        },
+    )
+}
+
+fn skill_add_tag_modal(app: AppStore) -> impl IntoElement {
+    when(
+        move || app.skill_add_tag_modal.with(Option::is_some),
+        move || {
+            ui::modal_dialog(
+                "skill-add-tag-dialog",
+                move || app.raw("添加标签", "Add Tag"),
+                380.0,
+                230.0,
+                move || app.skill_add_tag_modal.set(None),
+                ui::field_group(
+                    move || app.raw("标签名称", "Tag Name"),
+                    ui::app_input(
+                        move || {
+                            app.skill_add_tag_modal
+                                .with(|d| d.as_ref().map(|x| x.tag.clone()).unwrap_or_default())
+                        },
+                        "例如：frontend、review",
+                        move |v| {
+                            app.skill_add_tag_modal.update(|d| {
+                                if let Some(x) = d.as_mut() {
+                                    x.tag = v.to_owned();
+                                }
+                            });
+                        },
+                    )
+                    .on_submit(move |_: &str| app.save_skill_add_tag()),
+                ),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ui::app_button(
+                        move || app.raw("取消", "Cancel"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Md,
+                        move || app.skill_add_tag_modal.set(None),
+                    ))
+                    .child(
+                        ui::app_button(
+                            move || app.raw("添加", "Add"),
+                            ButtonVariant::Primary,
+                            ButtonSize::Md,
+                            move || app.save_skill_add_tag(),
+                        )
+                        .test_id("skill-add-tag-save"),
+                    ),
+            )
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::strip_yaml_frontmatter;
@@ -2738,5 +3497,26 @@ mod tests {
         let (meta, body) = strip_yaml_frontmatter(raw);
         assert!(meta.is_empty());
         assert_eq!(body, raw);
+    }
+
+    #[test]
+    fn skill_query_and_invert_selection_helpers() {
+        let mut sk = super::Skill::new("demo-skill", "demo-skill");
+        sk.user_group = Some("frontend".into());
+        sk.user_note = Some("great for tailwind".into());
+        sk.tags = vec!["ui".into(), "react".into()];
+        assert!(super::skill_matches_query(&sk, "demo"));
+        assert!(super::skill_matches_query(&sk, "frontend"));
+        assert!(super::skill_matches_query(&sk, "tailwind"));
+        assert!(super::skill_matches_query(&sk, "react"));
+        assert!(!super::skill_matches_query(&sk, "rust-backend"));
+
+        let mut selected: std::collections::HashSet<String> =
+            ["a".to_string(), "b".to_string()].into_iter().collect();
+        let visible = vec!["b".to_string(), "c".to_string()];
+        super::invert_selected_keys(&mut selected, &visible);
+        assert!(selected.contains("a"));
+        assert!(!selected.contains("b"));
+        assert!(selected.contains("c"));
     }
 }

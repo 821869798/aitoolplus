@@ -108,11 +108,12 @@ jobs:
           powershell -ExecutionPolicy Bypass -File tools/build-installer.ps1 -SkipBuild
           Compress-Archive -Path target/release/aitoolplus.exe -DestinationPath target/dist/aitoolplus-windows-x86_64.zip -Force
 
-          # Single-directory archive (`aitoolplus/aitoolplus.exe`) for atomic nsh-updater replacement
+          # Single-directory archive (`aitoolplus/aitoolplus.exe` + `app.ico`) for atomic nsh-updater replacement
           $nshStage = Join-Path $env:RUNNER_TEMP "aitoolplus-nsh-win"
           if (Test-Path $nshStage) { Remove-Item -Recurse -Force $nshStage }
           New-Item -ItemType Directory -Path (Join-Path $nshStage "aitoolplus") | Out-Null
           Copy-Item target/release/aitoolplus.exe (Join-Path $nshStage "aitoolplus/aitoolplus.exe")
+          Copy-Item assets/aitoolplus_icon.ico (Join-Path $nshStage "aitoolplus/app.ico")
           Compress-Archive -Path (Join-Path $nshStage "aitoolplus") -DestinationPath target/dist/aitoolplus-windows-x86_64-nsh.zip -Force
           Remove-Item -Recurse -Force $nshStage
 

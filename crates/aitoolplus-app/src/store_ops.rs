@@ -3802,6 +3802,184 @@ impl AppStore {
         self.show_toast(self.raw("Skill 已删除", "Skill deleted"), false);
     }
 
+    pub fn close_skill_multi_select_modal(&self) {
+        self.skill_multi_select_search.set(String::new());
+        self.skill_multi_select_selected
+            .set(std::collections::HashSet::new());
+        if let Some(prev) = self.skill_multi_select_modal.get_untracked() {
+            self.skill_multi_select_modal.set(None);
+            if let crate::store::SkillMultiSelectMode::InstallFromGit { cloned } = prev.mode {
+                std::thread::spawn(move || {
+                    aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+                });
+            }
+        }
+    }
+
+    pub fn open_batch_delete_skills_modal(&self) {
+        let all_skills = self.with_store(|st| skills::list(&st.skills));
+        if all_skills.is_empty() {
+            self.show_toast(
+                self.raw("当前没有已安装技能", "No installed skills to delete"),
+                false,
+            );
+            return;
+        }
+        let items: Vec<crate::store::SkillMultiSelectItem> = all_skills
+            .into_iter()
+            .map(|s| {
+                let tool_count = s.enabled_tools.len();
+                let subtitle = self
+                    .raw(
+                        &format!("{} · 已启用 {tool_count} 个工具", s.source_type),
+                        &format!("{} · {tool_count} tools enabled", s.source_type),
+                    )
+                    .to_string();
+                crate::store::SkillMultiSelectItem {
+                    key: s.id,
+                    name: s.name,
+                    subtitle,
+                    description: s.description.or(s.user_note),
+                    badge: None,
+                }
+            })
+            .collect();
+        self.close_skill_multi_select_modal();
+        self.skill_multi_select_search.set(String::new());
+        self.skill_multi_select_selected
+            .set(std::collections::HashSet::new());
+        self.skill_multi_select_modal
+            .set(Some(crate::store::SkillMultiSelectModalState {
+                title: self.raw("批量删除技能", "Batch Delete Skills").to_string(),
+                subtitle: self
+                    .raw(
+                        "勾选要删除的技能（将从中央仓库及所有已启用工具目录中移除）",
+                        "Select skills to delete (removed from central repository and all enabled tools)",
+                    )
+                    .to_string(),
+                mode: crate::store::SkillMultiSelectMode::BatchDelete,
+                items,
+                busy: false,
+            }));
+    }
+
+    pub fn batch_delete_skills(&self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let paths = self.paths();
+        let mut snap = self.store_snapshot();
+        let deleted = skills::delete_skills_by_ids(&mut snap.skills, &paths, &ids);
+        let count = deleted.len().max(ids.len());
+        self.mutate_store(|st| st.skills = snap.skills);
+        if self
+            .skill_detail_modal
+            .with_untracked(|d| d.as_ref().is_some_and(|x| ids.contains(&x.skill.id)))
+        {
+            self.skill_detail_modal.set(None);
+        }
+        self.show_toast(
+            self.raw(
+                &format!("已批量删除 {count} 个技能"),
+                &format!("Deleted {count} skill(s)"),
+            ),
+            false,
+        );
+    }
+
+    pub fn confirm_skill_multi_select_action(&self) {
+        let Some(modal) = self.skill_multi_select_modal.get_untracked() else {
+            return;
+        };
+        if modal.busy {
+            return;
+        }
+        let selected_keys = self.skill_multi_select_selected.get_untracked();
+        let selected_items: Vec<(String, String)> = modal
+            .items
+            .iter()
+            .filter(|it| selected_keys.contains(&it.key))
+            .map(|it| (it.key.clone(), it.name.clone()))
+            .collect();
+        if selected_items.is_empty() {
+            self.show_toast(
+                self.raw("请至少选择一个技能", "Select at least one skill"),
+                true,
+            );
+            return;
+        }
+        match modal.mode {
+            crate::store::SkillMultiSelectMode::BatchDelete => {
+                let count = selected_items.len();
+                let sample_names: Vec<String> = selected_items
+                    .iter()
+                    .take(5)
+                    .map(|(_, name)| name.clone())
+                    .collect();
+                let suffix = if count > 5 {
+                    format!(" 等共 {count} 个")
+                } else {
+                    format!("（共 {count} 个）")
+                };
+                let ids: Vec<String> = selected_items.into_iter().map(|(id, _)| id).collect();
+                self.skill_multi_select_modal.set(None);
+                self.skill_multi_select_search.set(String::new());
+                self.skill_multi_select_selected
+                    .set(std::collections::HashSet::new());
+                self.dismiss_confirm_modal();
+                self.confirm_modal.set(Some(ConfirmModal {
+                    title: self.raw("确认批量删除技能", "Confirm Batch Delete"),
+                    message: self.raw(
+                        &format!(
+                            "确定要删除以下技能吗？此操作将移除中央仓库及各工具目录中的对应技能：{}{}。",
+                            sample_names.join("、"),
+                            suffix
+                        ),
+                        &format!(
+                            "Delete {} selected skill(s) ({}) from the central repository and all enabled tool directories?",
+                            count,
+                            sample_names.join(", ")
+                        ),
+                    ),
+                    action: ConfirmAction::BatchDeleteSkills(ids),
+                }));
+            }
+            crate::store::SkillMultiSelectMode::InstallFromGit { cloned } => {
+                let selected_subpaths: Vec<String> =
+                    selected_items.iter().map(|(k, _)| k.clone()).collect();
+                let selected_names: Vec<String> =
+                    selected_items.iter().map(|(_, n)| n.clone()).collect();
+                let paths = self.paths();
+                let conflicts = self.with_store(|st| {
+                    skills::find_existing_skill_conflicts(&st.skills, &paths, &selected_names)
+                });
+                if !conflicts.is_empty() {
+                    // Transfer cloned temp_dir ownership to ConfirmAction without deleting it.
+                    self.skill_multi_select_modal.set(None);
+                    self.skill_multi_select_search.set(String::new());
+                    self.skill_multi_select_selected
+                        .set(std::collections::HashSet::new());
+                    self.dismiss_confirm_modal();
+                    self.confirm_modal.set(Some(ConfirmModal {
+                        title: self.raw("存在重复技能", "Duplicate Skills Detected"),
+                        message: format_duplicate_skills_message(*self, &conflicts),
+                        action: ConfirmAction::OverwriteGitSkills {
+                            cloned,
+                            selected_subpaths,
+                        },
+                    }));
+                    return;
+                }
+                self.skill_multi_select_modal.update(|m| {
+                    if let Some(x) = m.as_mut() {
+                        x.busy = true;
+                    }
+                });
+                self.execute_install_git_candidates(cloned, selected_subpaths);
+            }
+        }
+    }
+
     pub fn install_skill_from_git(&self) {
         let Some(url) = self.skill_git_modal.get_untracked() else {
             return;
@@ -3817,6 +3995,115 @@ impl AppStore {
         self.skills_busy.set(true);
         self.skills_busy_action.set(Some("git_install"));
         self.skill_git_modal.set(None);
+        let busy_sig = self.skills_busy;
+        let action_sig = self.skills_busy_action;
+        let app = *self;
+        self.spawn_app(async move {
+            let res = blocking(move || aitoolplus_core::skill_git::clone_and_inspect(&url)).await;
+            busy_sig.set(false);
+            action_sig.set(None);
+            match res {
+                Ok(Ok(cloned)) => {
+                    let auto_install = cloned.candidates.len() == 1
+                        && (cloned.requested_subpath.is_some()
+                            || cloned.candidates[0].subpath.is_empty());
+                    if auto_install {
+                        let cand = cloned.candidates[0].clone();
+                        let paths = app.paths();
+                        let conflicts = app.with_store(|st| {
+                            skills::find_existing_skill_conflicts(
+                                &st.skills,
+                                &paths,
+                                &[cand.name.clone()],
+                            )
+                        });
+                        if !conflicts.is_empty() {
+                            app.dismiss_confirm_modal();
+                            app.confirm_modal.set(Some(ConfirmModal {
+                                title: app.raw("存在重复技能", "Duplicate Skills Detected"),
+                                message: format_duplicate_skills_message(app, &conflicts),
+                                action: ConfirmAction::OverwriteGitSkills {
+                                    cloned,
+                                    selected_subpaths: vec![cand.subpath],
+                                },
+                            }));
+                        } else {
+                            app.execute_install_git_candidates(cloned, vec![cand.subpath]);
+                        }
+                        return;
+                    }
+
+                    let paths = app.paths();
+                    let existing_names: std::collections::HashSet<String> = app.with_store(|st| {
+                        let names: Vec<String> =
+                            cloned.candidates.iter().map(|c| c.name.clone()).collect();
+                        skills::find_existing_skill_conflicts(&st.skills, &paths, &names)
+                            .into_iter()
+                            .map(|n| n.to_lowercase())
+                            .collect()
+                    });
+                    let mut selected_keys = std::collections::HashSet::new();
+                    let items: Vec<crate::store::SkillMultiSelectItem> = cloned
+                        .candidates
+                        .iter()
+                        .map(|c| {
+                            let exists = existing_names.contains(&c.name.to_lowercase());
+                            if !exists {
+                                selected_keys.insert(c.subpath.clone());
+                            }
+                            let subtitle = if c.subpath.is_empty() {
+                                app.raw("仓库根目录", "Repository root").to_string()
+                            } else {
+                                c.subpath.clone()
+                            };
+                            crate::store::SkillMultiSelectItem {
+                                key: c.subpath.clone(),
+                                name: c.name.clone(),
+                                subtitle,
+                                description: c.description.clone(),
+                                badge: exists
+                                    .then(|| app.raw("已存在", "Existing").to_string()),
+                            }
+                        })
+                        .collect();
+                    if selected_keys.is_empty() {
+                        for it in &items {
+                            selected_keys.insert(it.key.clone());
+                        }
+                    }
+                    let count = items.len();
+                    app.close_skill_multi_select_modal();
+                    app.skill_multi_select_search.set(String::new());
+                    app.skill_multi_select_selected.set(selected_keys);
+                    app.skill_multi_select_modal
+                        .set(Some(crate::store::SkillMultiSelectModalState {
+                            title: app
+                                .raw("选择要安装的技能", "Select Skills to Install")
+                                .to_string(),
+                            subtitle: app
+                                .raw(
+                                    &format!("在仓库中发现 {count} 个技能，请勾选要安装的项"),
+                                    &format!("Found {count} skill(s) in repository. Select which to install."),
+                                )
+                                .to_string(),
+                            mode: crate::store::SkillMultiSelectMode::InstallFromGit { cloned },
+                            items,
+                            busy: false,
+                        }));
+                }
+                Ok(Err(e)) => app.show_toast(e, true),
+                Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
+    pub fn execute_install_git_candidates(
+        &self,
+        cloned: aitoolplus_core::skill_git::ClonedGitSkillRepo,
+        selected_subpaths: Vec<String>,
+    ) {
+        self.skills_busy.set(true);
+        self.skills_busy_action.set(Some("git_install"));
         let paths = self.paths();
         let mut snap = self.store_snapshot();
         let busy_sig = self.skills_busy;
@@ -3824,14 +4111,26 @@ impl AppStore {
         let app = *self;
         self.spawn_app(async move {
             let res = blocking(move || {
-                let name = aitoolplus_core::skill_git::install(&mut snap.skills, &paths, &url, None)?;
-                Ok::<_, String>((snap.skills, name))
+                let install_res = aitoolplus_core::skill_git::install_candidates_from_clone(
+                    &mut snap.skills,
+                    &paths,
+                    &cloned,
+                    &selected_subpaths,
+                    None,
+                );
+                aitoolplus_core::skill_git::cleanup_cloned_repo(&cloned.temp_dir);
+                let names = install_res?;
+                Ok::<_, String>((snap.skills, names))
             })
             .await;
             busy_sig.set(false);
             action_sig.set(None);
+            app.skill_multi_select_modal.set(None);
+            app.skill_multi_select_search.set(String::new());
+            app.skill_multi_select_selected
+                .set(std::collections::HashSet::new());
             match res {
-                Ok(Ok((next_skills, name))) => {
+                Ok(Ok((next_skills, names))) => {
                     let paths_merge = app.paths();
                     app.mutate_store(|st| {
                         for sk in next_skills.skills {
@@ -3841,13 +4140,78 @@ impl AppStore {
                         }
                         skills::scan_central(&mut st.skills, &paths_merge);
                     });
-                    app.show_toast(
-                        app.raw(&format!("已安装 Skill：{name}"), &format!("Installed skill: {name}")),
-                        false,
-                    );
+                    let summary = if names.len() == 1 {
+                        app.raw(
+                            &format!("已安装 Skill：{}", names[0]),
+                            &format!("Installed skill: {}", names[0]),
+                        )
+                    } else {
+                        app.raw(
+                            &format!("已成功安装 {} 个技能", names.len()),
+                            &format!("Installed {} skill(s)", names.len()),
+                        )
+                    };
+                    app.show_toast(summary, false);
                 }
                 Ok(Err(e)) => app.show_toast(e, true),
                 Err(e) => app.show_toast(format!("{e}"), true),
+            }
+        });
+    }
+
+    pub fn save_skill_metadata(&self) {
+        let Some(draft) = self.skill_metadata_modal.get_untracked() else {
+            return;
+        };
+        let group = {
+            let t = draft.group.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        let note = {
+            let t = draft.note.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        let sid = draft.skill_id;
+        self.mutate_store(|st| {
+            if let Some(sk) = st.skills.skills.iter_mut().find(|s| s.id == sid) {
+                sk.user_group = group;
+                sk.user_note = note;
+                sk.touch();
+            }
+        });
+        self.skill_metadata_modal.set(None);
+        self.show_toast(
+            self.raw("已保存分组与备注", "Metadata saved"),
+            false,
+        );
+    }
+
+    pub fn save_skill_add_tag(&self) {
+        let Some(draft) = self.skill_add_tag_modal.get_untracked() else {
+            return;
+        };
+        let new_tag = draft.tag.trim().to_owned();
+        let sid = draft.skill_id;
+        if !new_tag.is_empty() {
+            self.mutate_store(|st| {
+                if let Some(sk) = st.skills.skills.iter_mut().find(|s| s.id == sid)
+                    && !sk.tags.contains(&new_tag)
+                {
+                    sk.tags.push(new_tag);
+                    sk.touch();
+                }
+            });
+        }
+        self.skill_add_tag_modal.set(None);
+    }
+
+    pub fn remove_skill_tag(&self, skill_id: &str, tag: &str) {
+        let sid = skill_id.to_owned();
+        let tag = tag.to_owned();
+        self.mutate_store(|st| {
+            if let Some(sk) = st.skills.skills.iter_mut().find(|s| s.id == sid) {
+                sk.tags.retain(|t| t != &tag);
+                sk.touch();
             }
         });
     }
@@ -4967,4 +5331,34 @@ impl AppStore {
             }
         });
     }
+}
+
+fn format_duplicate_skills_message(app: AppStore, duplicates: &[String]) -> SharedString {
+    let count = duplicates.len();
+    let sample_zh = duplicates
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
+    let sample_en = duplicates
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix_zh = if count > 5 {
+        format!(" 等 {count} 个")
+    } else {
+        String::new()
+    };
+    let suffix_en = if count > 5 {
+        format!(" and {} more", count - 5)
+    } else {
+        String::new()
+    };
+    app.raw(
+        &format!("本地已存在同名技能：{sample_zh}{suffix_zh}，继续安装将覆盖现有目录与配置。是否确认覆盖？"),
+        &format!("Skill(s) already exist locally: {sample_en}{suffix_en}. Installing again will overwrite existing files. Continue?"),
+    )
 }

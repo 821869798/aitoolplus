@@ -63,6 +63,7 @@ fn is_dedicated_windows_dir(root: &Path, exe_name: &str) -> bool {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let allowed = name.eq_ignore_ascii_case(exe_name)
+            || name.eq_ignore_ascii_case("app.ico")
             || is_inno_uninstaller_file(&name)
             || name.starts_with(".nsh-updater-");
         if !allowed {
@@ -463,6 +464,7 @@ mod tests {
         let inno_dir = base.join("AI ToolPlus");
         std::fs::create_dir_all(&inno_dir).unwrap();
         std::fs::write(inno_dir.join("aitoolplus.exe"), b"").unwrap();
+        std::fs::write(inno_dir.join("app.ico"), b"").unwrap();
         std::fs::write(inno_dir.join("unins000.exe"), b"").unwrap();
         std::fs::write(inno_dir.join("unins000.dat"), b"").unwrap();
         std::fs::write(inno_dir.join(".nsh-updater-old-1-aitoolplus.exe"), b"").unwrap();

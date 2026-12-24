@@ -802,7 +802,7 @@ fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
                 title,
                 420.0,
                 260.0,
-                move || app.confirm_modal.set(None),
+                move || app.dismiss_confirm_modal(),
                 text(message)
                     .text_size(px(13.0))
                     .text_color(move || theme().secondary),
@@ -814,7 +814,7 @@ fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
                         move || app.raw("取消", "Cancel"),
                         ButtonVariant::Secondary,
                         ButtonSize::Md,
-                        move || app.confirm_modal.set(None),
+                        move || app.dismiss_confirm_modal(),
                     ))
                     .child(dynamic(move || {
                         let action_kind = app.confirm_modal.with(|c| {
@@ -823,7 +823,8 @@ fn confirm_dialog_overlay(app: AppStore) -> impl IntoElement {
                                 | ConfirmAction::RestoreSkillsToPlain => 1u8,
                                 ConfirmAction::CleanupAntigravitySessions(_) => 2u8,
                                 ConfirmAction::OverwriteImportSkillDir(_)
-                                | ConfirmAction::OverwriteInstallSkillZip(_) => 3u8,
+                                | ConfirmAction::OverwriteInstallSkillZip(_)
+                                | ConfirmAction::OverwriteGitSkills { .. } => 3u8,
                                 _ => 0u8,
                             })
                         });

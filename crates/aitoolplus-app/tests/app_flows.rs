@@ -2762,3 +2762,255 @@ fn large_text_skill_drawer_preview_and_runtime_file_guard() {
     app.wait_for_gone("id:runtime-edit-dialog", Duration::from_secs(3))
         .unwrap();
 }
+
+#[test]
+fn skills_batch_delete_metadata_tags_and_search_flow() {
+    let env = TempEnv::new("skills-batch-delete");
+    let appdata = env.dir.join("appdata");
+    let skills_root = appdata.join("skills");
+    for name in ["alpha-skill", "beta-skill", "gamma-skill"] {
+        let dir = skills_root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Desc for {name}\n---\n\n# {name}\n"),
+        )
+        .unwrap();
+    }
+
+    let store_json = serde_json::json!({
+        "schema_version": 1,
+        "skills": {
+            "settings": { "central_repo_path": skills_root.display().to_string() },
+            "skills": [
+                {
+                    "id": "alpha-skill",
+                    "name": "Alpha Skill",
+                    "description": "First skill",
+                    "sourceType": "local",
+                    "centralPath": "alpha-skill",
+                    "sortIndex": 0,
+                    "managementEnabled": true,
+                    "enabledTools": [],
+                    "userGroup": "Design",
+                    "userNote": "special-alpha-note",
+                    "tags": ["design", "alpha-tag"],
+                    "createdAt": 1700000000000i64,
+                    "updatedAt": 1700000000000i64
+                },
+                {
+                    "id": "beta-skill",
+                    "name": "Beta Skill",
+                    "description": "Second skill",
+                    "sourceType": "local",
+                    "centralPath": "beta-skill",
+                    "sortIndex": 1,
+                    "managementEnabled": true,
+                    "enabledTools": [],
+                    "createdAt": 1700000000001i64,
+                    "updatedAt": 1700000000001i64
+                },
+                {
+                    "id": "gamma-skill",
+                    "name": "Gamma Skill",
+                    "description": "Third skill",
+                    "sourceType": "local",
+                    "centralPath": "gamma-skill",
+                    "sortIndex": 2,
+                    "managementEnabled": true,
+                    "enabledTools": [],
+                    "createdAt": 1700000000002i64,
+                    "updatedAt": 1700000000002i64
+                }
+            ]
+        }
+    });
+    std::fs::write(
+        appdata.join("store.json"),
+        serde_json::to_string_pretty(&store_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-skills").unwrap();
+    app.wait_for("id:skill-card-alpha-skill").unwrap();
+    app.wait_for("id:skills-batch-delete-btn").unwrap();
+
+    // 1. Expanded search matches user_note and tags
+    app.type_text("id:skill-search", "special-alpha-note").unwrap();
+    app.wait_for("text:匹配 1/3 个技能").unwrap();
+    app.clear("id:skill-search").unwrap();
+    app.type_text("id:skill-search", "alpha-tag").unwrap();
+    app.wait_for("text:匹配 1/3 个技能").unwrap();
+    app.clear("id:skill-search").unwrap();
+    app.wait_for("text:共 3 个已安装技能").unwrap();
+
+    // 2. Detail drawer metadata edit + add/remove tag
+    app.press("id:skill-card-alpha-skill").unwrap();
+    app.wait_for("id:skill-detail-dialog").unwrap();
+    app.wait_for("id:skill-drawer-edit-meta").unwrap();
+    app.press("id:skill-drawer-edit-meta").unwrap();
+    app.wait_for("id:skill-metadata-dialog").unwrap();
+    app.press("id:skill-metadata-save").unwrap();
+    app.wait_for_gone("id:skill-metadata-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    app.wait_for("id:skill-drawer-add-tag").unwrap();
+    app.press("id:skill-drawer-add-tag").unwrap();
+    app.wait_for("id:skill-add-tag-dialog").unwrap();
+    app.press("text:取消").unwrap();
+    app.wait_for_gone("id:skill-add-tag-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    app.press("id:skill-drawer-rm-tag-alpha-tag").unwrap();
+    app.wait_for_gone("id:skill-drawer-rm-tag-alpha-tag", Duration::from_secs(3))
+        .unwrap();
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:skill-detail-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    // 3. Batch delete modal: select row 0 (Alpha), invert -> selects Beta & Gamma, delete them
+    app.press("id:skills-batch-delete-btn").unwrap();
+    app.wait_for("id:skill-multi-select-dialog").unwrap();
+    assert_no_horizontal_overflow(&app, 1180.0, "skills-batch-delete-modal");
+    app.wait_for("id:skill-multi-row-0").unwrap();
+    app.press("id:skill-multi-row-0").unwrap();
+    app.wait_for("text:已选 1 / 3").unwrap();
+    app.press("id:skill-multi-invert").unwrap();
+    app.wait_for("text:已选 2 / 3").unwrap();
+    app.press("id:skill-multi-confirm-delete").unwrap();
+    app.wait_for("id:confirm-dialog").unwrap();
+    app.press("text:确认删除").unwrap();
+    app.wait_for_gone("id:confirm-dialog", Duration::from_secs(3))
+        .unwrap();
+
+    app.wait_for("text:共 1 个已安装技能").unwrap();
+    assert!(skills_root.join("alpha-skill").exists(), "unselected alpha must survive");
+    assert!(!skills_root.join("beta-skill").exists(), "beta must be deleted");
+    assert!(!skills_root.join("gamma-skill").exists(), "gamma must be deleted");
+}
+
+#[test]
+fn skills_batch_delete_20_items_layout_search_and_selection_flow() {
+    let env = TempEnv::new("skills-batch-20");
+    let appdata = env.dir.join("appdata");
+    let skills_root = appdata.join("skills");
+    let mut records = Vec::new();
+    for i in 0..20 {
+        let id = format!("skill-{i:02}");
+        let dir = skills_root.join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {id}\ndescription: Long description for {id} to verify truncation and row layout\n---\n\n# {id}\n"),
+        )
+        .unwrap();
+        records.push(serde_json::json!({
+            "id": id,
+            "name": format!("Skill {i:02}"),
+            "description": format!("Long description for skill {i:02} to verify truncation and row layout"),
+            "sourceType": "local",
+            "centralPath": id,
+            "sortIndex": i,
+            "managementEnabled": true,
+            "enabledTools": [],
+            "createdAt": 1700000000000i64 + i as i64,
+            "updatedAt": 1700000000000i64 + i as i64
+        }));
+    }
+
+    let store_json = serde_json::json!({
+        "schema_version": 1,
+        "skills": {
+            "settings": { "central_repo_path": skills_root.display().to_string() },
+            "skills": records
+        }
+    });
+    std::fs::write(
+        appdata.join("store.json"),
+        serde_json::to_string_pretty(&store_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = start_desktop(1180.0, 760.0);
+    app.press("id:nav-skills").unwrap();
+    app.wait_for("id:skills-batch-delete-btn").unwrap();
+    let del_btn_lay = app.screen().layout("id:skills-batch-delete-btn").unwrap().unwrap();
+    assert!(
+        del_btn_lay.bounds.size.width.0 > 60.0
+            && (del_btn_lay.bounds.size.height.0 - 32.0).abs() <= 2.0
+            && !del_btn_lay.clipped,
+        "skills-batch-delete-btn layout invalid: {del_btn_lay:?}"
+    );
+
+    app.press("id:skills-batch-delete-btn").unwrap();
+    app.wait_for("id:skill-multi-select-dialog").unwrap();
+    let dlg = app.screen().layout("id:skill-multi-select-dialog").unwrap().unwrap();
+    assert!(
+        dlg.bounds.size.width.0 <= 582.0
+            && dlg.bounds.size.height.0 <= 582.0
+            && dlg.bounds.size.height.0 >= 400.0
+            && !dlg.clipped,
+        "skill-multi-select-dialog bounds invalid: {dlg:?}"
+    );
+
+    // Pinned subbar controls and footer action must be unclipped and non-zero
+    for tid in [
+        "id:skill-multi-select-search",
+        "id:skill-multi-select-all",
+        "id:skill-multi-invert",
+        "id:skill-multi-clear",
+        "id:skill-multi-confirm-delete",
+    ] {
+        app.wait_for(tid).unwrap();
+        let lay = app.screen().layout(tid).unwrap().unwrap();
+        assert!(
+            lay.bounds.size.width.0 > 24.0 && lay.bounds.size.height.0 >= 22.0 && !lay.clipped,
+            "{tid} layout invalid: {lay:?}"
+        );
+    }
+
+    // First 3 rows must be wide, left-aligned stacked, >= 44px tall, non-overlapping
+    let r0 = app.screen().layout("id:skill-multi-row-0").unwrap().unwrap();
+    let r1 = app.screen().layout("id:skill-multi-row-1").unwrap().unwrap();
+    let r2 = app.screen().layout("id:skill-multi-row-2").unwrap().unwrap();
+    for (name, lay) in [("row-0", r0), ("row-1", r1), ("row-2", r2)] {
+        assert!(
+            lay.bounds.size.width.0 > 450.0 && lay.bounds.size.height.0 >= 44.0,
+            "{name} bounds too small: {lay:?}"
+        );
+    }
+    assert!(
+        r1.bounds.origin.y.0 >= r0.bounds.origin.y.0 + r0.bounds.size.height.0 - 0.5,
+        "row-1 overlaps row-0: r0={r0:?} r1={r1:?}"
+    );
+    assert!(
+        r2.bounds.origin.y.0 >= r1.bounds.origin.y.0 + r1.bounds.size.height.0 - 0.5,
+        "row-2 overlaps row-1: r1={r1:?} r2={r2:?}"
+    );
+
+    // Search filters without losing focus, selection persists across search clear
+    app.type_text("id:skill-multi-select-search", "19").unwrap();
+    app.wait_for("id:skill-multi-row-0").unwrap();
+    app.press("id:skill-multi-row-0").unwrap();
+    app.wait_for("text:已选 1 / 20").unwrap();
+    app.clear("id:skill-multi-select-search").unwrap();
+    app.wait_for("text:已选 1 / 20").unwrap();
+
+    // Verify Select All, Clear, single check, Invert, and Batch Delete
+    app.press("id:skill-multi-select-all").unwrap();
+    app.wait_for("text:已选 20 / 20").unwrap();
+    app.press("id:skill-multi-clear").unwrap();
+    app.wait_for("text:已选 0 / 20").unwrap();
+    app.press("id:skill-multi-row-0").unwrap();
+    app.wait_for("text:已选 1 / 20").unwrap();
+    app.press("id:skill-multi-invert").unwrap();
+    app.wait_for("text:已选 19 / 20").unwrap();
+    app.press("id:skill-multi-confirm-delete").unwrap();
+    app.wait_for("id:confirm-dialog").unwrap();
+    app.press("text:确认删除").unwrap();
+    app.wait_for_gone("id:confirm-dialog", Duration::from_secs(3)).unwrap();
+    app.wait_for("text:共 1 个已安装技能").unwrap();
+    assert!(skills_root.join("skill-00").exists(), "skill-00 must survive");
+    assert!(!skills_root.join("skill-19").exists(), "skill-19 must be deleted");
+}
