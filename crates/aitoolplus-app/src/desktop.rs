@@ -112,6 +112,9 @@ pub fn start_background_loops(app: AppStore) {
             });
         } else {
             watch.check_now(app);
+            if untracked(|| app.page()) == Page::Antigravity {
+                app.catch_up_antigravity_if_due();
+            }
             if app.is_auto_update_due_untracked() {
                 app.spawn_app(async move {
                     let _ = app.check_updates_silent().await;
@@ -165,6 +168,9 @@ pub fn start_background_loops(app: AppStore) {
     });
 
     // 10s Antigravity CLI-lock enforcement loop (silent zero-network keyring guard)
+    let ag_store_cache: std::sync::Arc<
+        std::sync::Mutex<Option<(StoreStamp, antigravity::AntigravityStore)>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
     spawn(async move {
         loop {
             timer(Duration::from_secs(10)).await;
@@ -181,19 +187,37 @@ pub fn start_background_loops(app: AppStore) {
                 continue;
             };
             let paths = app.paths();
+            let cache = std::sync::Arc::clone(&ag_store_cache);
             let _ = blocking(move || {
-                let st = antigravity::load_store(&paths.app_data);
+                let st = {
+                    let Ok(mut guard) = cache.lock() else {
+                        return;
+                    };
+                    load_antigravity_store_cached(&paths.app_data, &mut guard)
+                };
                 let _ = antigravity::enforce_locked_cli_keyring(&paths.home, &st, &target_id);
             })
             .await;
         }
     });
 
-    // 60s periodic maintenance loop (Antigravity auto-refresh tick)
+    // 60s periodic maintenance loop:
+    // - pauses Antigravity quota polling while hidden in tray (catches up on reopen/entry)
+    // - trims idle working-set pages every 5m while hidden so background timers stay slim
     spawn(async move {
         let mut elapsed_mins: u32 = 0;
+        let mut hidden_trim_mins: u32 = 0;
         loop {
             timer(Duration::from_secs(60)).await;
+            if !app.window_open().get_untracked() {
+                hidden_trim_mins = hidden_trim_mins.saturating_add(1);
+                if hidden_trim_mins >= 5 {
+                    hidden_trim_mins = 0;
+                    let _ = blocking(trim_process_memory).await;
+                }
+                continue;
+            }
+            hidden_trim_mins = 0;
             elapsed_mins = elapsed_mins.saturating_add(1);
             let (auto_refresh, interval_mins) = app.with_settings(|s| {
                 (
@@ -209,6 +233,30 @@ pub fn start_background_loops(app: AppStore) {
             }
         }
     });
+}
+
+type StoreStamp = (Option<std::time::SystemTime>, u64);
+
+fn load_antigravity_store_cached(
+    app_data: &std::path::Path,
+    cache: &mut Option<(StoreStamp, antigravity::AntigravityStore)>,
+) -> antigravity::AntigravityStore {
+    let path = app_data.join("antigravity_accounts.json");
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    if let (Some(cur_stamp), Some((cached_stamp, cached_store))) = (stamp, cache.as_ref())
+        && cur_stamp == *cached_stamp
+    {
+        return cached_store.clone();
+    }
+    let store = antigravity::load_store(app_data);
+    if let Some(cur_stamp) = stamp {
+        *cache = Some((cur_stamp, store.clone()));
+    } else {
+        *cache = None;
+    }
+    store
 }
 
 pub type TrayKey = (
@@ -512,5 +560,62 @@ mod tests {
     fn set_macos_dock_visible_returns_false_off_macos() {
         assert!(!set_macos_dock_visible(false));
         assert!(!set_macos_dock_visible(true));
+    }
+
+    #[test]
+    fn antigravity_store_cache_reuses_unchanged_and_reloads_on_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "aitoolplus-ag-cache-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = antigravity::AntigravityStore::default();
+        store.accounts.push(antigravity::AntigravityAccount::new(
+            "acc-1".into(),
+            "first@example.com".into(),
+            "at-1".into(),
+            "rt-1".into(),
+            1_800_000_000,
+        ));
+        antigravity::save_store(&dir, &store).unwrap();
+
+        let mut cache = None;
+        let loaded_1 = load_antigravity_store_cached(&dir, &mut cache);
+        assert_eq!(loaded_1.accounts.len(), 1);
+        assert_eq!(loaded_1.accounts[0].email, "first@example.com");
+
+        // Mutate the cached copy in memory to prove the next call hits the cache when unchanged.
+        if let Some((_, cached)) = cache.as_mut() {
+            cached.accounts[0].email = "cached@example.com".into();
+        }
+        let loaded_2 = load_antigravity_store_cached(&dir, &mut cache);
+        assert_eq!(loaded_2.accounts[0].email, "cached@example.com");
+
+        // Now modify the file on disk (different content length + bumped mtime) -> reloads from disk.
+        store.accounts.push(antigravity::AntigravityAccount::new(
+            "acc-2".into(),
+            "second@example.com".into(),
+            "at-2".into(),
+            "rt-2".into(),
+            1_800_000_000,
+        ));
+        antigravity::save_store(&dir, &store).unwrap();
+        let path = dir.join("antigravity_accounts.json");
+        let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(newer);
+
+        let loaded_3 = load_antigravity_store_cached(&dir, &mut cache);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded_3.accounts.len(), 2);
+        assert_eq!(loaded_3.accounts[0].email, "first@example.com");
+        assert_eq!(loaded_3.accounts[1].email, "second@example.com");
     }
 }
