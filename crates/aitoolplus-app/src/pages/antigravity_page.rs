@@ -1371,13 +1371,13 @@ fn tinted_quota_bar(
     let clamped = pct_val.clamp(0, 100);
     let fill_color = move || {
         if flagship {
-            ut::ag_ultra_subtle()
+            ut::ag_quota_ultra()
         } else if clamped >= 50 {
-            ut::success_subtle()
+            ut::ag_quota_success()
         } else if clamped >= 20 {
-            ut::warning_subtle()
+            ut::ag_quota_warning()
         } else {
-            ut::danger_subtle()
+            ut::ag_quota_danger()
         }
     };
     let text_color = move || {
@@ -1397,9 +1397,7 @@ fn tinted_quota_bar(
         .w_full()
         .h(px(22.0))
         .rounded(px(5.0))
-        .bg(move || theme().sidebar)
-        .border_1()
-        .border_color(move || theme().border)
+        .bg(ut::ag_quota_track)
         .overflow_hidden()
         .relative()
         .child(
@@ -1464,6 +1462,18 @@ fn tinted_quota_bar(
                         .font_weight(FontWeight::NORMAL)
                         .text_color(text_color),
                 ),
+        )
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(move || theme().border)
+                .pointer_events(PointerEvents::None),
         )
 }
 

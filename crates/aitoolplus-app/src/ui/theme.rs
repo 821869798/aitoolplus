@@ -196,6 +196,26 @@ pub fn ag_cli_subtle() -> AdaptiveColor {
     custom("ag-cli-subtle", success_subtle())
 }
 
+pub fn ag_quota_track() -> AdaptiveColor {
+    custom("ag-quota-track", theme().sidebar)
+}
+
+pub fn ag_quota_success() -> AdaptiveColor {
+    custom("ag-quota-success", success_subtle())
+}
+
+pub fn ag_quota_warning() -> AdaptiveColor {
+    custom("ag-quota-warning", warning_subtle())
+}
+
+pub fn ag_quota_danger() -> AdaptiveColor {
+    custom("ag-quota-danger", danger_subtle())
+}
+
+pub fn ag_quota_ultra() -> AdaptiveColor {
+    custom("ag-quota-ultra", ag_ultra_subtle())
+}
+
 pub fn chart_usage() -> AdaptiveColor {
     custom("chart-usage", theme().chart_1)
 }
@@ -255,6 +275,11 @@ mod tests {
             "ag-pro-subtle",
             "ag-plus-subtle",
             "ag-enterprise-subtle",
+            "ag-quota-track",
+            "ag-quota-success",
+            "ag-quota-warning",
+            "ag-quota-danger",
+            "ag-quota-ultra",
             "heat-0",
             "heat-1",
             "heat-2",
