@@ -49,7 +49,6 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                     view()
                         .w_full()
                         .flex_row()
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
@@ -57,6 +56,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                             view()
                                 .flex_1()
                                 .min_w(px(0.0))
+                                .overflow_hidden()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
@@ -73,31 +73,14 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                                 )
                                 .child(
                                     text(title)
+                                        .flex_1()
                                         .min_w(px(0.0))
                                         .text_size(px(14.0))
+                                        .line_height(ui::safe_line_height(14.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().foreground)
                                         .number_of_lines(1),
-                                )
-                                .child(ui::badge(
-                                    {
-                                        let pid = meta.provider_id.clone();
-                                        move || {
-                                            if let Some(t) = aitoolplus_core::ToolId::from_key(&pid) {
-                                                app.tool_name(t)
-                                            } else if pid == "antigravity:cli" {
-                                                app.raw("Antigravity CLI", "Antigravity CLI")
-                                            } else if pid == "antigravity:app" {
-                                                app.raw("Antigravity 应用", "Antigravity App")
-                                            } else {
-                                                SharedString::from(pid.clone())
-                                            }
-                                        }
-                                    },
-                                    BadgeTone::Accent,
-                                ))
-                                .child((!ts.is_empty()).then(|| ui::badge(ts, BadgeTone::Neutral)))
-                                .child((!project_dir.is_empty()).then(|| ui::badge(project_dir, BadgeTone::Neutral))),
+                                ),
                         )
                         .child(
                             view()
@@ -129,7 +112,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                                 )),
                         ),
                 )
-                .child(role_filter_bar(app)),
+                .child(role_filter_bar(app, meta.provider_id.clone(), ts, project_dir)),
         )
         // Recessed bordered viewport with left/right chat bubbles
         .child(
@@ -218,7 +201,7 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
         )
 }
 
-fn role_filter_bar(app: AppStore) -> View {
+fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: String) -> View {
     #[derive(Clone, Copy)]
     enum FilterChip {
         User,
@@ -245,44 +228,68 @@ fn role_filter_bar(app: AppStore) -> View {
         .justify_between()
         .gap(px(8.0))
         .child(
-            text(move || {
-                let f = app.with_settings(|s| s.session_filters.clone());
-                let (shown, total) = app.session_messages.with(|all| {
-                    let s = all
-                        .iter()
-                        .filter(|m| {
-                            let is_u = m.role.eq_ignore_ascii_case("user");
-                            if is_u && !f.user {
-                                return false;
-                            }
-                            if !is_u && !f.assistant {
-                                return false;
-                            }
-                            if m.blocks.is_empty() {
-                                f.text
-                            } else {
-                                m.blocks.iter().any(|b| match b.kind.as_str() {
-                                    "thinking" => f.thinking,
-                                    "tool_call" | "tool_result" | "tool" => f.tool_call,
-                                    "command" | "bash" => f.command,
-                                    _ => f.text,
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .child(
+                    text(move || {
+                        let f = app.with_settings(|s| s.session_filters.clone());
+                        let (shown, total) = app.session_messages.with(|all| {
+                            let s = all
+                                .iter()
+                                .filter(|m| {
+                                    let is_u = m.role.eq_ignore_ascii_case("user");
+                                    if is_u && !f.user {
+                                        return false;
+                                    }
+                                    if !is_u && !f.assistant {
+                                        return false;
+                                    }
+                                    if m.blocks.is_empty() {
+                                        f.text
+                                    } else {
+                                        m.blocks.iter().any(|b| match b.kind.as_str() {
+                                            "thinking" => f.thinking,
+                                            "tool_call" | "tool_result" | "tool" => f.tool_call,
+                                            "command" | "bash" => f.command,
+                                            _ => f.text,
+                                        })
+                                    }
                                 })
-                            }
-                        })
-                        .count();
-                    (s, all.len())
-                });
-                if shown == total {
-                    app.raw(&format!("共 {total} 条消息"), &format!("{total} msgs"))
-                } else {
-                    app.raw(
-                        &format!("显示 {shown} / {total} 条消息"),
-                        &format!("{shown} / {total} msgs"),
-                    )
-                }
-            })
-            .text_size(px(11.5))
-            .text_color(move || theme().muted_foreground),
+                                .count();
+                            (s, all.len())
+                        });
+                        if shown == total {
+                            app.raw(&format!("共 {total} 条消息"), &format!("{total} msgs"))
+                        } else {
+                            app.raw(
+                                &format!("显示 {shown} / {total} 条消息"),
+                                &format!("{shown} / {total} msgs"),
+                            )
+                        }
+                    })
+                    .text_size(px(11.5))
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(ui::badge(
+                    move || {
+                        if let Some(t) = aitoolplus_core::ToolId::from_key(&provider_id) {
+                            app.tool_name(t)
+                        } else if provider_id == "antigravity:cli" {
+                            app.raw("Antigravity CLI", "Antigravity CLI")
+                        } else if provider_id == "antigravity:app" {
+                            app.raw("Antigravity 应用", "Antigravity App")
+                        } else {
+                            SharedString::from(provider_id.clone())
+                        }
+                    },
+                    BadgeTone::Accent,
+                ))
+                .child((!ts.is_empty()).then(|| ui::badge(ts, BadgeTone::Neutral)))
+                .child((!project_dir.is_empty()).then(|| truncated_neutral_badge(project_dir))),
         );
 
     let mut bar = view().flex_row().flex_wrap().items_center().gap(px(6.0));
@@ -362,6 +369,31 @@ fn role_filter_bar(app: AppStore) -> View {
     }
     row = row.child(bar);
     row
+}
+
+fn truncated_neutral_badge(label: String) -> View {
+    view()
+        .h(px(22.0))
+        .px(px(8.0))
+        .max_w(px(220.0))
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .bg(ut::row_hover)
+        .border_1()
+        .border_color(move || theme().border)
+        .overflow_hidden()
+        .child(
+            text(label)
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .line_height(ui::safe_line_height(11.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(move || theme().secondary)
+                .number_of_lines(1),
+        )
 }
 
 fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
