@@ -1,7 +1,7 @@
 {
   "name": "AI ToolPlus",
   "id": "com.unifan.aitoolplus",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "rust": "crates/aitoolplus-app",
   "root": "App",
   "theme": "theme.json",

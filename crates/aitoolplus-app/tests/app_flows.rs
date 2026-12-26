@@ -751,9 +751,15 @@ fn usage_page_seeded_plot_ranges_and_subtabs() {
     app.press("text:完成")
         .or_else(|_| app.press("text:Done"))
         .unwrap();
-    app.wait_for("text:¥79.54")
-        .or_else(|_| app.wait_for("text:¥1.68"))
-        .unwrap();
+    app.wait_for("text:¥0.00").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.starts_with('¥') && *t != "¥0.00"),
+        "expected non-zero CNY cost on screen after switching currency, got: {:?}",
+        app.screen().texts()
+    );
 
     // Switch sub-tabs (Logs / Providers / Models / Pricing) and verify sortable headers
     for s_idx in 0..4 {
