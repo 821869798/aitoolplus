@@ -103,9 +103,13 @@ pub fn start_background_loops(app: AppStore) {
             set_macos_dock_visible(open);
         }
         if !open {
-            app.release_hidden_transient_buffers();
+            app.release_tray_background_caches();
             app.spawn_app(async move {
                 timer(Duration::from_millis(150)).await;
+                if !app.window_open().get_untracked() {
+                    let _ = blocking(trim_process_memory).await;
+                }
+                timer(Duration::from_secs(2)).await;
                 if !app.window_open().get_untracked() {
                     let _ = blocking(trim_process_memory).await;
                 }
@@ -414,6 +418,7 @@ pub fn sync_app_menu(app: AppStore) {
 /// Hint the OS allocator / virtual memory manager to reclaim unused idle pages
 /// after hiding to the system tray. Zero extra crate dependencies and zero state loss.
 pub fn trim_process_memory() {
+    let _ = aitoolplus_core::usage::release_sqlite_memory();
     #[cfg(target_os = "windows")]
     {
         #[link(name = "kernel32")]
@@ -456,6 +461,7 @@ pub fn trim_process_memory() {
 /// Reclaim already-freed allocator heap pages without evicting active foreground
 /// working-set pages (safe to call on page navigation with zero page-fault stutter).
 pub fn release_unused_heap_pages() {
+    let _ = aitoolplus_core::usage::release_sqlite_memory();
     #[cfg(target_os = "windows")]
     {
         #[link(name = "kernel32")]

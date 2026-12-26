@@ -4122,6 +4122,14 @@ fn format_provider_display_name(provider_id: &str) -> String {
     }
 }
 
+/// Release non-essential SQLite scratch, lookaside, and unpinned page cache
+/// memory back to the OS allocator. Safe to call anytime with zero side effects.
+pub fn release_sqlite_memory() -> i32 {
+    // SAFETY: `sqlite3_release_memory` is a thread-safe official SQLite C API
+    // that frees only unpinned non-essential memory across the process.
+    unsafe { rusqlite::ffi::sqlite3_release_memory(i32::MAX) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4461,6 +4469,11 @@ mod tests {
             (total_cost - 27.0).abs() < 1e-4,
             "Expected historical $0 logs for future models to backfill to $27.0, got {total_cost}"
         );
+    }
+
+    #[test]
+    fn test_release_sqlite_memory() {
+        assert!(release_sqlite_memory() >= 0);
     }
 
     #[test]

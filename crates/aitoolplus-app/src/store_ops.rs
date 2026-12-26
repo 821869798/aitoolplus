@@ -2024,6 +2024,37 @@ impl AppStore {
         {
             self.session_content_hits.set(std::collections::HashMap::new());
         }
+        if self.session_cleanup_modal.with_untracked(Option::is_none)
+            && self.session_cleanup_candidates.with_untracked(Option::is_some)
+        {
+            self.session_cleanup_candidates.set(None);
+        }
+        if self.skill_multi_select_modal.with_untracked(Option::is_none)
+            && self
+                .skill_multi_select_selected
+                .with_untracked(|s| !s.is_empty())
+        {
+            self.skill_multi_select_selected.set(Default::default());
+        }
+        let cur_page = untracked(|| self.page());
+        let on_sessions_tab = (cur_page == Page::Antigravity
+            && self.ag_tab.get_untracked() == crate::store::AntigravityPageTab::Sessions)
+            || (matches!(cur_page, Page::Tool(_))
+                && untracked(|| self.tool_tab()) == crate::store::ToolTab::Sessions);
+        if !on_sessions_tab
+            && self.open_session.with_untracked(Option::is_none)
+            && self.session_cleanup_modal.with_untracked(Option::is_none)
+            && self.tool_sessions.with_untracked(Option::is_some)
+        {
+            self.tool_sessions.set(None);
+        }
+    }
+
+    /// Release closed transient buffers plus short-lived disk scan caches when
+    /// hiding the window to the system tray.
+    pub fn release_tray_background_caches(&self) {
+        self.release_hidden_transient_buffers();
+        aitoolplus_core::session::invalidate_cache();
     }
 
     pub fn save_session_rename(&self) {

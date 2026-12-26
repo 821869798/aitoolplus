@@ -4430,6 +4430,7 @@ pub fn store_full_list_cache(tool: ToolId, sessions: Vec<SessionMeta>) {
         return;
     };
     let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, e| e.created.elapsed().as_secs() < 15);
     map.insert(
         format!("{}:all", tool.key()),
         CacheEntry {
@@ -4471,6 +4472,7 @@ pub fn cached_scan(paths: &Paths, tool: ToolId, limit: usize) -> Vec<SessionMeta
     let sessions = scan_sessions(paths, tool, limit);
     if let Ok(mut guard) = CACHE.lock() {
         let map = guard.get_or_insert_with(HashMap::new);
+        map.retain(|_, e| e.created.elapsed().as_secs() < 15);
         map.insert(
             key,
             CacheEntry {
