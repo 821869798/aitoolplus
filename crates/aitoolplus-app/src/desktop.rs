@@ -116,6 +116,7 @@ pub fn start_background_loops(app: AppStore) {
             });
         } else {
             watch.check_now(app);
+            app.catch_up_today_usage_if_due();
             if untracked(|| app.page()) == Page::Antigravity {
                 app.catch_up_antigravity_if_due();
             }

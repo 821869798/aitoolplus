@@ -904,7 +904,9 @@ impl AppStore {
                 if app.window_open().get_untracked()
                     && app.with_settings(|s| s.usage_auto_scan_sessions)
                 {
-                    if untracked(|| app.page()) == Page::Usage {
+                    if untracked(|| app.page()) == Page::Usage
+                        || !app.usage_sidebar_today_items.with_untracked(Vec::is_empty)
+                    {
                         app.sync_usage_sessions_inner(false);
                     } else {
                         let paths = app.paths();
@@ -932,28 +934,54 @@ impl AppStore {
                 }
             }
 
-            // Wake every 10s so Auto: 10s / 30s / 60s all work while visible on Usage.
+            // Wake every 10s so Auto: 10s / 30s / 60s work while visible on Usage,
+            // and keep the sidebar "Today's Usage" card fresh on other foreground pages
+            // while doing zero work when hidden in the tray.
             loop {
                 timer(std::time::Duration::from_secs(10)).await;
-                if !app.window_open().get_untracked() || untracked(|| app.page()) != Page::Usage {
+                if !app.window_open().get_untracked() {
                     continue;
                 }
                 let interval = app.usage_refresh_interval_secs.get_untracked();
-                if interval == 0 {
-                    continue;
-                }
-                let now = std::time::Instant::now();
-                let sync_due = app.with_settings(|s| s.usage_auto_scan_sessions)
-                    && app
-                        .usage_last_sync_at
+                if untracked(|| app.page()) == Page::Usage {
+                    if interval == 0 {
+                        continue;
+                    }
+                    let now = std::time::Instant::now();
+                    let sync_due = app.with_settings(|s| s.usage_auto_scan_sessions)
+                        && app
+                            .usage_last_sync_at
+                            .with(|t| t.is_none_or(|prev| now.duration_since(prev).as_secs() >= interval));
+                    let refresh_due = app
+                        .usage_last_refresh_at
                         .with(|t| t.is_none_or(|prev| now.duration_since(prev).as_secs() >= interval));
-                let refresh_due = app
-                    .usage_last_refresh_at
-                    .with(|t| t.is_none_or(|prev| now.duration_since(prev).as_secs() >= interval));
-                if sync_due {
-                    app.sync_usage_sessions_inner(false);
-                } else if refresh_due && !app.usage_refreshing.get_untracked() {
-                    app.refresh_usage();
+                    if sync_due {
+                        app.sync_usage_sessions_inner(false);
+                    } else if refresh_due && !app.usage_refreshing.get_untracked() {
+                        app.refresh_usage();
+                    }
+                } else if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty) {
+                    let now = std::time::Instant::now();
+                    let sync_due = app.with_settings(|s| s.usage_auto_scan_sessions)
+                        && sidebar_today_sync_interval_secs(interval).is_some_and(|sync_iv| {
+                            app.usage_last_sync_at.with(|t| {
+                                t.is_none_or(|prev| now.duration_since(prev).as_secs() >= sync_iv)
+                            })
+                        });
+                    let today_refresh_due = sidebar_today_gateway_refresh_interval_secs(
+                        interval,
+                        app.proxy_active.get_untracked(),
+                    )
+                    .is_some_and(|gw_iv| {
+                        app.usage_today_last_refresh_at.with(|t| {
+                            t.is_none_or(|prev| now.duration_since(prev).as_secs() >= gw_iv)
+                        })
+                    });
+                    if sync_due {
+                        app.sync_usage_sessions_inner(false);
+                    } else if today_refresh_due {
+                        app.refresh_today_usage_summary();
+                    }
                 }
             }
         });
@@ -987,6 +1015,24 @@ impl AppStore {
                         .usage_last_sync_at
                         .with(|t| t.is_none_or(|prev| now.duration_since(prev).as_secs() >= 60))
             };
+            if sync_due {
+                self.sync_usage_sessions_inner(false);
+            }
+        }
+    }
+
+    pub fn catch_up_today_usage_if_due(&self) {
+        if self.usage_sidebar_today_items.with_untracked(Vec::is_empty)
+            || untracked(|| self.page()) == Page::Usage
+        {
+            return;
+        }
+        self.refresh_today_usage_summary();
+        if self.with_settings(|s| s.usage_auto_scan_sessions) {
+            let now = std::time::Instant::now();
+            let sync_due = self
+                .usage_last_sync_at
+                .with(|t| t.is_none_or(|prev| now.duration_since(prev).as_secs() >= 60));
             if sync_due {
                 self.sync_usage_sessions_inner(false);
             }
@@ -1434,6 +1480,7 @@ impl AppStore {
         let paths = self.paths();
         let cached_db = self.cached_usage_db();
         let db_store = self.usage_db;
+        let warm_daily_cache = notify_toast || untracked(|| self.page()) == Page::Usage;
         let syncing_sig = self.usage_syncing;
         let app = *self;
         self.spawn_app(async move {
@@ -1443,8 +1490,13 @@ impl AppStore {
                     None => UsageDb::open(&paths)?,
                 };
                 let r = db.sync_session_usage(&paths)?;
-                // Pre-warm the lossless daily cache in the background so switching to `全部` is instant.
-                let _ = db.ensure_daily_cache_fresh();
+                // Only rebuild the full-table daily cache when on Usage (or manually triggered),
+                // avoiding heavy scans over large usage.db during silent sidebar updates.
+                if warm_daily_cache {
+                    let _ = db.ensure_daily_cache_fresh();
+                } else {
+                    let _ = aitoolplus_core::usage::release_sqlite_memory();
+                }
                 Ok::<_, String>((db, r))
             })
             .await;
@@ -1458,12 +1510,10 @@ impl AppStore {
                         && !app.usage_refreshing.get_untracked();
                     if notify_toast || (on_usage && (r.imported > 0 || missing_summary)) {
                         app.refresh_usage();
-                    } else if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty)
-                        && r.imported > 0
-                    {
+                    } else if !app.usage_sidebar_today_items.with_untracked(Vec::is_empty) {
                         app.refresh_today_usage_summary();
                     }
-                    if notify_toast || r.imported > 0 {
+                    if should_show_usage_sync_toast(notify_toast, on_usage, r.imported) {
                         app.show_toast(
                             app.raw(
                                 &format!("会话用量同步完成：扫描 {} 个文件，新增 {} 条记录", r.files_scanned, r.imported),
@@ -1488,6 +1538,8 @@ impl AppStore {
     }
 
     pub fn refresh_today_usage_summary(&self) {
+        self.usage_today_last_refresh_at
+            .replace(Some(std::time::Instant::now()));
         let paths = self.paths();
         let cached_db = self.cached_usage_db();
         let db_store = self.usage_db;
@@ -5585,4 +5637,56 @@ fn format_duplicate_skills_message(app: AppStore, duplicates: &[String]) -> Shar
         &format!("本地已存在同名技能：{sample_zh}{suffix_zh}，继续安装将覆盖现有目录与配置。是否确认覆盖？"),
         &format!("Skill(s) already exist locally: {sample_en}{suffix_en}. Installing again will overwrite existing files. Continue?"),
     )
+}
+
+pub(crate) fn sidebar_today_sync_interval_secs(interval_secs: u64) -> Option<u64> {
+    (interval_secs > 0).then(|| interval_secs.max(600))
+}
+
+pub(crate) fn sidebar_today_gateway_refresh_interval_secs(
+    interval_secs: u64,
+    proxy_active: bool,
+) -> Option<u64> {
+    (proxy_active && interval_secs > 0).then(|| interval_secs.max(60))
+}
+
+pub(crate) fn should_show_usage_sync_toast(
+    notify_toast: bool,
+    on_usage_page: bool,
+    imported: u32,
+) -> bool {
+    notify_toast || (on_usage_page && imported > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_today_intervals_stay_conservative() {
+        assert_eq!(sidebar_today_sync_interval_secs(0), None);
+        assert_eq!(sidebar_today_sync_interval_secs(10), Some(600));
+        assert_eq!(sidebar_today_sync_interval_secs(30), Some(600));
+        assert_eq!(sidebar_today_sync_interval_secs(900), Some(900));
+
+        assert_eq!(sidebar_today_gateway_refresh_interval_secs(30, false), None);
+        assert_eq!(sidebar_today_gateway_refresh_interval_secs(0, true), None);
+        assert_eq!(
+            sidebar_today_gateway_refresh_interval_secs(10, true),
+            Some(60)
+        );
+        assert_eq!(
+            sidebar_today_gateway_refresh_interval_secs(120, true),
+            Some(120)
+        );
+    }
+
+    #[test]
+    fn usage_sync_toast_is_quiet_off_usage_page_unless_manual() {
+        assert!(!should_show_usage_sync_toast(false, false, 0));
+        assert!(!should_show_usage_sync_toast(false, false, 5));
+        assert!(should_show_usage_sync_toast(true, false, 0));
+        assert!(!should_show_usage_sync_toast(false, true, 0));
+        assert!(should_show_usage_sync_toast(false, true, 3));
+    }
 }
