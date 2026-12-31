@@ -531,6 +531,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub enabled_builtin_extensions: Vec<String>,
     #[serde(default)]
+    pub ai_api_enabled: bool,
+    #[serde(default)]
     pub last_page: String,
 }
 
@@ -616,6 +618,7 @@ impl Default for AppSettings {
             usage_sidebar_today_items: default_usage_sidebar_today_items(),
             disabled_builtin_extensions: Vec::new(),
             enabled_builtin_extensions: Vec::new(),
+            ai_api_enabled: false,
             last_page: String::new(),
         }
     }

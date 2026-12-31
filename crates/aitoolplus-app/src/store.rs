@@ -113,6 +113,7 @@ pub enum SettingsTab {
     Usage,
     Backup,
     Advanced,
+    AiAgent,
     LocalEnv,
     About,
 }
@@ -2620,6 +2621,11 @@ pub struct AppStore {
     pub cc_switch_path: Signal<String>,
     pub cc_switch_busy: Signal<bool>,
     pub cc_switch_busy_action: Signal<Option<&'static str>>,
+
+    // Phase 4: Local AI HTTP API + Managed Skill
+    pub agent_api_status: Signal<crate::agent_api::AgentApiStatus>,
+    pub agent_api_history_open: Signal<bool>,
+    pub agent_api_custom_skill_dir: Signal<String>,
 }
 
 impl AppStore {
@@ -2902,6 +2908,12 @@ impl AppStore {
             cc_switch_path: signal(cc_default),
             cc_switch_busy: signal(false),
             cc_switch_busy_action: signal(None),
+            agent_api_status: signal_with(
+                crate::agent_api::initial_disabled_status(),
+                SignalEquals::Never,
+            ),
+            agent_api_history_open: signal(false),
+            agent_api_custom_skill_dir: signal(String::new()),
         }
     }
 
@@ -5151,8 +5163,137 @@ impl AppStore {
         }
     }
 
+    // --- Local AI HTTP API + Managed Skill lifecycle ---
+
+    pub fn init_agent_api_on_startup(&self) {
+        if !os().is_desktop() {
+            return;
+        }
+        let enabled = self.settings.with_untracked(|s| s.ai_api_enabled);
+        if !enabled {
+            return;
+        }
+        let res = crate::agent_api::set_enabled(true);
+        self.agent_api_status.set(res.status.clone());
+        if res.status.running {
+            crate::agent_api::dispatch::start_dispatcher(*self);
+        }
+    }
+
+    pub fn set_agent_api_enabled(&self, enabled: bool) {
+        self.update_settings(|s| s.ai_api_enabled = enabled);
+        let res = crate::agent_api::set_enabled(enabled);
+        self.agent_api_status.set(res.status.clone());
+        if res.status.running {
+            crate::agent_api::dispatch::start_dispatcher(*self);
+        }
+        if res.ok {
+            let msg = if enabled {
+                self.raw(
+                    &format!("本地 AI API 已启动：{}", res.status.base_url),
+                    &format!("Local AI API started: {}", res.status.base_url),
+                )
+            } else {
+                self.raw("本地 AI API 已停止", "Local AI API stopped")
+            };
+            self.show_toast(msg, false);
+        } else {
+            self.show_toast(res.message, true);
+        }
+    }
+
+    pub fn sync_agent_api_history_counts(&self) {
+        let (count, seq) = crate::agent_api::history_counters();
+        let changed = self
+            .agent_api_status
+            .with_untracked(|cur| cur.history_count != count || cur.history_seq != seq);
+        if changed {
+            self.agent_api_status.update(|st| {
+                st.history_count = count;
+                st.history_seq = seq;
+            });
+        }
+    }
+
+    pub fn refresh_agent_api_status(&self) {
+        let status_sig = self.agent_api_status;
+        self.spawn_app(async move {
+            if let Ok(st) = blocking(crate::agent_api::current_status).await {
+                status_sig.set(st);
+            }
+        });
+    }
+
+    pub fn install_agent_skill_target(&self, target_id: String) {
+        let app = *self;
+        let status_sig = self.agent_api_status;
+        self.spawn_app(async move {
+            if let Ok(res) = blocking(move || crate::agent_api::install_skill_target(&target_id)).await {
+                status_sig.set(res.status);
+                app.show_toast(res.message, !res.ok);
+            }
+        });
+    }
+
+    pub fn uninstall_agent_skill_target(&self, target_id: String) {
+        let app = *self;
+        let status_sig = self.agent_api_status;
+        self.spawn_app(async move {
+            if let Ok(res) = blocking(move || crate::agent_api::uninstall_skill_target(&target_id)).await {
+                status_sig.set(res.status);
+                app.show_toast(res.message, !res.ok);
+            }
+        });
+    }
+
+    pub fn install_agent_skill_custom(&self, dir: String) {
+        let app = *self;
+        let status_sig = self.agent_api_status;
+        self.spawn_app(async move {
+            if let Ok(res) = blocking(move || crate::agent_api::install_skill_to_custom_dir(&dir)).await {
+                status_sig.set(res.status);
+                app.show_toast(res.message, !res.ok);
+            }
+        });
+    }
+
+    pub fn pick_agent_skill_custom_dir(&self) {
+        let app = *self;
+        let dir_sig = self.agent_api_custom_skill_dir;
+        self.spawn_app(async move {
+            let title = app
+                .raw("选择 Skill 安装目录", "Select Skill directory")
+                .to_string();
+            let dialog = rfd::AsyncFileDialog::new().set_title(&title);
+            if let Some(folder) = dialog.pick_folder().await {
+                let p = folder.path().to_string_lossy().into_owned();
+                dir_sig.set(p);
+            }
+        });
+    }
+
+    pub fn open_agent_skill_dir(&self, dir: String) {
+        let app = *self;
+        let status_sig = self.agent_api_status;
+        self.spawn_app(async move {
+            if let Ok(res) = blocking(move || crate::agent_api::open_skill_dir(&dir)).await {
+                status_sig.set(res.status);
+                if !res.ok {
+                    app.show_toast(res.message, true);
+                }
+            }
+        });
+    }
+
+    pub fn clear_agent_api_history(&self) {
+        let status = crate::agent_api::clear_history();
+        self.agent_api_status.set(status);
+        self.show_toast(self.raw("已清空调用历史", "API history cleared"), false);
+    }
+
     fn cleanup_before_exit(&self) {
         self.flush_pending_saves();
+        let _ = crate::agent_api::stop_server();
         let paths = self.paths();
         for cli in [GatewayCliKey::Claude, GatewayCliKey::Codex] {
             let manifest_exists = gateway::CliProxyManifest::read(&paths, cli).is_some();

@@ -149,6 +149,7 @@ pub fn shell(app: AppStore) -> impl IntoElement {
         .child(pages::mcp_page::mcp_modals_overlay(app))
         .child(pages::skills_page::skills_modals_overlay(app))
         .child(pages::plugins_page::plugins_modals_overlay(app))
+        .child(pages::settings_page::ai_agent_history_modal_overlay(app))
         .child(confirm_dialog_overlay(app))
         .child(when(
             move || app.toast_message().is_some(),

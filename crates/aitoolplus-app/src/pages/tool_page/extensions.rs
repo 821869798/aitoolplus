@@ -478,6 +478,7 @@ fn opencode_plugins_card(app: AppStore) -> View {
         )
         .child(dynamic(move || {
             let _ = rev.get();
+            let _ = app.runtime_rev.get();
             let list_res = opencode_addons::list_opencode_plugins(&app.paths());
             match list_res {
                 Err(err) => untracked(|| {

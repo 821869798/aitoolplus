@@ -6,7 +6,8 @@
 
 use aitoolplus_core::settings::{BackupType, Language, ProxyMode, ThemeMode};
 use aitoolplus_core::updater::UpdateMirror;
-use nsh_base::{link, progress, theme};
+use nsh_base::{dialog, link, progress, theme};
+use nsh_core::element::ModalAnimation;
 use nsh_core::prelude::*;
 
 use crate::store::{AppStore, ConfirmAction, ConfirmModal, SettingsTab, UpdatePhase};
@@ -27,7 +28,9 @@ pub fn render_settings_page(app: AppStore) -> View {
                 .w_full()
                 .max_w(px(880.0))
                 .min_w(px(0.0))
-                .p(px(24.0))
+                .px(px(24.0))
+                .pt(px(24.0))
+                .pb(px(64.0))
                 .gap(px(18.0))
                 .child(dynamic(move || {
                     let _lang = app.language();
@@ -44,6 +47,7 @@ pub fn render_settings_page(app: AppStore) -> View {
                         SettingsTab::DataImport => data_import_tab(app),
                         SettingsTab::Backup => backup_tab(app),
                         SettingsTab::Advanced => advanced_tab(app),
+                        SettingsTab::AiAgent => ai_agent_tab(app),
                         SettingsTab::About => about_tab(app),
                         SettingsTab::Usage => general_tab(app),
                         SettingsTab::LocalEnv => crate::pages::local_env_page::render_local_env_content(app),
@@ -59,6 +63,7 @@ fn settings_tabs_bar(app: AppStore, has_update: bool) -> impl IntoElement {
         (SettingsTab::DataImport, None, app.raw("数据导入", "Data Import"), false),
         (SettingsTab::Backup, None, app.raw("备份同步", "Backup"), false),
         (SettingsTab::Advanced, None, app.raw("高级", "Advanced"), false),
+        (SettingsTab::AiAgent, None, app.raw("AI 代理", "AI Agent"), false),
         (SettingsTab::About, None, app.raw("关于", "About"), has_update),
     ];
     ui::segmented_tabs_icons(
@@ -1418,4 +1423,953 @@ fn about_tab(app: AppStore) -> View {
                 }))),
                 ),
         )
+}
+
+fn skill_state_badge(app: AppStore, state: &str) -> View {
+    let (label, tone) = match state {
+        "current" => (app.raw("已安装（最新）", "Current"), BadgeTone::Success),
+        "outdated" => (app.raw("可更新", "Outdated"), BadgeTone::Warning),
+        "unmanaged" => (app.raw("同名冲突", "Unmanaged"), BadgeTone::Warning),
+        _ => (app.raw("未安装", "Not Installed"), BadgeTone::Neutral),
+    };
+    ui::badge(label, tone)
+}
+
+fn ai_agent_tab(app: AppStore) -> View {
+    // Lazily inspect Skill directories when user actually opens the AI Agent tab.
+    if app
+        .agent_api_status
+        .with_untracked(|s| s.skill_targets.is_empty())
+    {
+        app.refresh_agent_api_status();
+    }
+
+    view()
+        .w_full()
+        .gap(px(20.0))
+        .child(dynamic(move || {
+            let st = app.agent_api_status.get();
+            let running = st.running;
+            let base_url = st.base_url.clone();
+            let inst_short: String = st.instance_id.chars().take(8).collect();
+            let port_range = st.port_range.clone();
+            let hist_count = st.history_count;
+            let last_err = st.last_error.clone();
+            let copy_url = base_url.clone();
+
+            untracked(|| {
+                let status_desc = if running {
+                    app.raw(
+                        &format!("运行中 · {base_url} · 实例 {inst_short}"),
+                        &format!("Running · {base_url} · instance {inst_short}"),
+                    )
+                } else {
+                    app.raw(
+                        &format!("未启动 · 候选回环端口 127.0.0.1:{port_range}（AITOOLPLUS_AI_API_PORT 可固定端口）"),
+                        &format!("Stopped · loopback ports 127.0.0.1:{port_range} (override with AITOOLPLUS_AI_API_PORT)"),
+                    )
+                };
+
+                let mut rows = vec![
+                    ui::settings_row(
+                        app.raw("启用本地 AI HTTP API", "Enable Local AI HTTP API"),
+                        status_desc,
+                        ui::app_switch(
+                            move || app.agent_api_status.with(|s| s.running),
+                            app.raw("启用本地 AI HTTP API", "Enable Local AI HTTP API"),
+                            move |on| app.set_agent_api_enabled(on),
+                        )
+                        .test_id("ai-api-toggle"),
+                    ),
+                    ui::settings_row(
+                        app.raw("安全与脱敏边界", "Security & Redaction"),
+                        app.raw(
+                            "仅监听 127.0.0.1 回环 · 严格校验 Host/Origin · 读取响应与调用历史默认脱敏所有凭证",
+                            "Loopback 127.0.0.1 only · Host/Origin CSRF guards · Strict credential redaction on all reads & history",
+                        ),
+                        ui::badge(app.raw("严格脱敏", "Redacted"), BadgeTone::Success),
+                    ),
+                ];
+
+                if let Some(err) = last_err {
+                    rows.push(
+                        view()
+                            .w_full()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .bg(ut::danger_subtle)
+                            .child(
+                                text(err)
+                                    .text_size(px(12.0))
+                                    .line_height(ui::safe_line_height(12.0))
+                                    .text_color(move || theme().destructive),
+                            ),
+                    );
+                }
+
+                let hist_label = if hist_count > 0 {
+                    app.raw(
+                        &format!("调用历史 ({hist_count})"),
+                        &format!("History ({hist_count})"),
+                    )
+                } else {
+                    app.raw("调用历史", "History")
+                };
+
+                rows.push(
+                    view()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            ui::app_button_icon(
+                                icons::CLOCK_SVG,
+                                hist_label,
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || {
+                                    app.sync_agent_api_history_counts();
+                                    app.agent_api_history_open.set(true);
+                                },
+                            )
+                            .test_id("ai-api-history-btn"),
+                        )
+                        .child(ui::app_button_icon(
+                            icons::COPY_SVG,
+                            move || app.raw("复制地址", "Copy URL"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                let url = copy_url.clone();
+                                app.spawn_app(async move {
+                                    let _ = nsh_core::prelude::set_clipboard_text(url).await;
+                                });
+                                app.show_toast(app.raw("已复制 API 地址", "Copied API URL"), false);
+                            },
+                        ))
+                        .child(ui::app_button_icon(
+                            icons::COPY_SVG,
+                            move || app.raw("复制 SKILL.md", "Copy SKILL.md"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || {
+                                let md = crate::agent_api::render_skill_markdown();
+                                app.spawn_app(async move {
+                                    let _ = nsh_core::prelude::set_clipboard_text(md).await;
+                                });
+                                app.show_toast(app.raw("已复制 SKILL.md 内容", "Copied SKILL.md"), false);
+                            },
+                        ))
+                        .child(
+                            ui::app_button_icon(
+                                icons::REFRESH_SVG,
+                                move || app.raw("重新检测", "Re-check"),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || app.refresh_agent_api_status(),
+                            )
+                            .test_id("ai-api-refresh-btn"),
+                        ),
+                );
+
+                ui::settings_card(
+                    app.raw("本地 AI HTTP API（免 MCP）", "Local AI HTTP API (No MCP)"),
+                    Some(app.raw(
+                        "关闭时零线程、零端口、零内存开销；开启后允许本机 AI Agent 动态发现并操作 AI ToolPlus",
+                        "Zero threads, ports, or memory when off; lets local AI agents discover and operate AI ToolPlus",
+                    )),
+                    rows,
+                )
+            })
+        }))
+        .child(dynamic(move || {
+            let targets = app.agent_api_status.with(|s| s.skill_targets.clone());
+            untracked(|| {
+                let mut rows: Vec<View> = Vec::new();
+                for t in targets {
+                    let id_install = t.id.clone();
+                    let id_uninst = t.id.clone();
+                    let dir_open = t.dir.clone();
+                    let install_label = if t.state == "outdated" {
+                        app.raw("更新", "Update")
+                    } else {
+                        app.raw("安装", "Install")
+                    };
+                    let can_install = t.state != "current" && t.state != "unmanaged";
+                    let can_uninstall = t.installed && (t.managed || t.current);
+
+                    let row_tid = format!("ai-skill-row-{}", t.id);
+                    let install_tid = format!("ai-skill-install-{}", t.id);
+                    let uninstall_tid = format!("ai-skill-uninstall-{}", t.id);
+                    let mut actions = view().flex_row().flex_shrink_0().items_center().gap(px(6.0));
+                    if can_install {
+                        actions = actions.child(
+                            ui::app_button(
+                                install_label,
+                                if t.recommended {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                ButtonSize::Sm,
+                                move || app.install_agent_skill_target(id_install.clone()),
+                            )
+                            .test_id(&install_tid),
+                        );
+                    }
+                    if t.installed {
+                        actions = actions.child(ui::app_button_icon(
+                            icons::FOLDER_SVG,
+                            move || app.raw("打开目录", "Open"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            move || app.open_agent_skill_dir(dir_open.clone()),
+                        ));
+                    }
+                    if can_uninstall {
+                        actions = actions.child(
+                            ui::app_button(
+                                move || app.raw("卸载", "Uninstall"),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                move || app.uninstall_agent_skill_target(id_uninst.clone()),
+                            )
+                            .test_id(&uninstall_tid),
+                        );
+                    }
+
+                    let title_row = view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            text(t.label.clone())
+                                .text_size(px(13.0))
+                                .line_height(ui::safe_line_height(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(t.recommended.then(|| ui::badge(app.raw("推荐", "Recommended"), BadgeTone::Accent)))
+                        .child(t.detected.then(|| ui::badge(app.raw("已检测到", "Detected"), BadgeTone::Neutral)))
+                        .child(skill_state_badge(app, &t.state));
+
+                    let row = view()
+                        .test_id(&row_tid)
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .style_when(t.recommended, |s| s.bg(ut::accent_subtle))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(220.0))
+                                .gap(px(3.0))
+                                .child(title_row)
+                                .child(
+                                    text(format!("{} · {}", t.display_path, t.message))
+                                        .text_size(px(11.5))
+                                        .line_height(ui::safe_line_height(11.5))
+                                        .text_color(move || theme().muted_foreground)
+                                        .number_of_lines(1),
+                                ),
+                        )
+                        .child(actions);
+                    rows.push(row);
+                }
+
+                // Custom Skill directory row
+                rows.push(
+                    view()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .gap(px(8.0))
+                        .child(
+                            text(move || app.raw("自定义目录安装", "Install to Custom Directory"))
+                                .text_size(px(12.5))
+                                .line_height(ui::safe_line_height(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            view()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    ui::app_input(
+                                        move || app.agent_api_custom_skill_dir.get(),
+                                        app.raw("输入或选择 skills 目录（自动创建 aitoolplus 子目录）", "Enter or browse skills dir").to_string(),
+                                        move |v| app.agent_api_custom_skill_dir.set(v.to_owned()),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .test_id("ai-skill-custom-input"),
+                                )
+                                .child(
+                                    ui::app_button_icon(
+                                        icons::FOLDER_SVG,
+                                        move || app.raw("浏览", "Browse"),
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Sm,
+                                        move || app.pick_agent_skill_custom_dir(),
+                                    )
+                                    .flex_shrink_0(),
+                                )
+                                .child(
+                                    ui::app_button(
+                                        move || app.raw("安装到此目录", "Install Here"),
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        move || {
+                                            let dir = app.agent_api_custom_skill_dir.get_untracked();
+                                            app.install_agent_skill_custom(dir);
+                                        },
+                                    )
+                                    .flex_shrink_0()
+                                    .test_id("ai-skill-custom-install"),
+                                ),
+                        ),
+                );
+
+                ui::settings_card(
+                    app.raw("AI Skill 托管安装", "Managed AI Skill"),
+                    Some(app.raw(
+                        "安装极简的 SKILL.md 发现入口（不硬编码端口与全量参数），通过 .aitoolplus-skill 标记安全防覆盖",
+                        "Installs a thin SKILL.md discovery entry with .aitoolplus-skill marker to avoid overwriting user files",
+                    )),
+                    rows,
+                )
+            })
+        }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum HistoryDetailTab {
+    #[default]
+    Response,
+    Request,
+}
+
+fn format_history_short_time(ts_ms: f64) -> String {
+    chrono::DateTime::from_timestamp_millis(ts_ms as i64)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+fn format_history_full_time(ts_ms: f64) -> String {
+    chrono::DateTime::from_timestamp_millis(ts_ms as i64)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+fn history_status_tone(status: u32) -> BadgeTone {
+    if (200..300).contains(&status) {
+        BadgeTone::Success
+    } else if (400..500).contains(&status) {
+        BadgeTone::Warning
+    } else if status >= 500 {
+        BadgeTone::Danger
+    } else {
+        BadgeTone::Neutral
+    }
+}
+
+fn build_history_clipboard_summary(app: AppStore, item: &crate::agent_api::ApiHistoryEntry) -> String {
+    let cap = item.capability.as_deref().unwrap_or("—");
+    let target = item.target.as_deref().unwrap_or("—");
+    let req_body = if item.request_detail.trim().is_empty() {
+        app.raw("(空请求体)", "(empty request body)").to_string()
+    } else {
+        item.request_detail.clone()
+    };
+    let resp_body = if item.response_detail.trim().is_empty() {
+        app.raw("(空响应体)", "(empty response body)").to_string()
+    } else {
+        item.response_detail.clone()
+    };
+    format!(
+        "Time: {}\nStatus: HTTP {} ({} ms)\nEndpoint: {} {}\nCapability: {}\nTarget: {}\nRequestId: {}\n\n=== Request Details ===\n{}\n\n=== Response Details ===\n{}",
+        format_history_full_time(item.timestamp_ms),
+        item.status,
+        item.duration_ms,
+        item.method,
+        item.route,
+        cap,
+        target,
+        item.request_id,
+        req_body,
+        resp_body,
+    )
+}
+
+fn history_meta_pair(
+    label_text: SharedString,
+    value_view: View,
+    label_w: f32,
+) -> View {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            text(label_text)
+                .w(px(label_w))
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .line_height(ui::safe_line_height(11.5))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(view().flex_1().min_w(px(0.0)).child(value_view))
+}
+
+pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
+    when(
+        move || app.agent_api_history_open.get(),
+        move || {
+            let selected_req_id = signal(Option::<String>::None);
+            let detail_tab = signal(HistoryDetailTab::Response);
+            let close = move || app.agent_api_history_open.set(false);
+
+            dialog()
+                .animation(ModalAnimation::Fade)
+                .on_cancel(close)
+                .flex_1()
+                .relative()
+                .bg(ut::modal_backdrop)
+                .items_center()
+                .justify_center()
+                .pt(px(40.0))
+                .px(px(28.0))
+                .pb(px(28.0))
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .left(px(0.0))
+                        .on_press(close),
+                )
+                .child(
+                    view()
+                        .test_id("ai-api-history-modal")
+                        .w_full()
+                        .max_w(px(880.0))
+                        .max_h(px(620.0))
+                        .min_h(px(0.0))
+                        .rounded(px(12.0))
+                        .bg(move || theme().popover)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        // Header
+                        .child(
+                            view()
+                                .w_full()
+                                .h(px(48.0))
+                                .px(px(20.0))
+                                .flex_shrink_0()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    text(move || {
+                                        let count = app.agent_api_status.with(|s| s.history_count);
+                                        app.raw(
+                                            &format!("API 请求历史 ({count}/100)"),
+                                            &format!("API Request History ({count}/100)"),
+                                        )
+                                    })
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().popover_foreground)
+                                    .number_of_lines(1),
+                                )
+                                .child(ui::app_icon_button(icons::X_SVG, "Close", false, close)),
+                        )
+                        .child(view().w_full().h(px(1.0)).flex_shrink_0().bg(move || theme().border))
+                        // Non-scrolling Master-Detail body (each pane scrolls independently)
+                        .child(
+                            view()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .px(px(18.0))
+                                .py(px(14.0))
+                                .gap(px(12.0))
+                                .child(dynamic(move || {
+                                    let _seq = app.agent_api_status.with(|s| s.history_seq);
+                                    let entries = crate::agent_api::get_history();
+                                    let chosen_id = selected_req_id.get();
+                                    let selected = chosen_id
+                                        .as_deref()
+                                        .and_then(|id| entries.iter().find(|e| e.request_id == id))
+                                        .or_else(|| entries.first())
+                                        .cloned();
+                                    let has_items = !entries.is_empty();
+                                    let selected_for_copy = selected.clone();
+                                    let selected_id_key = selected.as_ref().map(|e| e.request_id.clone());
+
+                                    untracked(|| {
+                                        let toolbar = view()
+                                            .w_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap(px(8.0))
+                                            .child(
+                                                ui::app_button_icon(
+                                                    icons::REFRESH_SVG,
+                                                    move || app.raw("刷新", "Refresh"),
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Sm,
+                                                    move || {
+                                                        app.sync_agent_api_history_counts();
+                                                        app.refresh_agent_api_status();
+                                                    },
+                                                )
+                                                .test_id("ai-api-history-refresh"),
+                                            )
+                                            .child(
+                                                ui::app_button_icon(
+                                                    icons::COPY_SVG,
+                                                    move || app.raw("复制详情", "Copy Detail"),
+                                                    ButtonVariant::Secondary,
+                                                    ButtonSize::Sm,
+                                                    move || {
+                                                        let Some(ref cur) = selected_for_copy else {
+                                                            return;
+                                                        };
+                                                        let summary = build_history_clipboard_summary(app, cur);
+                                                        app.spawn_app(async move {
+                                                            let _ = nsh_core::prelude::set_clipboard_text(summary).await;
+                                                        });
+                                                        app.show_toast(
+                                                            app.raw("已复制请求详情", "Copied request details"),
+                                                            false,
+                                                        );
+                                                    },
+                                                )
+                                                .disabled(selected.is_none())
+                                                .test_id("ai-api-history-copy"),
+                                            )
+                                            .child(
+                                                ui::app_button_icon(
+                                                    icons::TRASH_SVG,
+                                                    move || app.raw("清空历史", "Clear History"),
+                                                    ButtonVariant::Danger,
+                                                    ButtonSize::Sm,
+                                                    move || {
+                                                        selected_req_id.set(None);
+                                                        app.clear_agent_api_history();
+                                                    },
+                                                )
+                                                .disabled(!has_items)
+                                                .test_id("ai-api-history-clear"),
+                                            );
+
+                                        // Left list panel
+                                        let left_pane = view()
+                                            .test_id("ai-api-history-list")
+                                            .w(px(290.0))
+                                            .flex_shrink_0()
+                                            .h_full()
+                                            .rounded(px(10.0))
+                                            .border_1()
+                                            .border_color(move || theme().border)
+                                            .bg(move || theme().sidebar)
+                                            .overflow_hidden()
+                                            .child(if entries.is_empty() {
+                                                view()
+                                                    .w_full()
+                                                    .h_full()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .px(px(20.0))
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        text(move || app.raw("暂无调用记录", "No API requests yet"))
+                                                            .text_size(px(13.0))
+                                                            .line_height(ui::safe_line_height(13.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(move || theme().foreground),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            app.raw(
+                                                                "启用本地 AI HTTP API 后，所有发现、查询与修改调用会实时显示在这里。",
+                                                                "Enable the Local AI API and calls will appear here live.",
+                                                            )
+                                                        })
+                                                        .text_size(px(11.5))
+                                                        .line_height(ui::safe_line_height(11.5))
+                                                        .text_color(move || theme().muted_foreground),
+                                                    )
+                                            } else {
+                                                let mut list_col = view().w_full().p(px(6.0)).gap(px(6.0));
+                                                for (idx, entry) in entries.iter().enumerate() {
+                                                    let item_tid = format!("ai-api-history-item-{idx}");
+                                                    let rid = entry.request_id.clone();
+                                                    let is_selected = selected_id_key.as_deref() == Some(rid.as_str());
+                                                    let title = entry
+                                                        .capability
+                                                        .clone()
+                                                        .unwrap_or_else(|| entry.route.clone());
+                                                    let time_str = format_history_short_time(entry.timestamp_ms);
+                                                    let subtitle = match entry.target.as_deref() {
+                                                        Some(t) if !t.is_empty() => format!("{time_str} · {} ms · {t}", entry.duration_ms),
+                                                        _ => format!("{time_str} · {} ms", entry.duration_ms),
+                                                    };
+                                                    let rid_sel = rid.clone();
+                                                    list_col = list_col.child(
+                                                        view()
+                                                            .test_id(&item_tid)
+                                                            .w_full()
+                                                            .px(px(10.0))
+                                                            .py(px(8.0))
+                                                            .gap(px(4.0))
+                                                            .rounded(px(8.0))
+                                                            .border_1()
+                                                            .border_color(move || if is_selected {
+                                                                ut::accent_border()
+                                                            } else {
+                                                                theme().border
+                                                            })
+                                                            .bg(move || if is_selected {
+                                                                ut::accent_subtle()
+                                                            } else {
+                                                                theme().card
+                                                            })
+                                                            .cursor(Cursor::Pointer)
+                                                            .on_press(move || selected_req_id.set(Some(rid_sel.clone())))
+                                                            .child(
+                                                                view()
+                                                                    .w_full()
+                                                                    .min_w(px(0.0))
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap(px(6.0))
+                                                                    .child(ui::badge(
+                                                                        entry.status.to_string(),
+                                                                        history_status_tone(entry.status),
+                                                                    ))
+                                                                    .child(
+                                                                        text(entry.method.clone())
+                                                                            .flex_shrink_0()
+                                                                            .text_size(px(11.0))
+                                                                            .line_height(ui::safe_line_height(11.0))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(move || theme().muted_foreground),
+                                                                    )
+                                                                    .child(
+                                                                        text(title)
+                                                                            .flex_1()
+                                                                            .min_w(px(0.0))
+                                                                            .text_size(px(12.5))
+                                                                            .line_height(ui::safe_line_height(12.5))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(move || theme().foreground)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                text(subtitle)
+                                                                    .text_size(px(10.5))
+                                                                    .line_height(ui::safe_line_height(10.5))
+                                                                    .text_color(move || theme().muted_foreground)
+                                                                    .number_of_lines(1),
+                                                            ),
+                                                    );
+                                                }
+                                                view()
+                                                    .w_full()
+                                                    .h_full()
+                                                    .child(scroll().w_full().h_full().child(list_col))
+                                            });
+
+                                        // Right detail panel
+                                        let right_pane = view()
+                                            .test_id("ai-api-history-detail")
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .h_full()
+                                            .gap(px(10.0))
+                                            .child(match selected {
+                                                None => view()
+                                                    .w_full()
+                                                    .h_full()
+                                                    .rounded(px(10.0))
+                                                    .border_1()
+                                                    .border_color(move || theme().border)
+                                                    .bg(move || theme().sidebar)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .px(px(24.0))
+                                                    .child(
+                                                        text(move || {
+                                                            app.raw(
+                                                                "选择一条请求查看详情",
+                                                                "Select a request to inspect details",
+                                                            )
+                                                        })
+                                                        .text_size(px(12.5))
+                                                        .line_height(ui::safe_line_height(12.5))
+                                                        .text_color(move || theme().muted_foreground),
+                                                    ),
+                                                Some(item) => {
+                                                    let endpoint = format!("{} {}", item.method, item.route);
+                                                    let cap_str = item.capability.clone().unwrap_or_else(|| "—".to_owned());
+                                                    let target_str = item.target.clone().unwrap_or_else(|| "—".to_owned());
+                                                    let full_time = format_history_full_time(item.timestamp_ms);
+                                                    let rid_str = item.request_id.clone();
+                                                    let req_detail = item.request_detail.clone();
+                                                    let resp_detail = item.response_detail.clone();
+                                                    let status = item.status;
+                                                    let duration_ms = item.duration_ms;
+
+                                                    let meta_card = view()
+                                                        .w_full()
+                                                        .flex_shrink_0()
+                                                        .rounded(px(10.0))
+                                                        .border_1()
+                                                        .border_color(move || theme().border)
+                                                        .bg(move || theme().card)
+                                                        .p(px(12.0))
+                                                        .gap(px(6.0))
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap(px(12.0))
+                                                                .child(history_meta_pair(
+                                                                    app.raw("端点", "Endpoint"),
+                                                                    view().child(
+                                                                        text(endpoint)
+                                                                            .text_size(px(12.0))
+                                                                            .line_height(ui::safe_line_height(12.0))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(move || theme().foreground)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                                    48.0,
+                                                                ))
+                                                                .child(history_meta_pair(
+                                                                    app.raw("状态 / 耗时", "Status"),
+                                                                    view()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap(px(6.0))
+                                                                        .child(ui::badge(
+                                                                            format!("HTTP {status}"),
+                                                                            history_status_tone(status),
+                                                                        ))
+                                                                        .child(
+                                                                            text(format!("{duration_ms} ms"))
+                                                                                .text_size(px(11.5))
+                                                                                .line_height(ui::safe_line_height(11.5))
+                                                                                .text_color(move || theme().foreground),
+                                                                        ),
+                                                                    68.0,
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap(px(12.0))
+                                                                .child(history_meta_pair(
+                                                                    app.raw("能力", "Capability"),
+                                                                    view().child(
+                                                                        text(cap_str)
+                                                                            .text_size(px(12.0))
+                                                                            .line_height(ui::safe_line_height(12.0))
+                                                                            .text_color(move || theme().foreground)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                                    48.0,
+                                                                ))
+                                                                .child(history_meta_pair(
+                                                                    app.raw("时间", "Time"),
+                                                                    view().child(
+                                                                        text(full_time)
+                                                                            .text_size(px(11.5))
+                                                                            .line_height(ui::safe_line_height(11.5))
+                                                                            .text_color(move || theme().secondary)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                                    68.0,
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap(px(12.0))
+                                                                .child(history_meta_pair(
+                                                                    app.raw("目标", "Target"),
+                                                                    view().child(
+                                                                        text(target_str)
+                                                                            .text_size(px(12.0))
+                                                                            .line_height(ui::safe_line_height(12.0))
+                                                                            .text_color(move || theme().foreground)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                                    48.0,
+                                                                ))
+                                                                .child(history_meta_pair(
+                                                                    SharedString::from("RequestId"),
+                                                                    view().child(
+                                                                        text(rid_str)
+                                                                            .text_size(px(11.0))
+                                                                            .line_height(ui::safe_line_height(11.0))
+                                                                            .text_color(move || theme().muted_foreground)
+                                                                            .number_of_lines(1),
+                                                                    ),
+                                                                    68.0,
+                                                                )),
+                                                        );
+
+                                                    let inspector = view()
+                                                        .w_full()
+                                                        .flex_1()
+                                                        .min_h(px(0.0))
+                                                        .rounded(px(10.0))
+                                                        .border_1()
+                                                        .border_color(move || theme().border)
+                                                        .bg(move || theme().card)
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .px(px(12.0))
+                                                                .py(px(8.0))
+                                                                .flex_shrink_0()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(8.0))
+                                                                .border_b_1()
+                                                                .border_color(move || theme().border)
+                                                                .bg(move || theme().sidebar)
+                                                                .child(ui::segmented_tabs(
+                                                                    "ai-api-history-tab",
+                                                                    vec![
+                                                                        (HistoryDetailTab::Response, app.raw("响应", "Response")),
+                                                                        (HistoryDetailTab::Request, app.raw("请求", "Request")),
+                                                                    ],
+                                                                    move || detail_tab.get(),
+                                                                    move |t| detail_tab.set(t),
+                                                                ))
+                                                                .child(
+                                                                    text(move || {
+                                                                        app.raw(
+                                                                            "16 KB 详情上限（已脱敏）",
+                                                                            "16 KB detail limit (redacted)",
+                                                                        )
+                                                                    })
+                                                                    .text_size(px(11.0))
+                                                                    .line_height(ui::safe_line_height(11.0))
+                                                                    .text_color(move || theme().muted_foreground),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            scroll().w_full().flex_1().min_h(px(0.0)).child(
+                                                                view().w_full().p(px(12.0)).child(
+                                                                    text(move || match detail_tab.get() {
+                                                                        HistoryDetailTab::Response => {
+                                                                            if resp_detail.trim().is_empty() {
+                                                                                app.raw("(空响应体)", "(empty response body)").to_string()
+                                                                            } else {
+                                                                                resp_detail.clone()
+                                                                            }
+                                                                        }
+                                                                        HistoryDetailTab::Request => {
+                                                                            if req_detail.trim().is_empty() {
+                                                                                app.raw("(空请求体)", "(empty request body)").to_string()
+                                                                            } else {
+                                                                                req_detail.clone()
+                                                                            }
+                                                                        }
+                                                                    })
+                                                                    .text_size(px(11.5))
+                                                                    .line_height(px(17.0))
+                                                                    .text_color(move || theme().foreground),
+                                                                ),
+                                                            ),
+                                                        );
+
+                                                    view()
+                                                        .w_full()
+                                                        .flex_1()
+                                                        .min_h(px(0.0))
+                                                        .gap(px(10.0))
+                                                        .child(meta_card)
+                                                        .child(inspector)
+                                                }
+                                            });
+
+                                        view()
+                                            .w_full()
+                                            .gap(px(10.0))
+                                            .child(toolbar)
+                                            .child(
+                                                view()
+                                                    .w_full()
+                                                    .h(px(430.0))
+                                                    .flex_row()
+                                                    .gap(px(12.0))
+                                                    .child(left_pane)
+                                                    .child(right_pane),
+                                            )
+                                    })
+                                })),
+                        )
+                        .child(view().w_full().h(px(1.0)).flex_shrink_0().bg(move || theme().border))
+                        // Footer
+                        .child(
+                            view()
+                                .w_full()
+                                .h(px(54.0))
+                                .px(px(20.0))
+                                .flex_shrink_0()
+                                .flex_row()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .bg(move || theme().sidebar)
+                                .child(
+                                    ui::app_button(
+                                        move || app.raw("关闭", "Close"),
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Sm,
+                                        close,
+                                    )
+                                    .test_id("ai-api-history-close"),
+                                ),
+                        ),
+                )
+        },
+    )
 }

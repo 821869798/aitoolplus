@@ -3,6 +3,7 @@
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub mod agent_api;
 mod config_watch;
 pub mod desktop;
 mod i18n;
@@ -46,7 +47,11 @@ pub fn App() -> impl IntoElement {
     // Start gateway and usage background worker once on App mount so they run
     // even with `start_minimized = true` and don't re-run on tray reopen.
     app.init_gateway_on_startup();
+    app.init_agent_api_on_startup();
     app.ensure_usage_background_worker();
+    cleanup(|| {
+        let _ = crate::agent_api::stop_server();
+    });
 
     let mut tb = nsh_core::desktop::TitleBarOptions::default();
     tb.style = nsh_core::desktop::TitleBarStyle::Hidden;

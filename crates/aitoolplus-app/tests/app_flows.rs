@@ -869,9 +869,9 @@ fn gateway_mcp_skills_settings_and_tool_tabs() {
     app.press("id:skills-tab-1").unwrap();
     assert_no_horizontal_overflow(&app, 1180.0, "skills-store");
 
-    // Settings all 5 tabs (General / DataImport / Backup / Advanced / About)
+    // Settings all 6 tabs (General / DataImport / Backup / Advanced / AiAgent / About)
     app.press("id:nav-settings").unwrap();
-    for idx in 0..5 {
+    for idx in 0..6 {
         app.press(&format!("id:settings-tab-{idx}")).unwrap();
         assert_shell_geometry(&app, 1180.0, &format!("settings-tab-{idx}"));
     }
@@ -3200,4 +3200,65 @@ fn skills_discover_real_curated_and_sort_controls() {
     app.press("id:store-source-tab-0").unwrap();
     app.wait_for("id:store-repos-sort").unwrap();
     assert_no_horizontal_overflow(&app, 1180.0, "skills-discover-repos");
+}
+
+#[test]
+fn settings_ai_agent_tab_and_api_toggle() {
+    let _env = TempEnv::new("settings-ai-agent");
+    let mut app = start_desktop(1180.0, 760.0);
+
+    app.press("id:nav-settings").unwrap();
+    app.wait_for("id:settings-tab-4").unwrap();
+    app.press("id:settings-tab-4").unwrap();
+
+    app.wait_for("id:ai-api-toggle").unwrap();
+    app.wait_for("text:本地 AI HTTP API（免 MCP）").unwrap();
+    assert!(!aitoolplus_app::agent_api::is_server_running(), "AI API must default to OFF");
+    assert_no_horizontal_overflow(&app, 1180.0, "settings-ai-agent-off");
+
+    // Toggle ON -> server starts
+    app.press("id:ai-api-toggle").unwrap();
+    let mut saw_running = false;
+    for _ in 0..80 {
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|t| t.starts_with("运行中 · http://127.0.0.1:"))
+        {
+            saw_running = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_running,
+        "expected running status line, got: {:?}",
+        app.screen().texts()
+    );
+    assert!(aitoolplus_app::agent_api::is_server_running(), "AI API should be running after toggle ON");
+
+    // Open History modal and close
+    app.press("id:ai-api-history-btn").unwrap();
+    app.wait_for("id:ai-api-history-modal").unwrap();
+    app.press("text:关闭").unwrap();
+    app.wait_for_gone("id:ai-api-history-modal", Duration::from_secs(3))
+        .unwrap();
+
+    // Toggle OFF -> server stops cleanly
+    app.press("id:ai-api-toggle").unwrap();
+    let mut saw_stopped = false;
+    for _ in 0..80 {
+        if app.screen().texts().iter().any(|t| t.starts_with("未启动 ·")) {
+            saw_stopped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_stopped,
+        "expected stopped status line, got: {:?}",
+        app.screen().texts()
+    );
+    assert!(!aitoolplus_app::agent_api::is_server_running(), "AI API should stop after toggle OFF");
 }
