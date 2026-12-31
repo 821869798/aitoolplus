@@ -42,7 +42,7 @@ pub fn render_gateway_page(app: AppStore) -> View {
 fn flat_header(app: AppStore) -> View {
     view()
         .w_full()
-        .pb(px(14.0))
+        .pb(px(16.0))
         .border_b_1()
         .border_color(move || theme().border)
         .child(dynamic(move || {
@@ -74,10 +74,10 @@ fn flat_header(app: AppStore) -> View {
                                     .flex_row()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(12.0))
                                     .child(ui::status_dot_badge(
                                         if running {
-                                            app.raw(&format!("运行中 ({addr})"), &format!("Running ({addr})"))
+                                            app.raw(&format!("运行中（{addr}）"), &format!("Running ({addr})"))
                                         } else {
                                             app.raw("已停止", "Stopped")
                                         },
@@ -90,15 +90,17 @@ fn flat_header(app: AppStore) -> View {
                                                 "Unified local CLI proxy supporting failover, model aggregation, and audit logs",
                                             )
                                         })
-                                        .text_size(px(12.5))
-                                        .text_color(move || theme().muted_foreground),
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(12.0))
+                                        .text_color(move || theme().muted_foreground)
+                                        .number_of_lines(2),
                                     ),
                             ),
                     )
                     .child(
                         view()
                             .flex_row()
-                            .flex_wrap()
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(8.0))
@@ -111,13 +113,12 @@ fn flat_header(app: AppStore) -> View {
                             ))
                             .child(running.then(|| {
                                 view()
-                                    .h(px(30.0))
-                                    .pl(px(10.0))
-                                    .pr(px(6.0))
+                                    .h(px(32.0))
+                                    .px(px(12.0))
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .rounded(px(15.0))
+                                    .rounded(px(8.0))
                                     .bg(ut::accent_subtle)
                                     .border_1()
                                     .border_color(move || theme().border)
@@ -137,17 +138,16 @@ fn flat_header(app: AppStore) -> View {
                                         },
                                     ))
                             }))
-                            // Master Gateway Apple toggle pill
+                            // Master Gateway toggle control
                             .child(
                                 view()
                                     .test_id("gw-toggle")
-                                    .h(px(30.0))
-                                    .pl(px(11.0))
-                                    .pr(px(6.0))
+                                    .h(px(32.0))
+                                    .px(px(12.0))
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .rounded(px(15.0))
+                                    .rounded(px(8.0))
                                     .bg(if running { ut::success_subtle } else { ut::row_hover })
                                     .border_1()
                                     .border_color(move || theme().border)
@@ -201,7 +201,7 @@ fn tabs_bar(app: AppStore) -> impl IntoElement {
 fn overview_tab(app: AppStore) -> View {
     view()
         .w_full()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(dynamic(move || {
             let s = app.gw_status.get().unwrap_or_default();
             let cfg = app.gw_settings.get();
@@ -216,27 +216,47 @@ fn overview_tab(app: AppStore) -> View {
             } else {
                 "—".into()
             };
+            let outcome_sub = if !running {
+                app.raw("网关未启动", "Gateway stopped")
+            } else if cfg.failover_enabled {
+                app.raw("故障转移已开启", "Failover enabled")
+            } else {
+                app.raw("直连主供应商", "Direct primary")
+            };
 
-            let kpi = |label: SharedString, val: SharedString, sub: SharedString| {
+            let kpi = |label: SharedString, val: SharedString, sub: SharedString, mono_sub: bool| {
+                let mut sub_t = text(sub)
+                    .text_size(px(11.0))
+                    .text_color(move || theme().muted_foreground)
+                    .number_of_lines(1);
+                if mono_sub {
+                    sub_t = sub_t.font_family(ui::mono_font_family());
+                }
                 ui::card()
                     .flex_1()
-                    .min_w(px(170.0))
-                    .p(px(14.0))
-                    .gap(px(3.0))
-                    .child(text(label).text_size(px(11.5)).text_color(move || theme().muted_foreground))
-                    .child(text(val).text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(move || theme().foreground).number_of_lines(1))
-                    .child(text(sub).text_size(px(11.0)).text_color(move || theme().muted_foreground).number_of_lines(1))
+                    .min_w(px(180.0))
+                    .p(px(16.0))
+                    .gap(px(4.0))
+                    .child(text(label).text_size(px(12.0)).text_color(move || theme().muted_foreground))
+                    .child(
+                        text(val)
+                            .font_family(ui::mono_font_family())
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground)
+                            .number_of_lines(1),
+                    )
+                    .child(sub_t)
             };
             untracked(|| {
                 view()
                     .w_full()
                     .flex_row()
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .child(kpi(app.raw("服务状态", "Service Status"), if running { app.raw("运行中", "Running") } else { app.raw("已停止", "Stopped") }, SharedString::from(addr)))
-                    .child(kpi(app.raw("运行时间", "Uptime"), SharedString::from(uptime), app.raw("本地环回代理", "Loopback proxy")))
-                    .child(kpi(app.raw("请求总数", "Total Requests"), SharedString::from(format!("{}", s.total_requests)), app.raw("总接入流量", "Total inbound")))
-                    .child(kpi(app.raw("成功 / 失败", "OK / Failed"), SharedString::from(format!("{} / {}", s.success_requests, s.failed_requests)), app.raw("故障容灾就绪", "Failover ready")))
+                    .gap(px(12.0))
+                    .child(kpi(app.raw("运行时间", "Uptime"), SharedString::from(uptime), SharedString::from(addr), true))
+                    .child(kpi(app.raw("请求总数", "Total Requests"), SharedString::from(format!("{}", s.total_requests)), app.raw("本地环回代理", "Loopback proxy"), false))
+                    .child(kpi(app.raw("成功 / 失败", "OK / Failed"), SharedString::from(format!("{} / {}", s.success_requests, s.failed_requests)), outcome_sub, false))
             })
         }))
         .child(dynamic(move || {
@@ -411,7 +431,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                         &format!("{} 故障转移队列", cli.display_name()),
                         &format!("{} Failover Queue", cli.display_name()),
                     ))
-                    .text_size(px(13.5))
+                    .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().foreground),
                 )
@@ -457,7 +477,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                     ui::empty_state(
                         icons::REPEAT_SVG,
                         move || app.raw("暂无故障转移队列", "No failover entries"),
-                        move || app.raw("请在供应商页面配置或启用网关接管。", "Configure providers or enable gateway takeover."),
+                        move || app.raw("请在供应商页面配置或启用网关接管", "Configure providers or enable gateway takeover"),
                     )
                 });
             }
@@ -479,7 +499,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                             .test_id(&format!("gw-failover-row-{}-{prov_id}", cli.as_str()))
                             .w_full()
                             .px(px(12.0))
-                            .py(px(9.0))
+                            .py(px(8.0))
                             .rounded(px(8.0))
                             .bg(move || theme().sidebar)
                             .border_1()
@@ -488,7 +508,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .child(
                                 view()
                                     .flex_1()
@@ -497,13 +517,13 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(ui::badge(
-                                        if is_primary { format!("P0 ({})", app.raw("主", "Main")) } else { format!("P{idx}") },
+                                        if is_primary { format!("P0（{}）", app.raw("主", "Main")) } else { format!("P{idx}") },
                                         if is_primary { BadgeTone::Accent } else { BadgeTone::Neutral },
                                     ))
                                     .child(
                                         text(display_name)
                                             .flex_shrink_0()
-                                            .text_size(px(12.5))
+                                            .text_size(px(12.0))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(move || theme().foreground)
                                             .number_of_lines(1),
@@ -512,6 +532,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                                         text(url_str)
                                             .flex_1()
                                             .min_w(px(0.0))
+                                            .font_family(ui::mono_font_family())
                                             .text_size(px(11.0))
                                             .text_color(move || theme().muted_foreground)
                                             .number_of_lines(1)
@@ -521,7 +542,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                                 (!is_primary).then(|| {
                                     let pid_p0 = prov_id.clone();
                                     ui::app_button_icon(
-                                        icons::ZAP_SVG,
+                                        icons::CHECK_SVG,
                                         move || app.raw("设为 P0", "Make P0"),
                                         ButtonVariant::Secondary,
                                         ButtonSize::Sm,
@@ -531,7 +552,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
                             ),
                     );
                 }
-                ui::drag_reorder_list(rows, 6.0, 44.0, len > 1, move |from, to| {
+                ui::drag_reorder_list(rows, 8.0, 44.0, len > 1, move |from, to| {
                     app.reorder_failover_item(cli, from, to);
                 })
             })
@@ -541,7 +562,7 @@ fn failover_cli_card(app: AppStore, cli: GatewayCliKey, tool: ToolId) -> View {
 fn requests_tab(app: AppStore) -> View {
     view()
         .w_full()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(
             view()
                 .w_full()
@@ -561,7 +582,7 @@ fn requests_tab(app: AppStore) -> View {
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             ui::app_button_icon(
                                 icons::TRASH_SVG,
@@ -595,19 +616,19 @@ fn requests_tab(app: AppStore) -> View {
             untracked(|| {
                 let header = view()
                     .w_full()
-                    .h(px(34.0))
-                    .px(px(10.0))
+                    .h(px(36.0))
+                    .px(px(12.0))
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(ui::table_th(move || app.raw("时间", "Time"), Some(86.0), false))
-                    .child(ui::table_th("CLI", Some(58.0), false))
+                    .gap(px(8.0))
+                    .child(ui::table_th(move || app.raw("时间", "Time"), Some(88.0), false))
+                    .child(ui::table_th("CLI", Some(76.0), false))
                     .child(ui::table_th(move || app.raw("供应商", "Provider"), Some(96.0), false))
                     .child(ui::table_th(move || app.raw("模型", "Model"), None, false))
-                    .child(ui::table_th(move || app.raw("状态", "Status"), Some(54.0), false))
-                    .child(ui::table_th(move || app.raw("耗时", "Latency"), Some(60.0), true))
-                    .child(ui::table_th("Tokens", Some(58.0), true))
-                    .child(ui::table_th(move || app.raw("操作", "Action"), Some(58.0), true));
+                    .child(ui::table_th(move || app.raw("状态", "Status"), Some(56.0), false))
+                    .child(ui::table_th(move || app.raw("耗时", "Latency"), Some(64.0), true))
+                    .child(ui::table_th("Tokens", Some(60.0), true))
+                    .child(ui::table_th(move || app.raw("操作", "Action"), Some(56.0), true));
 
                 let rows: Vec<View> = reqs.into_iter().map(|r| request_table_row(app, r)).collect();
                 ui::table_card(header, rows)
@@ -623,6 +644,9 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
     } else {
         BadgeTone::Neutral
     };
+    let cli_label = GatewayCliKey::from_str(&r.cli_key)
+        .map(|k| k.display_name().to_owned())
+        .unwrap_or_else(|| r.cli_key.clone());
     let ts = chrono::DateTime::from_timestamp(r.timestamp, 0)
         .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default();
@@ -631,20 +655,31 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
     view()
         .w_full()
         .min_h(px(40.0))
-        .px(px(10.0))
+        .px(px(12.0))
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .transition()
         .duration(150.0)
         .ease_out()
         .hover(|s| s.bg(ut::row_hover))
         .child(ui::table_td(
-            text(ts).text_size(px(11.5)).text_color(move || theme().muted_foreground).number_of_lines(1),
-            Some(86.0),
+            text(ts)
+                .font_family(ui::mono_font_family())
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground)
+                .number_of_lines(1),
+            Some(88.0),
             false,
         ))
-        .child(ui::table_td(ui::badge(r.cli_key, BadgeTone::Accent), Some(58.0), false))
+        .child(ui::table_td(
+            text(cli_label)
+                .text_size(px(12.0))
+                .text_color(move || theme().secondary)
+                .number_of_lines(1),
+            Some(76.0),
+            false,
+        ))
         .child(ui::table_td(
             text(r.provider_name).text_size(px(12.0)).text_color(move || theme().foreground).number_of_lines(1),
             Some(96.0),
@@ -655,15 +690,21 @@ fn request_table_row(app: AppStore, r: GatewayRequestLogSummary) -> View {
             None,
             false,
         ))
-        .child(ui::table_td(ui::badge(format!("{}", r.status_code), status_tone), Some(54.0), false))
+        .child(ui::table_td(ui::badge(format!("{}", r.status_code), status_tone), Some(56.0), false))
         .child(ui::table_td(
-            text(format!("{}ms", r.duration_ms)).text_size(px(11.5)).text_color(move || theme().muted_foreground),
-            Some(60.0),
+            text(format!("{} ms", r.duration_ms))
+                .font_family(ui::mono_font_family())
+                .text_size(px(12.0))
+                .text_color(move || theme().muted_foreground),
+            Some(64.0),
             true,
         ))
         .child(ui::table_td(
-            text(format!("{}", r.total_tokens)).text_size(px(11.5)).text_color(move || theme().secondary),
-            Some(58.0),
+            text(format!("{}", r.total_tokens))
+                .font_family(ui::mono_font_family())
+                .text_size(px(12.0))
+                .text_color(move || theme().secondary),
+            Some(60.0),
             true,
         ))
         .child(ui::table_td(
@@ -911,6 +952,32 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
             let resp_md = safe_json_fence(&resp_raw);
             let attempts = detail.attempts.clone();
 
+            let cli_display = GatewayCliKey::from_str(&s.cli_key)
+                .map(|k| k.display_name().to_owned())
+                .unwrap_or_else(|| s.cli_key.clone());
+            let latency_summary = match s.first_token_ms {
+                Some(ttft) => app.raw(
+                    &format!("{} ms（首字 {ttft} ms）", s.duration_ms),
+                    &format!("{} ms (TTFT {ttft} ms)", s.duration_ms),
+                ),
+                None => SharedString::from(format!("{} ms", s.duration_ms)),
+            };
+            let meta_pair = |label: SharedString, val: View| {
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        text(label)
+                            .w(px(56.0))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(view().flex_1().min_w(px(0.0)).child(val))
+            };
             let body = view()
                 .w_full()
                 .gap(px(12.0))
@@ -918,39 +985,98 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                     view()
                         .w_full()
                         .p(px(12.0))
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .rounded(px(8.0))
                         .bg(move || theme().sidebar)
                         .border_1()
                         .border_color(move || theme().border)
                         .child(
                             view()
+                                .w_full()
                                 .flex_row()
-                                .flex_wrap()
                                 .items_center()
-                                .gap(px(6.0))
-                                .child(ui::badge(format!("HTTP {}", s.status_code), if s.status_code >= 400 { BadgeTone::Danger } else { BadgeTone::Success }))
-                                .child(ui::badge(s.cli_key, BadgeTone::Accent))
-                                .child(ui::badge(format!("{} ms", s.duration_ms), BadgeTone::Neutral))
-                                .child(s.first_token_ms.map(|ms| {
-                                    ui::badge(
-                                        app.raw(&format!("首字 {ms} ms"), &format!("TTFT {ms} ms")),
-                                        BadgeTone::Accent,
-                                    )
-                                }))
-                                .child(s.failover.then(|| {
-                                    ui::badge(
-                                        app.raw("已故障转移", "Failover"),
-                                        BadgeTone::Warning,
-                                    )
-                                }))
-                                .child(ui::badge(format!("{} tok ({}/{})", s.total_tokens, s.input_tokens, s.output_tokens), BadgeTone::Neutral))
-                                .child((!s.provider_name.is_empty()).then(|| ui::badge(s.provider_name.clone(), BadgeTone::Neutral)))
-                                .child((!s.model.is_empty()).then(|| ui::badge(s.model.clone(), BadgeTone::Neutral))),
+                                .gap(px(12.0))
+                                .child(meta_pair(
+                                    app.raw("状态", "Status"),
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(ui::badge(
+                                            format!("HTTP {}", s.status_code),
+                                            if s.status_code >= 400 { BadgeTone::Danger } else { BadgeTone::Success },
+                                        ))
+                                        .child(s.failover.then(|| {
+                                            ui::badge(app.raw("已故障转移", "Failover"), BadgeTone::Warning)
+                                        })),
+                                ))
+                                .child(meta_pair(
+                                    app.raw("耗时", "Latency"),
+                                    view().child(
+                                        text(latency_summary)
+                                            .font_family(ui::mono_font_family())
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
+                                )),
                         )
                         .child(
-                            text(app.raw(&format!("上游地址: {}", detail.upstream_url), &format!("Upstream: {}", detail.upstream_url)))
-                                .text_size(px(11.5))
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(meta_pair(
+                                    SharedString::from("CLI"),
+                                    view().child(
+                                        text(cli_display)
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
+                                ))
+                                .child(meta_pair(
+                                    app.raw("供应商", "Provider"),
+                                    view().child(
+                                        text(if s.provider_name.is_empty() { "—".to_owned() } else { s.provider_name.clone() })
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
+                                )),
+                        )
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(meta_pair(
+                                    app.raw("模型", "Model"),
+                                    view().child(
+                                        text(if s.model.is_empty() { "—".to_owned() } else { s.model.clone() })
+                                            .font_family(ui::mono_font_family())
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
+                                ))
+                                .child(meta_pair(
+                                    SharedString::from("Tokens"),
+                                    view().child(
+                                        text(format!("{} ({} / {})", s.total_tokens, s.input_tokens, s.output_tokens))
+                                            .font_family(ui::mono_font_family())
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().foreground)
+                                            .number_of_lines(1),
+                                    ),
+                                )),
+                        )
+                        .child(
+                            text(app.raw(&format!("上游地址：{}", detail.upstream_url), &format!("Upstream: {}", detail.upstream_url)))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(11.0))
                                 .text_color(move || theme().muted_foreground)
                                 .number_of_lines(1),
                         ),
@@ -966,8 +1092,8 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                         list_v = list_v.child(
                             view()
                                 .w_full()
-                                .px(px(10.0))
-                                .py(px(6.0))
+                                .px(px(12.0))
+                                .py(px(8.0))
                                 .rounded(px(6.0))
                                 .bg(move || theme().sidebar)
                                 .border_1()
@@ -977,8 +1103,13 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(6.0))
-                                        .child(ui::badge(format!("#{}", idx + 1), BadgeTone::Neutral))
+                                        .gap(px(8.0))
+                                        .child(
+                                            text(format!("#{}", idx + 1))
+                                                .font_family(ui::mono_font_family())
+                                                .text_size(px(11.0))
+                                                .text_color(move || theme().muted_foreground),
+                                        )
                                         .child(text(a.provider_name).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(move || theme().foreground))
                                         .child(ui::badge(
                                             a.status_code
@@ -986,7 +1117,12 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                                                 .unwrap_or_else(|| "ERR".into()),
                                             tone,
                                         ))
-                                        .child(text(format!("{}ms", a.duration_ms)).text_size(px(11.0)).text_color(move || theme().muted_foreground)),
+                                        .child(
+                                            text(format!("{} ms", a.duration_ms))
+                                                .font_family(ui::mono_font_family())
+                                                .text_size(px(11.0))
+                                                .text_color(move || theme().muted_foreground),
+                                        ),
                                 )
                                 .child(a.error.map(|err| {
                                     text(err)
@@ -997,15 +1133,15 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                         );
                     }
                     ui::field_group(
-                        move || app.raw("故障转移链路 (Attempts)", "Failover Trace"),
+                        move || app.raw("故障转移链路", "Failover Trace"),
                         list_v,
                     )
                 }))
                 .child(ui::field_group(
-                    move || app.raw("请求体 (Request Body)", "Request Body"),
+                    move || app.raw("请求体", "Request Body"),
                     view()
                         .w_full()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             view().flex_row().justify_end().child(ui::app_compact_action_pill(
                                 icons::COPY_SVG,
@@ -1024,7 +1160,7 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                             view()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .p(px(10.0))
+                                .p(px(12.0))
                                 .rounded(px(8.0))
                                 .bg(move || theme().background)
                                 .border_1()
@@ -1034,10 +1170,10 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                         ),
                 ))
                 .child(ui::field_group(
-                    move || app.raw("响应体 (Response Body)", "Response Body"),
+                    move || app.raw("响应体", "Response Body"),
                     view()
                         .w_full()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             view().flex_row().justify_end().child(ui::app_compact_action_pill(
                                 icons::COPY_SVG,
@@ -1056,7 +1192,7 @@ pub fn gateway_modals_overlay(app: AppStore) -> impl IntoElement {
                             view()
                                 .w_full()
                                 .min_w(px(0.0))
-                                .p(px(10.0))
+                                .p(px(12.0))
                                 .rounded(px(8.0))
                                 .bg(move || theme().background)
                                 .border_1()

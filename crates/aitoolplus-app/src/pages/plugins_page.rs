@@ -370,7 +370,7 @@ fn cli_missing_state(app: AppStore, papp: PluginApp) -> View {
         )
         .child(
             text(app.raw(
-                &format!("请先在「应用」页安装 {}，或确认 `{}` 已加入 PATH。", papp.display_name(), papp.cli_name()),
+                &format!("请先在“应用”页安装 {}，或确认 `{}` 已加入 PATH", papp.display_name(), papp.cli_name()),
                 &format!("Install {} from the Apps page or ensure `{}` is on PATH.", papp.display_name(), papp.cli_name()),
             ))
             .text_size(px(12.0))
@@ -492,7 +492,7 @@ fn installed_view(
                             .child(
                                 text(move || {
                                     app.raw(
-                                        "前往「发现」浏览官方或已添加市场的可用插件",
+                                        "前往“发现”浏览官方或已添加市场的可用插件",
                                         "Browse available plugins in the Discover tab",
                                     )
                                 })
@@ -603,7 +603,7 @@ fn discover_view(app: AppStore, papp: PluginApp) -> View {
                                 text(move || {
                                     if papp.features().marketplaces {
                                         app.raw(
-                                            "可以点击「添加市场」添加 GitHub 市场源，或刷新现有市场",
+                                            "可以点击“添加市场”添加 GitHub 市场源，或刷新现有市场",
                                             "Add a GitHub marketplace source or refresh existing markets",
                                         )
                                     } else {
@@ -842,7 +842,7 @@ fn marketplaces_view(app: AppStore, papp: PluginApp) -> View {
                                                     app.confirm_modal.set(Some(ConfirmModal {
                                                         title: app.raw("移除市场源", "Remove Marketplace"),
                                                         message: app.raw(
-                                                            &format!("确定移除市场「{m_name}」？从该市场安装的插件可能会被一并卸载。"),
+                                                            &format!("确定移除市场“{m_name}”？从该市场安装的插件可能会被一并卸载"),
                                                             &format!("Remove marketplace \"{m_name}\"? Plugins from it may also be uninstalled."),
                                                         ),
                                                         action: ConfirmAction::RemovePluginMarketplace(
@@ -1026,12 +1026,12 @@ fn plugin_list_panel(
                         move || {
                             let msg = if papp == PluginApp::Claude {
                                 app.raw(
-                                    &format!("确定卸载「{del_lbl}」？数据目录将保留，但若这是最后一份安装，其选项与凭据会被删除。"),
+                                    &format!("确定卸载“{del_lbl}”？数据目录将保留，但若这是最后一份安装，其选项与凭据会被删除"),
                                     &format!("Uninstall \"{del_lbl}\"? Data is kept unless this is the last installation."),
                                 )
                             } else {
                                 app.raw(
-                                    &format!("确定卸载插件「{del_lbl}」？"),
+                                    &format!("确定卸载插件“{del_lbl}”？"),
                                     &format!("Uninstall plugin \"{del_lbl}\"?"),
                                 )
                             };

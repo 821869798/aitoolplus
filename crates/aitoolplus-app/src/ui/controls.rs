@@ -23,6 +23,18 @@ pub fn safe_line_height(size_px: f32) -> Points {
     px((size_px * 1.44 * 2.0).ceil() / 2.0)
 }
 
+/// Platform-native monospace font family for tabular figures, timestamps, and code.
+pub fn mono_font_family() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "SF Mono"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Consolas"
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
@@ -42,15 +54,15 @@ pub enum ButtonSize {
 impl ButtonSize {
     fn height(self) -> Points {
         match self {
-            Self::Sm => px(26.0),
+            Self::Sm => px(28.0),
             Self::Md => px(32.0),
-            Self::Lg => px(34.0),
+            Self::Lg => px(36.0),
         }
     }
 
     fn px_pad(self) -> Points {
         match self {
-            Self::Sm => px(9.0),
+            Self::Sm => px(10.0),
             Self::Md => px(12.0),
             Self::Lg => px(16.0),
         }
@@ -58,17 +70,17 @@ impl ButtonSize {
 
     fn text_px(self) -> Points {
         match self {
-            Self::Sm => px(11.5),
-            Self::Md => px(12.5),
+            Self::Sm => px(12.0),
+            Self::Md => px(12.0),
             Self::Lg => px(13.0),
         }
     }
 
     fn icon_px(self) -> f32 {
         match self {
-            Self::Sm => 12.5,
+            Self::Sm => 12.0,
             Self::Md => 14.0,
-            Self::Lg => 15.0,
+            Self::Lg => 14.0,
         }
     }
 }
@@ -86,7 +98,7 @@ fn apply_button_chrome(b: ButtonElement, variant: ButtonVariant, size: ButtonSiz
     let b = b
         .h(size.height())
         .px(size.px_pad())
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -227,7 +239,7 @@ pub fn app_tooltip(tip: impl IntoReactive<SharedString>) -> TooltipElement {
     tooltip()
         .delay(350.0)
         .px(px(8.0))
-        .py(px(4.5))
+        .py(px(4.0))
         .max_w(px(320.0))
         .rounded(px(6.0))
         .bg(move || theme().popover)
@@ -236,7 +248,7 @@ pub fn app_tooltip(tip: impl IntoReactive<SharedString>) -> TooltipElement {
         .shadow_md()
         .child(
             text(tip)
-                .text_size(px(11.5))
+                .text_size(px(11.0))
                 .text_color(move || theme().popover_foreground),
         )
 }
@@ -264,7 +276,7 @@ pub fn app_icon_button(
         .accessibility_label(a11y_label)
         .on_press(on_press)
         .size(px(28.0))
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -310,7 +322,7 @@ pub fn app_icon_button_tip(
         .tooltip(app_tooltip(tip))
         .on_press(on_press)
         .size(px(28.0))
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -358,7 +370,7 @@ pub fn app_icon_button_loading(
         .disabled(loading)
         .on_press(on_press)
         .size(px(28.0))
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -404,7 +416,7 @@ pub fn app_input(
         .caret_color(|| color(theme().primary))
         .h(px(32.0))
         .px(px(10.0))
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(move || theme().foreground)
         .rounded(move || theme().radius)
@@ -433,7 +445,7 @@ pub fn app_textarea(
         .caret_color(|| color(theme().primary))
         .h(px(height_px))
         .p(px(10.0))
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(move || theme().foreground)
         .rounded(move || theme().radius)
@@ -463,7 +475,7 @@ pub fn app_uncontrolled_textarea(
         .caret_color(|| color(theme().primary))
         .h(px(height_px))
         .p(px(10.0))
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(move || theme().foreground)
         .rounded(move || theme().radius)
@@ -602,8 +614,8 @@ fn build_search_input(
         .px(px(8.0))
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .rounded(px(7.0))
+        .gap(px(8.0))
+        .rounded(px(8.0))
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().input)
@@ -611,7 +623,7 @@ fn build_search_input(
         .duration(150.0)
         .ease_out()
         .focus_within(|s| s.border_color(move || theme().ring))
-        .child(icons::icon(icons::SEARCH_SVG, 12.5, || {
+        .child(icons::icon(icons::SEARCH_SVG, 14.0, || {
             theme().muted_foreground
         }))
         .child(
@@ -660,7 +672,7 @@ fn build_search_input(
                 button()
                     .accessibility_label("Clear search")
                     .on_press(move || clear())
-                    .size(px(18.0))
+                    .size(px(20.0))
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
@@ -671,14 +683,14 @@ fn build_search_input(
                     .hover(|s| s.bg(ut::row_hover))
                     .active(|s| s.bg(ut::row_selected).scale(0.92))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                    .child(icons::icon(icons::X_SVG, 11.0, || {
+                    .child(icons::icon(icons::X_SVG, 12.0, || {
                         theme().muted_foreground
                     }))
             },
         ))
 }
 
-/// Selectable 26px accent pill button used in dialogs, protocol selectors, and filters.
+/// Selectable 28px accent pill button used in dialogs, protocol selectors, and filters.
 pub fn app_pill_button(
     label: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + Copy + 'static,
@@ -687,7 +699,7 @@ pub fn app_pill_button(
     button()
         .selected(selected)
         .on_press(on_press)
-        .h(px(26.0))
+        .h(px(28.0))
         .px(px(10.0))
         .flex_row()
         .flex_shrink_0()
@@ -734,8 +746,8 @@ pub fn app_pill_button(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
-                .text_size(px(11.5))
-                .line_height(safe_line_height(11.5))
+                .text_size(px(12.0))
+                .line_height(safe_line_height(12.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if selected() {
@@ -748,20 +760,20 @@ pub fn app_pill_button(
         )
 }
 
-/// Compact 23px quick-action chip button (presets, headers, model hints).
+/// Compact 24px quick-action chip button (presets, headers, model hints).
 pub fn app_chip_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     button()
         .on_press(on_press)
-        .h(px(23.0))
+        .h(px(24.0))
         .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .transition()
         .duration(150.0)
         .ease_out()
@@ -797,7 +809,7 @@ pub fn app_compact_action_pill(
         .items_center()
         .justify_center()
         .gap(px(4.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .transition()
         .duration(150.0)
         .ease_out()
@@ -819,7 +831,7 @@ pub fn app_compact_action_pill(
             }
         })
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(icons::icon(icon_markup, 11.5, move || {
+        .child(icons::icon(icon_markup, 12.0, move || {
             if danger {
                 theme().destructive
             } else {
@@ -828,8 +840,8 @@ pub fn app_compact_action_pill(
         }))
         .child(
             text(label)
-                .text_size(px(11.5))
-                .line_height(safe_line_height(11.5))
+                .text_size(px(12.0))
+                .line_height(safe_line_height(12.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if danger {
@@ -897,21 +909,21 @@ pub fn callout_banner(
     };
     view()
         .w_full()
-        .px(px(10.0))
-        .py(px(8.5))
+        .px(px(12.0))
+        .py(px(8.0))
         .flex_row()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(8.0))
         .rounded(px(8.0))
         .bg(bg)
         .border_1()
         .border_color(border)
-        .child(icons::icon(icon_markup, 13.5, fg))
+        .child(icons::icon(icon_markup, 14.0, fg))
         .child(
             text(message)
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(fg),
         )
 }
@@ -920,7 +932,7 @@ pub fn callout_banner(
 pub fn section_card(title: impl IntoReactive<SharedString>, content: impl IntoElement) -> View {
     view()
         .w_full()
-        .p(px(10.0))
+        .p(px(12.0))
         .gap(px(8.0))
         .rounded(px(10.0))
         .bg(move || theme().sidebar)
@@ -928,7 +940,7 @@ pub fn section_card(title: impl IntoReactive<SharedString>, content: impl IntoEl
         .border_color(move || theme().border)
         .child(
             text(title)
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().foreground),
         )
@@ -939,7 +951,7 @@ pub fn section_card(title: impl IntoReactive<SharedString>, content: impl IntoEl
 pub fn section_card_header(header: impl IntoElement, content: impl IntoElement) -> View {
     view()
         .w_full()
-        .p(px(10.0))
+        .p(px(12.0))
         .gap(px(8.0))
         .rounded(px(10.0))
         .bg(move || theme().sidebar)
@@ -1019,8 +1031,8 @@ pub fn app_select(
                 .items_center()
                 .child(
                     text(entry.title.clone())
-                        .text_size(px(12.5))
-                        .line_height(safe_line_height(12.5))
+                        .text_size(px(12.0))
+                        .line_height(safe_line_height(12.0))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -1047,8 +1059,8 @@ pub fn app_select(
                     text(display_text)
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
-                        .line_height(safe_line_height(12.5))
+                        .text_size(px(12.0))
+                        .line_height(safe_line_height(12.0))
                         .text_color(move || theme().foreground)
                         .number_of_lines(1),
                 )
@@ -1093,7 +1105,7 @@ pub fn app_combobox(
         .ease_out()
         .hover(|s| s.border_color(ut::card_border_hover))
         .focus_within(|s| s.border_color(move || theme().ring))
-        .input_class("flex-1 min-w-0 h-full px-0.5 text-[12.5px] font-normal text-foreground placeholder:text-placeholder")
+        .input_class("flex-1 min-w-0 h-full px-0.5 text-[12px] font-normal text-foreground placeholder:text-placeholder")
         .clear_button_class("w-[20px] h-[20px] rounded shrink-0 flex flex-row items-center justify-center hover:bg-accent")
         .clear_button(icons::icon(icons::X_SVG, 11.5, || theme().muted_foreground))
         .trigger_button(
@@ -1129,8 +1141,8 @@ pub fn app_combobox(
                     text(entry.title.clone())
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(px(12.5))
-                        .line_height(safe_line_height(12.5))
+                        .text_size(px(12.0))
+                        .line_height(safe_line_height(12.0))
                         .text_color(move || theme().popover_foreground)
                         .number_of_lines(1),
                 )
@@ -1142,7 +1154,7 @@ pub fn app_combobox(
                 .pb(px(2.0))
                 .child(
                     text(g.title.clone())
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(move || theme().muted_foreground)
                         .number_of_lines(1),
@@ -1150,7 +1162,7 @@ pub fn app_combobox(
         })
         .empty(
             view()
-                .h(px(34.0))
+                .h(px(36.0))
                 .px(px(10.0))
                 .flex_row()
                 .items_center()
@@ -1199,15 +1211,15 @@ fn segmented_tabs_inner<T: Copy + PartialEq + 'static>(
         .style_when(!full_width, |s| s.self_start())
         .items_center()
         .gap(px(2.0))
-        .p(px(3.0))
-        .rounded(px(9.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
         .bg(ut::tab_bar)
         .border_1()
         .border_color(move || theme().border)
         .indicator_style(|s| {
-            s.top(px(3.0))
-                .bottom(px(3.0))
-                .rounded(px(6.5))
+            s.top(px(2.0))
+                .bottom(px(2.0))
+                .rounded(px(6.0))
                 .bg(ut::tab_active)
                 .shadow_xs()
         });
@@ -1226,7 +1238,7 @@ fn segmented_tabs_inner<T: Copy + PartialEq + 'static>(
                 .style_when(!full_width, |s| s.flex_shrink_0())
                 .items_center()
                 .justify_center()
-                .rounded(px(6.5))
+                .rounded(px(6.0))
                 .transition()
                 .duration(150.0)
                 .ease_out()
@@ -1243,8 +1255,8 @@ fn segmented_tabs_inner<T: Copy + PartialEq + 'static>(
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     text(label)
-                        .text_size(px(12.5))
-                        .line_height(safe_line_height(12.5))
+                        .text_size(px(12.0))
+                        .line_height(safe_line_height(12.0))
                         .font_weight(FontWeight::NORMAL)
                         .style_when(is_selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                         .text_color(move || {
@@ -1280,7 +1292,7 @@ pub fn badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View {
         BadgeTone::Danger => (ut::danger_subtle as fn() -> AdaptiveColor, (|| theme().destructive) as fn() -> AdaptiveColor),
     };
     view()
-        .h(px(22.0))
+        .h(px(20.0))
         .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
@@ -1321,8 +1333,8 @@ pub fn interactive_card() -> View {
     view()
         .w_full()
         .min_w(px(0.0))
-        .p(px(10.0))
-        .gap(px(7.0))
+        .p(px(12.0))
+        .gap(px(8.0))
         .rounded(px(10.0))
         .bg(move || theme().card)
         .border_1()
@@ -1346,13 +1358,13 @@ pub fn status_dot_badge(
     dot_color: impl Fn() -> AdaptiveColor + 'static,
 ) -> View {
     view()
-        .h(px(22.0))
+        .h(px(20.0))
         .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .rounded(px(6.0))
         .bg(ut::row_hover)
         .border_1()
@@ -1388,15 +1400,15 @@ pub fn segmented_tabs_icons<T: Copy + PartialEq + 'static>(
         .self_start()
         .items_center()
         .gap(px(2.0))
-        .p(px(3.0))
-        .rounded(px(9.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
         .bg(ut::tab_bar)
         .border_1()
         .border_color(move || theme().border)
         .indicator_style(|s| {
-            s.top(px(3.0))
-                .bottom(px(3.0))
-                .rounded(px(6.5))
+            s.top(px(2.0))
+                .bottom(px(2.0))
+                .rounded(px(6.0))
                 .bg(ut::tab_active)
                 .shadow_xs()
         });
@@ -1414,7 +1426,7 @@ pub fn segmented_tabs_icons<T: Copy + PartialEq + 'static>(
             .items_center()
             .justify_center()
             .gap(px(6.0))
-            .rounded(px(6.5))
+            .rounded(px(6.0))
             .transition()
             .duration(150.0)
             .ease_out()
@@ -1430,7 +1442,7 @@ pub fn segmented_tabs_icons<T: Copy + PartialEq + 'static>(
             })
             .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
         if let Some(svg_markup) = icon_opt {
-            t_el = t_el.child(icons::icon(svg_markup, 13.0, move || {
+            t_el = t_el.child(icons::icon(svg_markup, 14.0, move || {
                 if is_selected() {
                     ut::accent_text()
                 } else {
@@ -1440,8 +1452,8 @@ pub fn segmented_tabs_icons<T: Copy + PartialEq + 'static>(
         }
         t_el = t_el.child(
             text(label)
-                .text_size(px(12.5))
-                .line_height(safe_line_height(12.5))
+                .text_size(px(12.0))
+                .line_height(safe_line_height(12.0))
                 .font_weight(FontWeight::NORMAL)
                 .style_when(is_selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                 .text_color(move || {
@@ -1475,14 +1487,14 @@ pub fn settings_card(
 ) -> View {
     let mut header = view().w_full().px(px(4.0)).gap(px(2.0)).child(
         text(title)
-            .text_size(px(13.5))
+            .text_size(px(13.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(move || theme().foreground),
     );
     if let Some(sub) = subtitle {
         header = header.child(
             text(sub)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(move || theme().muted_foreground),
         );
     }
@@ -1520,7 +1532,7 @@ pub fn settings_row(
 ) -> View {
     view()
         .w_full()
-        .min_h(px(50.0))
+        .min_h(px(52.0))
         .px(px(16.0))
         .py(px(12.0))
         .flex_row()
@@ -1541,7 +1553,7 @@ pub fn settings_row(
                 )
                 .child(
                     text(desc)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(move || theme().muted_foreground)
                         .number_of_lines(2),
                 ),
@@ -1619,7 +1631,7 @@ pub fn table_td(content: impl IntoElement, width: Option<f32>, right: bool) -> V
 
 /// Clean 2-column row-paired grid keeping cards strictly 50/50 width.
 pub fn grid_2col(items: Vec<View>) -> View {
-    let mut col = view().w_full().min_w(px(0.0)).gap(px(10.0));
+    let mut col = view().w_full().min_w(px(0.0)).gap(px(12.0));
     let mut iter = items.into_iter();
     while let Some(left) = iter.next() {
         let right = iter.next();
@@ -1628,7 +1640,7 @@ pub fn grid_2col(items: Vec<View>) -> View {
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(view().flex_1().min_w(px(0.0)).child(left))
                 .child(if let Some(r) = right {
                     view().flex_1().min_w(px(0.0)).child(r)
@@ -1671,8 +1683,8 @@ where
     )
     .key_at(move |i| items.with(|v| v.get(i).map(key_fn)))
     .columns(2)
-    .row_gap(px(10.0))
-    .column_gap(px(10.0))
+    .row_gap(px(12.0))
+    .column_gap(px(12.0))
     .estimated_item_size(px(estimated_row_px))
     .viewport(nsh_core::ListViewport::Parent)
     .empty(empty_view)
@@ -1785,7 +1797,7 @@ pub fn detail_drawer(
                                             text(title)
                                                 .flex_1()
                                                 .min_w(px(0.0))
-                                                .text_size(px(14.5))
+                                                .text_size(px(14.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(move || theme().popover_foreground)
                                                 .number_of_lines(1),
@@ -1812,7 +1824,7 @@ pub fn detail_drawer(
                                 .child(
                                     view()
                                         .w_full()
-                                        .h(px(54.0))
+                                        .h(px(52.0))
                                         .px(px(20.0))
                                         .flex_shrink_0()
                                         .flex_row()
@@ -1862,7 +1874,7 @@ pub fn empty_state(
         .items_center()
         .justify_center()
         .gap(px(8.0))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
@@ -1870,7 +1882,7 @@ pub fn empty_state(
         .child(
             view()
                 .size(px(40.0))
-                .rounded(px(10.0))
+                .rounded(px(8.0))
                 .bg(ut::row_hover)
                 .items_center()
                 .justify_center()
@@ -1884,7 +1896,7 @@ pub fn empty_state(
         )
         .child(
             text(subtitle)
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(move || theme().muted_foreground),
         )
 }
@@ -1902,7 +1914,7 @@ pub fn empty_state_loading(
         .items_center()
         .justify_center()
         .gap(px(8.0))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
@@ -1910,7 +1922,7 @@ pub fn empty_state_loading(
         .child(
             view()
                 .size(px(40.0))
-                .rounded(px(10.0))
+                .rounded(px(8.0))
                 .bg(ut::row_hover)
                 .items_center()
                 .justify_center()
@@ -1924,7 +1936,7 @@ pub fn empty_state_loading(
         )
         .child(
             text(subtitle)
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(move || theme().muted_foreground),
         )
 }
@@ -1999,15 +2011,15 @@ pub fn modal_dialog(
                         .w_full()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .max_h(px((max_height_px - 104.0).max(80.0)))
+                        .max_h(px((max_height_px - 102.0).max(80.0)))
                         .child(
                             view()
                                 .w_full()
                                 .min_w(px(0.0))
                                 .px(px(20.0))
-                                .pt(px(18.0))
+                                .pt(px(16.0))
                                 .pb(px(24.0))
-                                .gap(px(14.0))
+                                .gap(px(12.0))
                                 .child(body),
                         ),
                 )
@@ -2015,7 +2027,7 @@ pub fn modal_dialog(
                 .child(
                     view()
                         .w_full()
-                        .h(px(54.0))
+                        .h(px(52.0))
                         .px(px(20.0))
                         .flex_shrink_0()
                         .flex_row()
@@ -2099,7 +2111,7 @@ pub fn modal_dialog_with_subbar(
                     view()
                         .w_full()
                         .px(px(20.0))
-                        .pb(px(10.0))
+                        .pb(px(12.0))
                         .flex_shrink_0()
                         .child(subbar),
                 )
@@ -2115,8 +2127,8 @@ pub fn modal_dialog_with_subbar(
                                 .w_full()
                                 .min_w(px(0.0))
                                 .px(px(20.0))
-                                .pt(px(14.0))
-                                .pb(px(22.0))
+                                .pt(px(16.0))
+                                .pb(px(24.0))
                                 .gap(px(12.0))
                                 .child(body),
                         ),
@@ -2125,7 +2137,7 @@ pub fn modal_dialog_with_subbar(
                 .child(
                     view()
                         .w_full()
-                        .h(px(54.0))
+                        .h(px(52.0))
                         .px(px(20.0))
                         .flex_shrink_0()
                         .flex_row()
@@ -2461,7 +2473,7 @@ pub fn toast_bar(
     view()
         .test_id("toast-banner")
         .absolute()
-        .bottom(px(18.0))
+        .bottom(px(16.0))
         .right(px(20.0))
         .max_w(px(420.0))
         .min_h(px(36.0))
@@ -2470,7 +2482,7 @@ pub fn toast_bar(
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(9.0))
+        .rounded(px(10.0))
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || {
@@ -2505,7 +2517,7 @@ pub fn toast_bar(
             text(message)
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(move || theme().popover_foreground)
                 .number_of_lines(2),
         )

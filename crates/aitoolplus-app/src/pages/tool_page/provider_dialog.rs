@@ -167,7 +167,7 @@ fn model_picker_input(
                                     30.0,
                                     move || search_sig.get(),
                                     move || {
-                                        app.raw("搜索模型 ID 或厂商…", "Search model ID or vendor…")
+                                        app.raw("搜索模型 ID 或厂商", "Search model ID or vendor")
                                             .to_string()
                                     },
                                     move |v: &str| search_sig.set(v.to_owned()),
@@ -223,7 +223,7 @@ fn model_picker_input(
                                                 text(vendor)
                                                     .px(px(6.0))
                                                     .pt(px(4.0))
-                                                    .text_size(px(10.0))
+                                                    .text_size(px(11.0))
                                                     .font_weight(FontWeight::NORMAL)
                                                     .text_color(move || theme().muted_foreground),
                                             );
@@ -333,43 +333,15 @@ fn model_picker_input(
                                                                 .gap(px(5.0))
                                                                 .child(ctx_opt.map(|ctx| {
                                                                     text(ctx)
-                                                                        .text_size(px(10.0))
+                                                                        .font_family(ui::mono_font_family())
+                                                                        .text_size(px(11.0))
                                                                         .text_color(move || {
                                                                             theme().muted_foreground
                                                                         })
                                                                 }))
-                                                                .child(
-                                                                    view()
-                                                                        .h(px(18.0))
-                                                                        .px(px(6.0))
-                                                                        .flex_row()
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .rounded(px(4.0))
-                                                                        .bg(move || {
-                                                                            if is_sel {
-                                                                                theme().primary
-                                                                            } else {
-                                                                                ut::accent_subtle()
-                                                                            }
-                                                                        })
-                                                                        .child(
-                                                                            text(if is_sel {
-                                                                                app.raw("已选择", "Selected")
-                                                                            } else {
-                                                                                app.raw("选择", "Pick")
-                                                                            })
-                                                                            .text_size(px(10.0))
-                                                                            .font_weight(FontWeight::NORMAL)
-                                                                            .text_color(move || {
-                                                                                if is_sel {
-                                                                                    theme().primary_foreground
-                                                                                } else {
-                                                                                    theme().primary
-                                                                                }
-                                                                            }),
-                                                                        ),
-                                                                ),
+                                                                .child(is_sel.then(|| {
+                                                                    icons::icon(icons::CHECK_SVG, 12.0, || theme().primary)
+                                                                })),
                                                         ),
                                                 );
                                             }
@@ -490,7 +462,7 @@ fn multi_pick_popover(
                         30.0,
                         move || search_sig.get(),
                         move || {
-                            app.raw("搜索模型 ID 或厂商，点击勾选添加/移除…", "Search to toggle models…")
+                            app.raw("搜索模型 ID 或厂商", "Search to toggle models")
                                 .to_string()
                         },
                         move |v: &str| search_sig.set(v.to_owned()),
@@ -513,7 +485,7 @@ fn multi_pick_popover(
                                     text(vendor)
                                         .px(px(6.0))
                                         .pt(px(4.0))
-                                        .text_size(px(10.0))
+                                        .text_size(px(11.0))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(move || theme().muted_foreground),
                                 );
@@ -1731,8 +1703,8 @@ fn claude_models_card(app: AppStore) -> View {
                 .items_center()
                 .gap(px(6.0))
                 .child(ui::app_button_icon(
-                    icons::WAND_SVG,
-                    move || app.raw("一键设置", "Quick Set"),
+                    icons::SLIDERS_SVG,
+                    move || app.raw("快捷设置", "Quick Set"),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     move || {
@@ -2010,11 +1982,11 @@ fn claude_models_card(app: AppStore) -> View {
                     .child(
                         text(move || {
                             app.raw(
-                                "当角色未单独指定时使用；点击「一键设置」可同步填充全部 5 个角色。",
-                                "Used when a role is unset. Click Quick Set to fill all 5 roles.",
+                                "当角色未单独指定时使用；点击“快捷设置”可同步填充全部 5 个角色",
+                                "Used when a role is unset; click Quick Set to fill all 5 roles",
                             )
                         })
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(move || theme().muted_foreground),
                     ),
             ),
@@ -2172,11 +2144,11 @@ fn codex_models_cards(app: AppStore) -> View {
                     view().child(
                         text(move || {
                             app.raw(
-                                "暂无自定义模型映射，点击右上角「选择添加」或「添加映射」。",
-                                "No catalog models yet. Click Pick Models or Add Model above.",
+                                "暂无自定义模型映射，点击右上角“选择添加”或“添加映射”",
+                                "No catalog models yet — click Pick Models or Add Model above",
                             )
                         })
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(move || theme().muted_foreground),
                     )
                 },
@@ -2677,11 +2649,11 @@ fn multi_models_card(app: AppStore, tool: ToolId) -> View {
                     view().child(
                         text(move || {
                             app.raw(
-                                "尚未配置模型。点击「获取模型」或「添加模型」开始。",
-                                "No models configured yet. Fetch upstream models or click Add Model.",
+                                "尚未配置模型，点击“获取模型”或“添加模型”开始",
+                                "No models configured yet — fetch upstream models or click Add Model",
                             )
                         })
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(move || theme().muted_foreground),
                     )
                 },
@@ -3655,7 +3627,7 @@ fn pi_model_row(app: AppStore, tool: ToolId, uid_sig: ReadSignal<u64>) -> View {
                                                             .unwrap_or_default()
                                                     })
                                                 },
-                                                if opt_limits { "可选，留空自动" } else { "1000000" },
+                                                if opt_limits { app.raw("可选，留空自动", "Optional, auto if blank").to_string() } else { "1000000".to_string() },
                                                 move |v| {
                                                     update_draft(app, |x| {
                                                         if let Some(i) = find_idx(x)
@@ -3697,7 +3669,7 @@ fn pi_model_row(app: AppStore, tool: ToolId, uid_sig: ReadSignal<u64>) -> View {
                                                             .unwrap_or_default()
                                                     })
                                                 },
-                                                if opt_limits { "可选，留空自动" } else { "128000" },
+                                                if opt_limits { app.raw("可选，留空自动", "Optional, auto if blank").to_string() } else { "128000".to_string() },
                                                 move |v| {
                                                     update_draft(app, |x| {
                                                         if let Some(i) = find_idx(x)
@@ -3848,11 +3820,11 @@ fn custom_headers_card(app: AppStore) -> View {
                         return view().child(
                             text(move || {
                                 app.raw(
-                                    "暂无自定义请求头，可点击「+ 添加请求头」或下方快捷模板。",
-                                    "No custom headers yet. Click Add Header or a preset chip below.",
+                                    "暂无自定义请求头，可点击“+ 添加请求头”或下方快捷模板",
+                                    "No custom headers yet — click Add Header or a preset chip below",
                                 )
                             })
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(move || theme().muted_foreground),
                         );
                     }
@@ -4191,6 +4163,6 @@ fn raw_json_card(app: AppStore) -> View {
             200.0,
             move |val| app.provider_raw_json.set(val.to_owned()),
         )
-        .font_family("Consolas"),
+        .font_family(ui::mono_font_family()),
     )
 }

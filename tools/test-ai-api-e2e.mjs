@@ -290,7 +290,7 @@ test("AI HTTP API full real-window E2E + Master-Detail History", async () => {
 
   // Stage 25: AI Agent tab live history count + Managed Skill install
   await app.waitFor("id:ai-api-history-btn", { timeout: 25_000 });
-  await app.waitFor("text:/^调用历史 \\\\([1-9]\\\\d*\\\\)$/", { timeout: 25_000 });
+  await app.waitFor("text:/^调用历史（[1-9]\\\\d*）$/", { timeout: 25_000 });
   await app.waitFor("id:ai-skill-install-agents", { timeout: 25_000 });
   await app.press("id:ai-skill-install-agents");
   await app.waitFor("id:ai-skill-uninstall-agents", { timeout: 25_000 });
@@ -318,7 +318,7 @@ test("AI HTTP API full real-window E2E + Master-Detail History", async () => {
 
   await app.press("id:ai-api-history-btn");
   await app.waitFor("id:ai-api-history-modal", { timeout: 25_000 });
-  await app.waitFor("text:/^API 请求历史 \\\\([1-9]\\\\d*\\\\/100\\\\)$/", { timeout: 25_000 });
+  await app.waitFor("text:/^API 请求历史（[1-9]\\\\d*\\\\/100）$/", { timeout: 25_000 });
   await app.waitFor("id:ai-api-history-list", { timeout: 25_000 });
   await app.waitFor("id:ai-api-history-detail", { timeout: 25_000 });
   await app.waitFor("id:ai-api-history-item-0", { timeout: 25_000 });

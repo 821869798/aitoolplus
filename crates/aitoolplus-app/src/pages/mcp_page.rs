@@ -69,7 +69,7 @@ pub fn render_mcp_page(app: AppStore) -> View {
                                 move || app.raw("暂无 MCP 服务", "No MCP servers yet"),
                                 move || {
                                     app.raw(
-                                        "点击「新增服务」或「导入 JSON」配置统一 MCP 服务器",
+                                        "点击“新增服务”或“导入 JSON”配置统一 MCP 服务器",
                                         "Click Add Server or Import JSON to configure MCP servers",
                                     )
                                 },
@@ -92,11 +92,11 @@ fn page_header(app: AppStore) -> View {
     view().w_full().child(
         text(move || {
             app.raw(
-                "统一管理 stdio / HTTP / SSE MCP 服务器并一键同步至各个 AI CLI 工具",
-                "Manage stdio / HTTP / SSE MCP servers and sync across AI CLI tools",
+                "管理 stdio、HTTP 与 SSE 类型的 MCP 服务器，并同步到各 CLI 工具",
+                "Manage stdio, HTTP, and SSE MCP servers and sync them across CLI tools",
             )
         })
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .text_color(move || theme().muted_foreground),
     )
 }
@@ -108,7 +108,7 @@ fn toolbar(app: AppStore) -> View {
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(
             view()
                 .flex_row()
@@ -119,15 +119,15 @@ fn toolbar(app: AppStore) -> View {
                         Some("mcp-search"),
                         32.0,
                         move || app.mcp_search.get(),
-                        move || app.raw("搜索 MCP 服务…", "Search MCP servers…").to_string(),
+                        move || app.raw("搜索 MCP 服务", "Search MCP servers").to_string(),
                         move |v| app.mcp_search.set(v.to_owned()),
                         move || app.mcp_search.set(String::new()),
                         None,
                     )
                     .w(px(240.0)),
                 )
-                .child(ui::badge(
-                    move || {
+                .child(
+                    text(move || {
                         let q = app.mcp_search.get().trim().to_lowercase();
                         app.with_store(|st| {
                             let all = mcp::list(&st.mcp);
@@ -146,9 +146,11 @@ fn toolbar(app: AppStore) -> View {
                                 .count();
                             format!("{matched}/{total}")
                         })
-                    },
-                    BadgeTone::Neutral,
-                )),
+                    })
+                    .font_family(ui::mono_font_family())
+                    .text_size(px(12.0))
+                    .text_color(move || theme().muted_foreground),
+                ),
         )
         .child(
             view()
@@ -158,7 +160,7 @@ fn toolbar(app: AppStore) -> View {
                 .gap(px(8.0))
                 .child(
                     ui::app_button_icon(
-                        icons::SPARKLES_SVG,
+                        icons::DOWNLOAD_SVG,
                         move || app.raw("导入现有", "Import Existing"),
                         ButtonVariant::Secondary,
                         ButtonSize::Md,
@@ -271,7 +273,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                     .items_center()
                     .justify_center()
                     .hover(|st| st.bg(ut::card_hover))
-                    .active(|st| st.scale(0.9))
+                    .active(|st| st.scale(0.96))
                     .focus_visible(|st| st.outline(px(2.0)).outline_color(move || theme().ring))
                     .child(icons::icon(
                         icons::tool_icon(tool),
@@ -296,7 +298,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
             .items_center()
             .justify_center()
             .hover(|st| st.bg(ut::row_hover))
-            .active(|st| st.scale(0.9))
+            .active(|st| st.scale(0.96))
             .focus_visible(|st| st.outline(px(2.0)).outline_color(move || theme().ring))
             .child(icons::icon(icons::PLUS_SVG, 11.0, || theme().muted_foreground)),
     );
@@ -321,7 +323,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                         .min_w(px(0.0))
                         .flex_row()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(px(8.0))
                         .child(view().size(px(8.0)).flex_shrink_0().rounded_full().bg(move || {
                             if managed { ut::success() } else { theme().muted_foreground }
                         }))
@@ -329,7 +331,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                             text(name)
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(13.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground)
                                 .number_of_lines(1),
@@ -340,7 +342,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                         .flex_row()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(3.0))
+                        .gap(px(4.0))
                         .child(
                             ui::app_switch_sm(
                                 move || managed,
@@ -363,7 +365,7 @@ fn mcp_card(app: AppStore, s: McpServer, drawer_id: Signal<Option<String>>) -> V
                             app.confirm_modal.set(Some(ConfirmModal {
                                 title: app.raw("删除 MCP 服务", "Delete MCP Server"),
                                 message: app.raw(
-                                    &format!("确定要删除 MCP 服务「{name_del}」吗？"),
+                                    &format!("确定要删除 MCP 服务“{name_del}”吗？"),
                                     &format!("Delete MCP server \"{name_del}\"?"),
                                 ),
                                 action: ConfirmAction::DeleteMcpServer(id_del.clone()),
@@ -625,7 +627,7 @@ fn mcp_drawer(app: AppStore, drawer_id: Signal<Option<String>>) -> impl IntoElem
                                 .child(pretty_truncated.then(|| {
                                     text(move || {
                                         app.raw(
-                                            "仅预览前 16 KB，点击「复制」可获取完整 JSON",
+                                            "仅预览前 16 KB，点击“复制”可获取完整 JSON",
                                             "Preview limited to 16 KB; click Copy for full JSON",
                                         )
                                     })
@@ -984,7 +986,7 @@ fn mcp_import_modal(app: AppStore) -> impl IntoElement {
                                 }
                             },
                         )
-                        .font_family("Consolas")
+                        .font_family(ui::mono_font_family())
                         .test_id("mcp-import-textarea"),
                     ))
                     .child(ui::field_group(

@@ -130,7 +130,7 @@ pub fn prompts_section(app: AppStore, tool: ToolId) -> View {
                 Some("prompt-search"),
                 32.0,
                 move || app.prompt_search.get(),
-                move || app.raw("搜索提示词…", "Search prompts…").to_string(),
+                move || app.raw("搜索提示词", "Search prompts").to_string(),
                 move |v| app.prompt_search.set(v.to_owned()),
                 move || app.prompt_search.set(String::new()),
                 None,
@@ -158,7 +158,7 @@ pub fn prompts_section(app: AppStore, tool: ToolId) -> View {
                             move || app.raw("暂无提示词", "No prompts yet"),
                             move || {
                                 app.raw(
-                                    "点击「新建提示词」或上方快捷预设快速创建",
+                                    "点击“新建提示词”或上方快捷预设快速创建",
                                     "Click Add Prompt or a preset chip above to create one",
                                 )
                             },
@@ -280,7 +280,7 @@ fn prompt_card(
                             },
                         ))
                         .child(ui::app_icon_button(
-                            icons::SPARKLES_SVG,
+                            icons::PLUS_SVG,
                             "Duplicate prompt",
                             false,
                             move || {

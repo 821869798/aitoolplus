@@ -15,7 +15,7 @@ pub fn shell(app: AppStore) -> impl IntoElement {
     provide_context(
         TextViewParts::new()
             .part(TextViewPart::Heading1, |s| {
-                s.text_size(px(15.5))
+                s.text_size(px(16.0))
                     .line_height(px(22.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().foreground)
@@ -33,12 +33,12 @@ pub fn shell(app: AppStore) -> impl IntoElement {
                     .text_color(move || theme().foreground)
             })
             .part(TextViewPart::Heading4, |s| {
-                s.text_size(px(12.5))
+                s.text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(move || theme().foreground)
             })
             .part(TextViewPart::Heading5, |s| {
-                s.text_size(px(12.5))
+                s.text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(move || theme().foreground)
             })
@@ -48,12 +48,12 @@ pub fn shell(app: AppStore) -> impl IntoElement {
                     .text_color(move || theme().secondary)
             })
             .part(TextViewPart::Paragraph, |s| {
-                s.text_size(px(12.5))
-                    .line_height(px(19.5))
+                s.text_size(px(13.0))
+                    .line_height(px(20.0))
                     .text_color(move || theme().foreground)
             })
             .part(TextViewPart::Code, |s| {
-                s.text_size(px(11.5))
+                s.text_size(px(12.0))
                     .px(px(4.0))
                     .py(px(1.0))
                     .rounded(px(4.0))
@@ -61,22 +61,22 @@ pub fn shell(app: AppStore) -> impl IntoElement {
                     .text_color(move || theme().foreground)
             })
             .part(TextViewPart::CodeBlock, |s| {
-                s.p(px(10.0))
-                    .rounded(px(7.0))
+                s.p(px(12.0))
+                    .rounded(px(8.0))
                     .bg(move || theme().card)
                     .border_1()
                     .border_color(move || theme().border)
             })
             .part(TextViewPart::CodeBlockCode, |s| {
-                s.text_size(px(11.5))
-                    .line_height(px(17.5))
+                s.text_size(px(12.0))
+                    .line_height(px(18.0))
                     .text_color(move || theme().foreground)
             })
             .part(TextViewPart::Link, |s| {
                 s.text_color(move || theme().primary)
             })
             .part(TextViewPart::Blockquote, |s| {
-                s.pl(px(10.0))
+                s.pl(px(12.0))
                     .border_l_1()
                     .border_color(move || theme().border)
                     .text_color(move || theme().secondary)
@@ -215,8 +215,8 @@ fn sidebar(app: AppStore) -> impl IntoElement {
                 .child(
                     text("AI ToolPlus")
                         .test_id("sidebar-brand-text")
-                        .text_size(px(14.5))
-                        .line_height(ui::safe_line_height(14.5))
+                        .text_size(px(14.0))
+                        .line_height(ui::safe_line_height(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().sidebar_foreground)
                         .number_of_lines(1),
@@ -259,8 +259,8 @@ fn sidebar(app: AppStore) -> impl IntoElement {
             scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
                 view()
                     .w_full()
-                    .py(px(6.0))
-                    .gap(px(1.0))
+                    .py(px(8.0))
+                    .gap(px(2.0))
                     .child(sidebar_group(move || app.tr("layout.coding_tools")))
                     .child(dynamic(move || {
                         app.visible_tools.with(|_| ());
@@ -281,11 +281,11 @@ fn sidebar(app: AppStore) -> impl IntoElement {
             view()
                 .test_id("sidebar-footer")
                 .px(px(8.0))
-                .py(px(6.0))
+                .py(px(8.0))
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .border_t_1()
                 .border_color(move || theme().sidebar_border)
                 .child(sidebar_footer_item(
@@ -319,7 +319,7 @@ fn sidebar(app: AppStore) -> impl IntoElement {
 }
 
 fn build_tool_nav_items(app: AppStore) -> View {
-    let mut col = view().w_full().gap(px(1.0));
+    let mut col = view().w_full().gap(px(2.0));
     let show_ag = app.is_tool_visible("antigravity");
     let mut ag_rendered = false;
 
@@ -341,8 +341,8 @@ fn build_tool_nav_items(app: AppStore) -> View {
 
 fn sidebar_group(label: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     view()
-        .px(px(18.0))
-        .pt(px(12.0))
+        .px(px(16.0))
+        .pt(px(16.0))
         .pb(px(4.0))
         .child(
             text(label)
@@ -361,7 +361,7 @@ fn sidebar_item(app: AppStore, page: Page) -> impl IntoElement {
         Page::Antigravity => icons::GEMINI_SVG,
         Page::Gateway => icons::SERVER_SVG,
         Page::Mcp => icons::MCP_SVG,
-        Page::Skills => icons::SPARKLES_SVG,
+        Page::Skills => icons::LAYERS_SVG,
         Page::Usage => icons::BAR_CHART_SVG,
         Page::Apps => icons::LAYOUT_GRID_SVG,
         Page::Settings => icons::SETTINGS_SVG,
@@ -381,12 +381,12 @@ fn sidebar_item(app: AppStore, page: Page) -> impl IntoElement {
         .test_id(&format!("nav-{}", page.key()))
         .selected(is_active)
         .on_press(move || app.navigate(page))
-        .h(px(34.0))
+        .h(px(32.0))
         .mx(px(8.0))
-        .px(px(10.0))
+        .px(px(8.0))
         .flex_row()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .rounded(px(8.0))
         .transition()
         .duration(150.0)
@@ -415,7 +415,7 @@ fn sidebar_item(app: AppStore, page: Page) -> impl IntoElement {
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icon_markup, 15.0, move || {
+                .child(icons::icon(icon_markup, 16.0, move || {
                     if is_active() {
                         theme().primary
                     } else {
@@ -457,13 +457,13 @@ fn sidebar_footer_item(
         .on_press(move || app.navigate(page))
         .flex_1()
         .min_w(px(0.0))
-        .h(px(34.0))
+        .h(px(32.0))
         .px(px(8.0))
         .flex_row()
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(7.0))
+        .rounded(px(8.0))
         .transition()
         .duration(150.0)
         .ease_out()
@@ -509,8 +509,8 @@ fn sidebar_footer_item(
         .child(
             text(label)
                 .test_id(&format!("nav-label-{}", page.key()))
-                .text_size(px(12.5))
-                .line_height(ui::safe_line_height(12.5))
+                .text_size(px(12.0))
+                .line_height(ui::safe_line_height(12.0))
                 .font_weight(FontWeight::NORMAL)
                 .style_when(is_active, |s| s.font_weight(FontWeight::SEMIBOLD))
                 .text_color(move || {
@@ -605,15 +605,16 @@ fn sidebar_today_widget(app: AppStore) -> impl IntoElement {
                     .gap(px(1.0))
                     .child(
                         text(label)
-                            .text_size(px(10.0))
-                            .line_height(ui::safe_line_height(10.0))
+                            .text_size(px(11.0))
+                            .line_height(ui::safe_line_height(11.0))
                             .text_color(move || theme().muted_foreground)
                             .number_of_lines(1),
                     )
                     .child(
                         text(value)
-                            .text_size(px(11.5))
-                            .line_height(ui::safe_line_height(11.5))
+                            .font_family(ui::mono_font_family())
+                            .text_size(px(12.0))
+                            .line_height(ui::safe_line_height(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || theme().sidebar_foreground)
                             .number_of_lines(1),
@@ -627,10 +628,10 @@ fn sidebar_today_widget(app: AppStore) -> impl IntoElement {
         .test_id("sidebar-today-usage")
         .on_press(move || app.navigate(Page::Usage))
         .mx(px(8.0))
-        .mb(px(6.0))
-        .px(px(10.0))
-        .py(px(6.0))
-        .gap(px(3.0))
+        .mb(px(8.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .gap(px(4.0))
         .flex_shrink_0()
         .flex_col()
         .items_start()
@@ -648,8 +649,8 @@ fn sidebar_today_widget(app: AppStore) -> impl IntoElement {
                 .justify_between()
                 .child(
                     text(move || app.raw("今日用量", "Today"))
-                        .text_size(px(10.5))
-                        .line_height(ui::safe_line_height(10.5))
+                        .text_size(px(11.0))
+                        .line_height(ui::safe_line_height(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().muted_foreground),
                 )
@@ -768,8 +769,8 @@ fn topbar(app: AppStore) -> View {
                 .child(
                     text(title_fn)
                         .test_id("topbar-title")
-                        .text_size(px(15.5))
-                        .line_height(ui::safe_line_height(15.5))
+                        .text_size(px(15.0))
+                        .line_height(ui::safe_line_height(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground)
                         .number_of_lines(1),

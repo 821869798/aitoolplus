@@ -1,5 +1,5 @@
 //! Skills management page matching GPUI layout:
-//! - Icon segmented top tabs (`PACKAGE_SVG` Installed / `SPARKLES_SVG` Discover)
+//! - Icon segmented top tabs (`PACKAGE_SVG` Installed / `GLOBE_SVG` Discover)
 //! - Installed: Central Repo path card, search + count, 2-column compact card grid with
 //!   status dot, `32×18` Apple toggle (`management_enabled`), icon-only enabled tool pills + `+`
 //!   opening a 540px right-side Detail Drawer with per-tool switches and Markdown `text_view` docs
@@ -79,7 +79,7 @@ fn format_installs(installs: u64) -> String {
     if installs >= 1_000_000 {
         format!("{:.1}M", installs as f64 / 1_000_000.0)
     } else if installs >= 1_000 {
-        format!("{:.1}k", installs as f64 / 1_000.0)
+        format!("{:.1}K", installs as f64 / 1_000.0)
     } else {
         installs.to_string()
     }
@@ -155,7 +155,7 @@ pub fn render_skills_page(app: AppStore) -> View {
 fn header_tabs(app: AppStore) -> impl IntoElement {
     let tab_items = vec![
         (SkillsPageTab::Installed, Some(icons::PACKAGE_SVG), app.raw("已安装", "Installed"), false),
-        (SkillsPageTab::Store, Some(icons::SPARKLES_SVG), app.raw("发现技能", "Discover"), false),
+        (SkillsPageTab::Store, Some(icons::GLOBE_SVG), app.raw("发现技能", "Discover"), false),
     ];
     ui::segmented_tabs_icons(
         "skills",
@@ -192,7 +192,7 @@ fn installed_tab(app: AppStore) -> View {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         view()
                             .flex_1()
@@ -200,13 +200,14 @@ fn installed_tab(app: AppStore) -> View {
                             .gap(px(2.0))
                             .child(
                                 text(move || app.raw("中央仓库", "Central Repo"))
-                                    .text_size(px(13.5))
+                                    .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme().foreground),
                             )
                             .child(
                                 text(central_path)
-                                    .text_size(px(11.5))
+                                    .font_family(ui::mono_font_family())
+                                    .text_size(px(12.0))
                                     .text_color(move || theme().muted_foreground)
                                     .number_of_lines(1),
                             ),
@@ -217,10 +218,10 @@ fn installed_tab(app: AppStore) -> View {
                             .flex_wrap()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 ui::app_button_icon_loading(
-                                    icons::SPARKLES_SVG,
+                                    icons::DOWNLOAD_SVG,
                                     move || app.raw("导入现有技能", "Import Existing"),
                                     ButtonVariant::Primary,
                                     ButtonSize::Md,
@@ -489,7 +490,7 @@ fn installed_tab(app: AppStore) -> View {
                         Some("skill-search"),
                         32.0,
                         move || app.skill_search.get(),
-                        move || app.raw("搜索已安装 Skill…", "Search installed skills…").to_string(),
+                        move || app.raw("搜索已安装技能", "Search installed skills").to_string(),
                         move |v| app.skill_search.set(v.to_owned()),
                         move || app.skill_search.set(String::new()),
                         None,
@@ -560,11 +561,11 @@ fn installed_tab(app: AppStore) -> View {
                 |sk| sk.id.clone(),
                 move |sk| skill_card(app, sk, repo_path_sig.get_untracked()),
                 ui::empty_state(
-                    icons::SPARKLES_SVG,
+                    icons::LAYERS_SVG,
                     move || app.raw("暂无已安装 Skill", "No installed skills"),
                     move || {
                         app.raw(
-                            "点击「导入现有技能」发现本地技能，或从 Git / 发现技能安装",
+                            "点击“导入现有技能”发现本地技能，或从 Git / 发现技能安装",
                             "Click Import Existing to discover local skills, or install from Git / Discover",
                         )
                     },
@@ -581,7 +582,7 @@ fn open_skill_detail(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) {
         .raw("正在加载文档…", "Loading documentation…")
         .to_string();
     let empty_text = app
-        .raw("暂无 Markdown 文档", "No markdown documentation found.")
+        .raw("暂无 Markdown 文档", "No markdown documentation found")
         .to_string();
 
     app.skill_detail_modal.set(Some(SkillDetailDraft {
@@ -793,7 +794,7 @@ fn skill_card(app: AppStore, sk: Skill, repo_path: std::path::PathBuf) -> View {
                             app.confirm_modal.set(Some(ConfirmModal {
                                 title: app.raw("删除 Skill", "Delete Skill"),
                                 message: app.raw(
-                                    &format!("确定要删除 Skill「{name_del}」吗？"),
+                                    &format!("确定要删除 Skill“{name_del}”吗？"),
                                     &format!("Delete skill \"{name_del}\"?"),
                                 ),
                                 action: ConfirmAction::DeleteSkill(id_del.clone()),
@@ -974,7 +975,7 @@ fn cap_skill_doc_content(raw: String) -> String {
     }
     let (prefix, _) = ui::truncate_utf8_preview(&raw, MAX_SKILL_DOC_BYTES);
     format!(
-        "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击「打开目录」使用外部编辑器查看完整文件。"
+        "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击“打开目录”使用外部编辑器查看完整文件"
     )
 }
 
@@ -991,7 +992,7 @@ fn read_file_capped(path: &std::path::Path, max_bytes: usize) -> std::io::Result
     if truncated {
         let (prefix, _) = ui::truncate_utf8_preview(&text, max_bytes);
         Ok(format!(
-            "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击「打开目录」使用外部编辑器查看完整文件。"
+            "{prefix}\n\n> 文档超过 512 KB，已截断显示；请点击“打开目录”使用外部编辑器查看完整文件"
         ))
     } else {
         Ok(text)
@@ -1104,7 +1105,6 @@ fn store_sort_select(app: AppStore, test_id: &'static str) -> View {
 fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View {
     let github_url = format!("https://github.com/{}/{}", item.repo_owner, item.repo_name);
     let gh_link_url = github_url.clone();
-    let gh_btn_url = github_url.clone();
     let show_subpath = !item.skill_id.is_empty() && !item.skill_id.eq_ignore_ascii_case(&item.name);
     let item_id_for_busy = item.id.clone();
     let item_name_key = item.name.to_lowercase();
@@ -1184,42 +1184,32 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                                 .child(stars.map(|s| {
                                     view()
                                         .flex_shrink_0()
-                                        .h(px(20.0))
-                                        .px(px(6.0))
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(3.0))
-                                        .rounded(px(10.0))
-                                        .bg(ut::row_hover)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .child(icons::icon(icons::STAR_SVG, 10.5, ut::warning))
+                                        .gap(px(4.0))
+                                        .child(icons::icon(icons::STAR_SVG, 12.0, || theme().muted_foreground))
                                         .child(
                                             text(format_installs(s))
-                                                .text_size(px(10.5))
+                                                .font_family(ui::mono_font_family())
+                                                .text_size(px(11.0))
                                                 .font_weight(FontWeight::NORMAL)
-                                                .text_color(move || theme().secondary)
+                                                .text_color(move || theme().muted_foreground)
                                                 .number_of_lines(1),
                                         )
                                 }))
                                 .child((installs > 0).then(|| {
                                     view()
                                         .flex_shrink_0()
-                                        .h(px(20.0))
-                                        .px(px(6.5))
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(3.5))
-                                        .rounded(px(10.0))
-                                        .bg(ut::row_hover)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .child(icons::icon(icons::FLAME_SVG, 11.0, ut::warning))
+                                        .gap(px(4.0))
+                                        .child(icons::icon(icons::DOWNLOAD_SVG, 12.0, || theme().muted_foreground))
                                         .child(
                                             text(format_installs(installs))
-                                                .text_size(px(10.5))
+                                                .font_family(ui::mono_font_family())
+                                                .text_size(px(11.0))
                                                 .font_weight(FontWeight::NORMAL)
-                                                .text_color(move || theme().secondary)
+                                                .text_color(move || theme().muted_foreground)
                                                 .number_of_lines(1),
                                         )
                                 }))
@@ -1296,34 +1286,7 @@ fn render_store_skill_card(app: AppStore, item: skills::StoreSkillItem) -> View 
                         .flex_row()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            button()
-                                .on_press(move || {
-                                    let _ = nsh_core::prelude::open_url(&gh_btn_url);
-                                })
-                                .h(px(24.0))
-                                .px(px(7.0))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.0))
-                                .rounded(px(6.0))
-                                .cursor(Cursor::Pointer)
-                                .transition()
-                                .duration(150.0)
-                                .ease_out()
-                                .hover(|s| s.bg(ut::row_hover))
-                                .active(|s| s.scale(0.96))
-                                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                                .child(icons::icon(icons::EXTERNAL_LINK_SVG, 11.0, || theme().muted_foreground))
-                                .child(
-                                    text(move || app.raw("查看", "View"))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(move || theme().secondary)
-                                        .number_of_lines(1),
-                                ),
-                        )
+                        .gap(px(8.0))
                         .child(dynamic(move || {
                             let is_busy = app
                                 .skill_store_installing
@@ -1494,7 +1457,7 @@ fn store_repos_body(app: AppStore) -> View {
                 32.0,
                 move || app.skill_store_repos_search.get(),
                 move || {
-                    app.raw("搜索已配置仓库中的技能…", "Search skills in repositories…")
+                    app.raw("搜索仓库中的技能", "Search repository skills")
                         .to_string()
                 },
                 move |v| app.skill_store_repos_search.set(v.to_owned()),
@@ -1614,7 +1577,7 @@ fn store_repos_body(app: AppStore) -> View {
                 ui::empty_state(
                     icons::SEARCH_SVG,
                     move || app.raw("仓库中暂无技能", "No skills found in repositories"),
-                    move || app.raw("点击「管理仓库」添加社区 GitHub 技能仓库", "Click Manage Repos to add a GitHub skill repository"),
+                    move || app.raw("点击“管理仓库”添加社区 GitHub 技能仓库", "Click Manage Repos to add a GitHub skill repository"),
                 )
             }
         })
@@ -1745,7 +1708,7 @@ fn store_skillssh_body(app: AppStore) -> View {
                 32.0,
                 move || app.skill_store_search.get(),
                 move || {
-                    app.raw("搜索技能商店（如 rust, react, ui）…", "Search store skills…")
+                    app.raw("搜索技能商店", "Search store skills")
                         .to_string()
                 },
                 move |v| app.skill_store_search.set(v.to_owned()),
@@ -1825,7 +1788,7 @@ fn store_skillssh_body(app: AppStore) -> View {
                 ui::empty_state(
                     icons::SEARCH_SVG,
                     move || app.raw("未找到相关技能", "No skills found"),
-                    move || app.raw("尝试输入其他关键词或点击分类芯片搜索", "Try a different keyword or category chip above"),
+                    move || app.raw("尝试输入其他关键词或点击分类标签筛选", "Try a different keyword or category above"),
                 )
             })
         }
@@ -2174,7 +2137,7 @@ fn git_install_modal(app: AppStore) -> impl IntoElement {
                     move || app.raw("Git 仓库 URL", "Git Repository URL"),
                     ui::app_input(
                         move || app.skill_git_modal.get().unwrap_or_default(),
-                        "https://github.com/owner/repo 或 .../tree/branch/skills/xxx",
+                        app.raw("https://github.com/owner/repo 或 …/tree/branch/skills/xxx", "https://github.com/owner/repo or …/tree/branch/skills/xxx").to_string(),
                         move |v| app.skill_git_modal.set(Some(v.to_owned())),
                     )
                     .on_submit(move |_: &str| app.install_skill_from_git()),
@@ -2998,7 +2961,7 @@ fn skill_detail_drawer(app: AppStore) -> impl IntoElement {
                                         app.confirm_modal.set(Some(ConfirmModal {
                                             title: app.raw("删除 Skill", "Delete Skill"),
                                             message: app.raw(
-                                                &format!("确定要删除 Skill「{sname}」吗？"),
+                                                &format!("确定要删除 Skill“{sname}”吗？"),
                                                 &format!("Delete skill \"{sname}\"?"),
                                             ),
                                             action: ConfirmAction::DeleteSkill(sid_del.clone()),
@@ -3486,7 +3449,7 @@ fn skill_metadata_modal(app: AppStore) -> impl IntoElement {
                             app.skill_metadata_modal
                                 .with(|d| d.as_ref().map(|x| x.group.clone()).unwrap_or_default())
                         },
-                        "例如：开发工具、设计规范",
+                        app.raw("例如：开发工具、设计规范", "e.g. dev tools, design").to_string(),
                         move |v| {
                             app.skill_metadata_modal.update(|d| {
                                 if let Some(x) = d.as_mut() {
@@ -3503,7 +3466,7 @@ fn skill_metadata_modal(app: AppStore) -> impl IntoElement {
                             app.skill_metadata_modal
                                 .with(|d| d.as_ref().map(|x| x.note.clone()).unwrap_or_default())
                         },
-                        "添加个人使用备注…",
+                        app.raw("添加个人使用备注", "Add a personal note").to_string(),
                         move |v| {
                             app.skill_metadata_modal.update(|d| {
                                 if let Some(x) = d.as_mut() {
@@ -3563,7 +3526,7 @@ fn skill_add_tag_modal(app: AppStore) -> impl IntoElement {
                             app.skill_add_tag_modal
                                 .with(|d| d.as_ref().map(|x| x.tag.clone()).unwrap_or_default())
                         },
-                        "例如：frontend、review",
+                        app.raw("例如：frontend、review", "e.g. frontend, review").to_string(),
                         move |v| {
                             app.skill_add_tag_modal.update(|d| {
                                 if let Some(x) = d.as_mut() {

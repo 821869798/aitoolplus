@@ -37,10 +37,10 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
             view()
                 .w_full()
                 .px(px(12.0))
-                .py(px(10.0))
+                .py(px(12.0))
                 .flex_shrink_0()
                 .gap(px(8.0))
-                .rounded(px(10.0))
+                .rounded(px(12.0))
                 .bg(move || theme().card)
                 .border_1()
                 .border_color(move || theme().border)
@@ -120,8 +120,8 @@ pub fn render_session_detail(app: AppStore, meta: SessionMeta) -> View {
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .p(px(14.0))
-                .rounded(px(10.0))
+                .p(px(16.0))
+                .rounded(px(12.0))
                 .bg(move || theme().sidebar)
                 .border_1()
                 .border_color(move || theme().border)
@@ -213,10 +213,10 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
     }
     let chips: Vec<(FilterChip, &'static str, &'static str, &'static str)> = vec![
         (FilterChip::User, icons::USER_SVG, "用户", "User"),
-        (FilterChip::Assistant, icons::BOT_SVG, "助手", "Assistant"),
+        (FilterChip::Assistant, icons::CPU_SVG, "助手", "Assistant"),
         (FilterChip::Text, icons::FILE_TEXT_SVG, "正文", "Text"),
-        (FilterChip::Thinking, icons::SPARKLES_SVG, "思考", "Thinking"),
-        (FilterChip::Tool, icons::WAND_SVG, "工具", "Tool"),
+        (FilterChip::Thinking, icons::LAYERS_SVG, "思考", "Thinking"),
+        (FilterChip::Tool, icons::SLIDERS_SVG, "工具", "Tool"),
         (FilterChip::Bash, icons::TERMINAL_SVG, "命令", "Bash"),
     ];
 
@@ -271,7 +271,7 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
                             )
                         }
                     })
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(move || theme().muted_foreground),
                 )
                 .child(ui::badge(
@@ -288,11 +288,25 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
                     },
                     BadgeTone::Accent,
                 ))
-                .child((!ts.is_empty()).then(|| ui::badge(ts, BadgeTone::Neutral)))
-                .child((!project_dir.is_empty()).then(|| truncated_neutral_badge(project_dir))),
+                .child((!ts.is_empty()).then(|| {
+                    text(ts)
+                        .font_family(ui::mono_font_family())
+                        .text_size(px(11.0))
+                        .text_color(move || theme().muted_foreground)
+                        .number_of_lines(1)
+                }))
+                .child((!project_dir.is_empty()).then(|| {
+                    text(format!("· {project_dir}"))
+                        .max_w(px(260.0))
+                        .min_w(px(0.0))
+                        .font_family(ui::mono_font_family())
+                        .text_size(px(11.0))
+                        .text_color(move || theme().muted_foreground)
+                        .number_of_lines(1)
+                })),
         );
 
-    let mut bar = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+    let mut bar = view().flex_row().flex_wrap().items_center().gap(px(4.0));
     for (chip_kind, icon_svg, zh, en) in chips {
         let is_active = move || {
             app.with_settings(|s| match chip_kind {
@@ -316,12 +330,12 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
                     FilterChip::Bash => s.session_filters.command = !s.session_filters.command,
                 });
             })
-            .h(px(26.0))
-            .px(px(9.0))
+            .h(px(28.0))
+            .px(px(8.0))
             .flex_row()
             .items_center()
             .justify_center()
-            .gap(px(5.0))
+            .gap(px(4.0))
             .rounded(px(6.0))
             .cursor(Cursor::Pointer)
             .transition()
@@ -342,20 +356,20 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
                     nsh_core::element::AdaptiveColor::TRANSPARENT
                 }
             })
-            .style_when(!is_active(), |s| s.opacity(0.62))
+            .style_when(move || !is_active(), |s| s.opacity(0.62))
             .hover(|s| s.bg(ut::row_hover))
             .active(|s| s.scale(0.96))
             .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-            .child(icons::icon(icon_svg, 11.5, move || {
+            .child(icons::icon(icon_svg, 12.0, move || {
                 if is_active() {
-                    ut::accent_text()
+                    theme().foreground
                 } else {
                     theme().muted_foreground
                 }
             }))
             .child(
                 text(move || app.raw(zh, en))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(move || {
                         if is_active() {
@@ -369,31 +383,6 @@ fn role_filter_bar(app: AppStore, provider_id: String, ts: String, project_dir: 
     }
     row = row.child(bar);
     row
-}
-
-fn truncated_neutral_badge(label: String) -> View {
-    view()
-        .h(px(22.0))
-        .px(px(8.0))
-        .max_w(px(220.0))
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .bg(ut::row_hover)
-        .border_1()
-        .border_color(move || theme().border)
-        .overflow_hidden()
-        .child(
-            text(label)
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .line_height(ui::safe_line_height(11.0))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(move || theme().secondary)
-                .number_of_lines(1),
-        )
 }
 
 fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
@@ -418,7 +407,8 @@ fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
                     .gap(px(6.0))
                     .child((!ts.is_empty()).then(|| {
                         text(ts)
-                            .text_size(px(10.5))
+                            .font_family(ui::mono_font_family())
+                            .text_size(px(11.0))
                             .text_color(move || theme().muted_foreground)
                     }))
                     .child(
@@ -618,17 +608,18 @@ fn message_bubble(app: AppStore, msg_idx: usize, msg: SessionMessage) -> View {
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(icons::icon(icons::BOT_SVG, 13.0, || theme().primary))
+                .child(icons::icon(icons::CPU_SVG, 12.0, || theme().muted_foreground))
                 .child(
                     text(move || app.raw("助手", "Assistant"))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(move || theme().foreground),
                 )
                 .child(msg.model.map(|m| ui::badge(m, BadgeTone::Neutral)))
                 .child((!ts.is_empty()).then(|| {
                     text(ts)
-                        .text_size(px(10.5))
+                        .font_family(ui::mono_font_family())
+                        .text_size(px(11.0))
                         .text_color(move || theme().muted_foreground)
                 }))
                 .child(
@@ -659,7 +650,7 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
     let (icon_markup, label, accent_tone) = if is_thinking {
         let chars = block.text.as_deref().map(|s| s.chars().count()).unwrap_or(0);
         (
-            icons::SPARKLES_SVG,
+            icons::LAYERS_SVG,
             app.raw(
                 &format!("思考过程（{chars} 字）"),
                 &format!("Thinking Process ({chars} chars)"),
@@ -678,7 +669,7 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
         )
     } else {
         (
-            icons::WAND_SVG,
+            icons::SLIDERS_SVG,
             block
                 .tool_name
                 .clone()
@@ -723,7 +714,7 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
             view()
                 .w_full()
                 .h(px(32.0))
-                .px(px(10.0))
+                .px(px(12.0))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -742,8 +733,8 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
                         .h_full()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .rounded(px(5.0))
+                        .gap(px(8.0))
+                        .rounded(px(6.0))
                         .cursor(Cursor::Pointer)
                         .transition()
                         .duration(150.0)
@@ -757,15 +748,15 @@ fn semantic_block(app: AppStore, key: String, block: SessionMessageBlock) -> Vie
                                 } else {
                                     icons::CHEVRON_RIGHT_SVG
                                 },
-                                11.5,
+                                12.0,
                                 || theme().muted_foreground,
                             )
                         }))
-                        .child(icons::icon(icon_markup, 12.5, move || {
+                        .child(icons::icon(icon_markup, 12.0, move || {
                             if is_err {
                                 theme().destructive
                             } else {
-                                theme().primary
+                                theme().muted_foreground
                             }
                         }))
                         .child(ui::badge(

@@ -6,7 +6,7 @@
 
 use aitoolplus_core::settings::{BackupType, Language, ProxyMode, ThemeMode};
 use aitoolplus_core::updater::UpdateMirror;
-use nsh_base::{dialog, link, progress, theme};
+use nsh_base::{button, dialog, link, progress, theme};
 use nsh_core::element::ModalAnimation;
 use nsh_core::prelude::*;
 
@@ -31,7 +31,7 @@ pub fn render_settings_page(app: AppStore) -> View {
                 .px(px(24.0))
                 .pt(px(24.0))
                 .pb(px(64.0))
-                .gap(px(18.0))
+                .gap(px(20.0))
                 .child(dynamic(move || {
                     let _lang = app.language();
                     let has_update = app
@@ -217,7 +217,7 @@ fn general_tab(app: AppStore) -> View {
                         if app.with_settings(|s| s.proxy_mode != ProxyMode::Custom) {
                             return untracked(|| {
                                 view().child(
-                                    text(move || app.raw("当前未启用自定义代理地址。", "Custom proxy URL is disabled in the current mode."))
+                                    text(move || app.raw("当前未启用自定义代理地址", "Custom proxy URL is disabled in the current mode"))
                                         .text_size(px(12.0))
                                         .text_color(move || theme().muted_foreground),
                                 )
@@ -276,7 +276,7 @@ fn backup_tab(app: AppStore) -> View {
 
     view()
         .w_full()
-        .gap(px(14.0))
+        .gap(px(20.0))
         .child(
             view()
                 .w_full()
@@ -284,7 +284,7 @@ fn backup_tab(app: AppStore) -> View {
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     view()
                         .gap(px(2.0))
@@ -296,7 +296,7 @@ fn backup_tab(app: AppStore) -> View {
                         )
                         .child(
                             text(move || app.raw("选择本地快照、WebDAV 或 S3 兼容对象存储", "Manage local snapshots, WebDAV, or S3-compatible sync"))
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(move || theme().muted_foreground),
                         ),
                 )
@@ -411,7 +411,7 @@ fn local_backup_panel(app: AppStore) -> View {
                         .border_color(move || theme().border)
                         .child(icons::icon(icons::HARD_DRIVE_SVG, 15.0, || theme().muted_foreground))
                         .child(
-                            text(move || app.raw("暂无本地备份 — 点击右上角「立即备份」生成 zip 快照", "No local backups yet — click Backup Now to create a snapshot"))
+                            text(move || app.raw("暂无本地备份 — 点击右上角“立即备份”生成 zip 快照", "No local backups yet — click Backup Now to create a snapshot"))
                                 .text_size(px(12.0))
                                 .text_color(move || theme().muted_foreground),
                         )
@@ -459,8 +459,8 @@ fn local_backup_panel(app: AppStore) -> View {
                                                 app.confirm_modal.set(Some(ConfirmModal {
                                                     title: app.raw("恢复本地备份", "Restore Backup"),
                                                     message: app.raw(
-                                                        &format!("确定从快照「{name_restore}」恢复配置吗？当前未备份的修改将被覆盖。"),
-                                                        &format!("Restore configuration from \"{name_restore}\"? Unsaved changes will be overwritten."),
+                                                        &format!("确定从快照“{name_restore}”恢复配置吗？当前未备份的修改将被覆盖"),
+                                                        &format!("Restore configuration from \"{name_restore}\"? Unsaved changes will be overwritten"),
                                                     ),
                                                     action: ConfirmAction::RestoreBackup(path_restore.clone()),
                                                 }));
@@ -471,7 +471,7 @@ fn local_backup_panel(app: AppStore) -> View {
                                     .child(ui::app_icon_button(icons::TRASH_SVG, "Delete backup", true, move || {
                                         app.confirm_modal.set(Some(ConfirmModal {
                                             title: app.raw("删除备份", "Delete Backup"),
-                                            message: app.raw(&format!("确定要删除备份「{name_del}」吗？"), &format!("Delete backup \"{name_del}\"?")),
+                                            message: app.raw(&format!("确定要删除备份“{name_del}”吗？"), &format!("Delete backup \"{name_del}\"?")),
                                             action: ConfirmAction::DeleteBackupFile(path_del.clone()),
                                         }));
                                     })),
@@ -631,7 +631,7 @@ fn s3_panel(app: AppStore) -> View {
         .w_full()
         .gap(px(12.0))
         .child(ui::field_group(
-            move || app.raw("服务端点 (Endpoint)", "Endpoint"),
+            move || app.raw("服务端点（Endpoint）", "Endpoint"),
             ui::app_input(
                 move || app.s3_cfg.with(|c| c.endpoint.clone()),
                 "https://s3.amazonaws.com",
@@ -830,7 +830,7 @@ fn s3_panel(app: AppStore) -> View {
 fn data_import_tab(app: AppStore) -> View {
     view()
         .w_full()
-        .gap(px(18.0))
+        .gap(px(20.0))
         .child(ui::settings_card(
             app.raw("CC-Switch 数据迁移", "CC-Switch Data Migration"),
             Some(app.raw("从历史 CC-Switch SQLite 数据库导入供应商与用量记录", "Migrate providers and usage logs from a CC-Switch SQLite database")),
@@ -861,7 +861,7 @@ fn data_import_tab(app: AppStore) -> View {
                         move || app.raw("CC-Switch SQLite 数据库路径", "SQLite DB Path"),
                         ui::app_input(
                             move || app.cc_switch_path.get(),
-                            "C:\\Users\\...\\cc-switch.db",
+                            "C:\\Users\\…\\cc-switch.db",
                             move |v| app.cc_switch_path.set(v.to_owned()),
                         )
                         .on_submit(move |_: &str| app.run_cc_switch_import(false)),
@@ -1015,9 +1015,9 @@ fn about_tab(app: AppStore) -> View {
 
     view()
         .w_full()
-        .gap(px(18.0))
+        .gap(px(20.0))
         .child(
-            ui::card().gap(px(14.0)).child(
+            ui::card().gap(px(16.0)).child(
                 view()
                     .w_full()
                     .flex_row()
@@ -1045,15 +1045,15 @@ fn about_tab(app: AppStore) -> View {
                                             .gap(px(8.0))
                                             .child(
                                                 text("AI ToolPlus")
-                                                    .text_size(px(17.0))
+                                                    .text_size(px(16.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(move || theme().foreground),
                                             )
                                             .child(ui::badge(format!("v{} (NSH)", env!("CARGO_PKG_VERSION")), BadgeTone::Accent)),
                                     )
                                     .child(
-                                        text(move || app.raw("纯 Rust Native Shell (NSH) 原生桌面工作台", "Pure-Rust Native Shell (NSH) desktop workbench"))
-                                            .text_size(px(12.5))
+                                        text(move || app.raw("本地 AI 编程工具配置、会话与用量管理台", "Desktop workbench for AI coding CLI configs, sessions, and usage"))
+                                            .text_size(px(12.0))
                                             .text_color(move || theme().muted_foreground),
                                     ),
                             ),
@@ -1066,7 +1066,7 @@ fn about_tab(app: AppStore) -> View {
                             .gap(px(6.0))
                             .hover(|s| s.opacity(0.8))
                             .child(icons::icon(icons::GITHUB_SVG, 14.0, || theme().primary))
-                            .child(text("GitHub").text_size(px(12.5)).text_color(move || theme().primary)),
+                            .child(text("GitHub").text_size(px(12.0)).text_color(move || theme().primary)),
                     ),
             )
             .child(
@@ -1103,7 +1103,7 @@ fn about_tab(app: AppStore) -> View {
                 .child(
                     view().w_full().px(px(4.0)).child(
                         text(move || app.raw("软件更新", "Software Updates"))
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || theme().foreground),
                     ),
@@ -1484,10 +1484,12 @@ fn ai_agent_tab(app: AppStore) -> View {
                     ui::settings_row(
                         app.raw("安全与脱敏边界", "Security & Redaction"),
                         app.raw(
-                            "仅监听 127.0.0.1 回环 · 严格校验 Host/Origin · 读取响应与调用历史默认脱敏所有凭证",
-                            "Loopback 127.0.0.1 only · Host/Origin CSRF guards · Strict credential redaction on all reads & history",
+                            "仅监听 127.0.0.1 并校验 Host/Origin，读取响应与调用历史自动脱敏凭证",
+                            "Listens on 127.0.0.1 with Host/Origin checks; redacts credentials in reads and history",
                         ),
-                        ui::badge(app.raw("严格脱敏", "Redacted"), BadgeTone::Success),
+                        text(app.raw("仅回环 · 凭证脱敏", "Loopback · Redacted"))
+                            .text_size(px(12.0))
+                            .text_color(move || theme().muted_foreground),
                     ),
                 ];
 
@@ -1495,8 +1497,8 @@ fn ai_agent_tab(app: AppStore) -> View {
                     rows.push(
                         view()
                             .w_full()
-                            .px(px(14.0))
-                            .py(px(10.0))
+                            .px(px(16.0))
+                            .py(px(12.0))
                             .bg(ut::danger_subtle)
                             .child(
                                 text(err)
@@ -1509,7 +1511,7 @@ fn ai_agent_tab(app: AppStore) -> View {
 
                 let hist_label = if hist_count > 0 {
                     app.raw(
-                        &format!("调用历史 ({hist_count})"),
+                        &format!("调用历史（{hist_count}）"),
                         &format!("History ({hist_count})"),
                     )
                 } else {
@@ -1519,8 +1521,8 @@ fn ai_agent_tab(app: AppStore) -> View {
                 rows.push(
                     view()
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(10.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
                         .flex_row()
                         .flex_wrap()
                         .items_center()
@@ -1553,7 +1555,7 @@ fn ai_agent_tab(app: AppStore) -> View {
                             },
                         ))
                         .child(ui::app_button_icon(
-                            icons::COPY_SVG,
+                            icons::FILE_TEXT_SVG,
                             move || app.raw("复制 SKILL.md", "Copy SKILL.md"),
                             ButtonVariant::Secondary,
                             ButtonSize::Sm,
@@ -1578,10 +1580,10 @@ fn ai_agent_tab(app: AppStore) -> View {
                 );
 
                 ui::settings_card(
-                    app.raw("本地 AI HTTP API（免 MCP）", "Local AI HTTP API (No MCP)"),
+                    app.raw("本地 AI HTTP API", "Local AI HTTP API"),
                     Some(app.raw(
-                        "关闭时零线程、零端口、零内存开销；开启后允许本机 AI Agent 动态发现并操作 AI ToolPlus",
-                        "Zero threads, ports, or memory when off; lets local AI agents discover and operate AI ToolPlus",
+                        "关闭时不占用端口与后台资源；开启后允许本机 AI 工具发现并调用 AI ToolPlus",
+                        "Uses no ports or background resources when off; lets local AI agents inspect and manage AI ToolPlus",
                     )),
                     rows,
                 )
@@ -1606,7 +1608,7 @@ fn ai_agent_tab(app: AppStore) -> View {
                     let row_tid = format!("ai-skill-row-{}", t.id);
                     let install_tid = format!("ai-skill-install-{}", t.id);
                     let uninstall_tid = format!("ai-skill-uninstall-{}", t.id);
-                    let mut actions = view().flex_row().flex_shrink_0().items_center().gap(px(6.0));
+                    let mut actions = view().flex_row().flex_shrink_0().items_center().gap(px(8.0));
                     if can_install {
                         actions = actions.child(
                             ui::app_button(
@@ -1647,7 +1649,7 @@ fn ai_agent_tab(app: AppStore) -> View {
                         .flex_row()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             text(t.label.clone())
                                 .text_size(px(13.0))
@@ -1656,30 +1658,37 @@ fn ai_agent_tab(app: AppStore) -> View {
                                 .text_color(move || theme().foreground),
                         )
                         .child(t.recommended.then(|| ui::badge(app.raw("推荐", "Recommended"), BadgeTone::Accent)))
-                        .child(t.detected.then(|| ui::badge(app.raw("已检测到", "Detected"), BadgeTone::Neutral)))
                         .child(skill_state_badge(app, &t.state));
+
+                    let meta_line = if t.detected {
+                        app.raw(
+                            &format!("已检测到 · {} · {}", t.display_path, t.message),
+                            &format!("Detected · {} · {}", t.display_path, t.message),
+                        )
+                    } else {
+                        SharedString::from(format!("{} · {}", t.display_path, t.message))
+                    };
 
                     let row = view()
                         .test_id(&row_tid)
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
                         .flex_row()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.0))
-                        .style_when(t.recommended, |s| s.bg(ut::accent_subtle))
+                        .gap(px(12.0))
                         .child(
                             view()
                                 .flex_1()
                                 .min_w(px(220.0))
-                                .gap(px(3.0))
+                                .gap(px(4.0))
                                 .child(title_row)
                                 .child(
-                                    text(format!("{} · {}", t.display_path, t.message))
-                                        .text_size(px(11.5))
-                                        .line_height(ui::safe_line_height(11.5))
+                                    text(meta_line)
+                                        .text_size(px(12.0))
+                                        .line_height(ui::safe_line_height(12.0))
                                         .text_color(move || theme().muted_foreground)
                                         .number_of_lines(1),
                                 ),
@@ -1692,13 +1701,13 @@ fn ai_agent_tab(app: AppStore) -> View {
                 rows.push(
                     view()
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
                         .gap(px(8.0))
                         .child(
                             text(move || app.raw("自定义目录安装", "Install to Custom Directory"))
-                                .text_size(px(12.5))
-                                .line_height(ui::safe_line_height(12.5))
+                                .text_size(px(13.0))
+                                .line_height(ui::safe_line_height(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme().foreground),
                         )
@@ -1712,7 +1721,7 @@ fn ai_agent_tab(app: AppStore) -> View {
                                 .child(
                                     ui::app_input(
                                         move || app.agent_api_custom_skill_dir.get(),
-                                        app.raw("输入或选择 skills 目录（自动创建 aitoolplus 子目录）", "Enter or browse skills dir").to_string(),
+                                        app.raw("输入或选择 skills 目录", "Enter or browse skills directory").to_string(),
                                         move |v| app.agent_api_custom_skill_dir.set(v.to_owned()),
                                     )
                                     .flex_1()
@@ -1748,8 +1757,8 @@ fn ai_agent_tab(app: AppStore) -> View {
                 ui::settings_card(
                     app.raw("AI Skill 托管安装", "Managed AI Skill"),
                     Some(app.raw(
-                        "安装极简的 SKILL.md 发现入口（不硬编码端口与全量参数），通过 .aitoolplus-skill 标记安全防覆盖",
-                        "Installs a thin SKILL.md discovery entry with .aitoolplus-skill marker to avoid overwriting user files",
+                        "在本地 Agent 的技能目录写入 SKILL.md，并附带托管标记以防覆盖用户文件",
+                        "Writes SKILL.md into local agent skill directories with a managed marker to avoid overwriting user files",
                     )),
                     rows,
                 )
@@ -1854,9 +1863,9 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                 .bg(ut::modal_backdrop)
                 .items_center()
                 .justify_center()
-                .pt(px(40.0))
-                .px(px(28.0))
-                .pb(px(28.0))
+                .pt(px(48.0))
+                .px(px(32.0))
+                .pb(px(32.0))
                 .child(
                     view()
                         .absolute()
@@ -1893,7 +1902,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                     text(move || {
                                         let count = app.agent_api_status.with(|s| s.history_count);
                                         app.raw(
-                                            &format!("API 请求历史 ({count}/100)"),
+                                            &format!("API 请求历史（{count}/100）"),
                                             &format!("API Request History ({count}/100)"),
                                         )
                                     })
@@ -1913,8 +1922,8 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                 .w_full()
                                 .min_w(px(0.0))
                                 .min_h(px(0.0))
-                                .px(px(18.0))
-                                .py(px(14.0))
+                                .px(px(20.0))
+                                .py(px(16.0))
                                 .gap(px(12.0))
                                 .child(dynamic(move || {
                                     let _seq = app.agent_api_status.with(|s| s.history_seq);
@@ -1990,7 +1999,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                         // Left list panel
                                         let left_pane = view()
                                             .test_id("ai-api-history-list")
-                                            .w(px(290.0))
+                                            .w(px(288.0))
                                             .flex_shrink_0()
                                             .h_full()
                                             .rounded(px(10.0))
@@ -2005,7 +2014,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                     .items_center()
                                                     .justify_center()
                                                     .px(px(20.0))
-                                                    .gap(px(6.0))
+                                                    .gap(px(8.0))
                                                     .child(
                                                         text(move || app.raw("暂无调用记录", "No API requests yet"))
                                                             .text_size(px(13.0))
@@ -2016,16 +2025,16 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                     .child(
                                                         text(move || {
                                                             app.raw(
-                                                                "启用本地 AI HTTP API 后，所有发现、查询与修改调用会实时显示在这里。",
-                                                                "Enable the Local AI API and calls will appear here live.",
+                                                                "启用本地 AI HTTP API 后，发现、查询与修改调用会实时显示在这里",
+                                                                "Enable the Local AI API and calls will appear here live",
                                                             )
                                                         })
-                                                        .text_size(px(11.5))
-                                                        .line_height(ui::safe_line_height(11.5))
+                                                        .text_size(px(12.0))
+                                                        .line_height(ui::safe_line_height(12.0))
                                                         .text_color(move || theme().muted_foreground),
                                                     )
                                             } else {
-                                                let mut list_col = view().w_full().p(px(6.0)).gap(px(6.0));
+                                                let mut list_col = view().w_full().p(px(4.0)).gap(px(4.0));
                                                 for (idx, entry) in entries.iter().enumerate() {
                                                     let item_tid = format!("ai-api-history-item-{idx}");
                                                     let rid = entry.request_id.clone();
@@ -2041,13 +2050,16 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                     };
                                                     let rid_sel = rid.clone();
                                                     list_col = list_col.child(
-                                                        view()
+                                                        button()
                                                             .test_id(&item_tid)
+                                                            .selected(move || is_selected)
                                                             .w_full()
-                                                            .px(px(10.0))
+                                                            .px(px(12.0))
                                                             .py(px(8.0))
                                                             .gap(px(4.0))
-                                                            .rounded(px(8.0))
+                                                            .flex_col()
+                                                            .items_start()
+                                                            .rounded(px(6.0))
                                                             .border_1()
                                                             .border_color(move || if is_selected {
                                                                 ut::accent_border()
@@ -2059,6 +2071,17 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                             } else {
                                                                 theme().card
                                                             })
+                                                            .transition()
+                                                            .duration(150.0)
+                                                            .ease_out()
+                                                            .hover(move |s| {
+                                                                s.bg(move || if is_selected {
+                                                                    ut::accent_subtle()
+                                                                } else {
+                                                                    ut::row_hover()
+                                                                })
+                                                            })
+                                                            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                                                             .cursor(Cursor::Pointer)
                                                             .on_press(move || selected_req_id.set(Some(rid_sel.clone())))
                                                             .child(
@@ -2075,6 +2098,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                     .child(
                                                                         text(entry.method.clone())
                                                                             .flex_shrink_0()
+                                                                            .font_family(ui::mono_font_family())
                                                                             .text_size(px(11.0))
                                                                             .line_height(ui::safe_line_height(11.0))
                                                                             .font_weight(FontWeight::SEMIBOLD)
@@ -2084,8 +2108,8 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                         text(title)
                                                                             .flex_1()
                                                                             .min_w(px(0.0))
-                                                                            .text_size(px(12.5))
-                                                                            .line_height(ui::safe_line_height(12.5))
+                                                                            .text_size(px(12.0))
+                                                                            .line_height(ui::safe_line_height(12.0))
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .text_color(move || theme().foreground)
                                                                             .number_of_lines(1),
@@ -2093,8 +2117,9 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                             )
                                                             .child(
                                                                 text(subtitle)
-                                                                    .text_size(px(10.5))
-                                                                    .line_height(ui::safe_line_height(10.5))
+                                                                    .font_family(ui::mono_font_family())
+                                                                    .text_size(px(11.0))
+                                                                    .line_height(ui::safe_line_height(11.0))
                                                                     .text_color(move || theme().muted_foreground)
                                                                     .number_of_lines(1),
                                                             ),
@@ -2112,7 +2137,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                             .flex_1()
                                             .min_w(px(0.0))
                                             .h_full()
-                                            .gap(px(10.0))
+                                            .gap(px(12.0))
                                             .child(match selected {
                                                 None => view()
                                                     .w_full()
@@ -2131,8 +2156,8 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                 "Select a request to inspect details",
                                                             )
                                                         })
-                                                        .text_size(px(12.5))
-                                                        .line_height(ui::safe_line_height(12.5))
+                                                        .text_size(px(12.0))
+                                                        .line_height(ui::safe_line_height(12.0))
                                                         .text_color(move || theme().muted_foreground),
                                                     ),
                                                 Some(item) => {
@@ -2213,8 +2238,9 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                     app.raw("时间", "Time"),
                                                                     view().child(
                                                                         text(full_time)
-                                                                            .text_size(px(11.5))
-                                                                            .line_height(ui::safe_line_height(11.5))
+                                                                            .font_family(ui::mono_font_family())
+                                                                            .text_size(px(12.0))
+                                                                            .line_height(ui::safe_line_height(12.0))
                                                                             .text_color(move || theme().secondary)
                                                                             .number_of_lines(1),
                                                                     ),
@@ -2239,9 +2265,10 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                     48.0,
                                                                 ))
                                                                 .child(history_meta_pair(
-                                                                    SharedString::from("RequestId"),
+                                                                    app.raw("请求 ID", "Request ID"),
                                                                     view().child(
                                                                         text(rid_str)
+                                                                            .font_family(ui::mono_font_family())
                                                                             .text_size(px(11.0))
                                                                             .line_height(ui::safe_line_height(11.0))
                                                                             .text_color(move || theme().muted_foreground)
@@ -2300,21 +2327,22 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                                     text(move || match detail_tab.get() {
                                                                         HistoryDetailTab::Response => {
                                                                             if resp_detail.trim().is_empty() {
-                                                                                app.raw("(空响应体)", "(empty response body)").to_string()
+                                                                                app.raw("（空响应体）", "(empty response body)").to_string()
                                                                             } else {
                                                                                 resp_detail.clone()
                                                                             }
                                                                         }
                                                                         HistoryDetailTab::Request => {
                                                                             if req_detail.trim().is_empty() {
-                                                                                app.raw("(空请求体)", "(empty request body)").to_string()
+                                                                                app.raw("（空请求体）", "(empty request body)").to_string()
                                                                             } else {
                                                                                 req_detail.clone()
                                                                             }
                                                                         }
                                                                     })
-                                                                    .text_size(px(11.5))
-                                                                    .line_height(px(17.0))
+                                                                    .font_family(ui::mono_font_family())
+                                                                    .text_size(px(12.0))
+                                                                    .line_height(px(18.0))
                                                                     .text_color(move || theme().foreground),
                                                                 ),
                                                             ),
@@ -2324,7 +2352,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                                         .w_full()
                                                         .flex_1()
                                                         .min_h(px(0.0))
-                                                        .gap(px(10.0))
+                                                        .gap(px(12.0))
                                                         .child(meta_card)
                                                         .child(inspector)
                                                 }
@@ -2332,12 +2360,12 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
 
                                         view()
                                             .w_full()
-                                            .gap(px(10.0))
+                                            .gap(px(12.0))
                                             .child(toolbar)
                                             .child(
                                                 view()
                                                     .w_full()
-                                                    .h(px(430.0))
+                                                    .h(px(432.0))
                                                     .flex_row()
                                                     .gap(px(12.0))
                                                     .child(left_pane)
@@ -2351,7 +2379,7 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                         .child(
                             view()
                                 .w_full()
-                                .h(px(54.0))
+                                .h(px(52.0))
                                 .px(px(20.0))
                                 .flex_shrink_0()
                                 .flex_row()
@@ -2362,8 +2390,8 @@ pub fn ai_agent_history_modal_overlay(app: AppStore) -> impl IntoElement {
                                 .child(
                                     ui::app_button(
                                         move || app.raw("关闭", "Close"),
-                                        ButtonVariant::Primary,
-                                        ButtonSize::Sm,
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Md,
                                         close,
                                     )
                                     .test_id("ai-api-history-close"),

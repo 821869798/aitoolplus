@@ -246,15 +246,15 @@ pub fn pi_other_settings_section(app: AppStore) -> View {
             360.0,
             move |v| app.pi_other_json.set(v.to_owned()),
         )
-        .font_family("Consolas"))
+        .font_family(ui::mono_font_family()))
         .child(
             text(move || {
                 app.raw(
-                    "注：packages 字段由「扩展管理」标签页独立维护，保存时自动保留。",
-                    "Note: The packages field is managed separately in the Extensions tab and preserved automatically.",
+                    "注：packages 字段由“扩展管理”标签页独立维护，保存时自动保留",
+                    "Note: The packages field is managed separately in the Extensions tab and preserved automatically",
                 )
             })
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(move || theme().muted_foreground),
         )
 }
@@ -287,43 +287,45 @@ fn builtin_pi_extensions_section(app: AppStore) -> impl IntoElement {
                     None => format!("v{}", item.bundled_version),
                 };
                 col = col.child(
-                    ui::card().p(px(13.0)).child(
+                    ui::card().p(px(12.0)).child(
                         view()
                             .w_full()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .child(
                                 view()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .gap(px(3.0))
+                                    .gap(px(4.0))
                                     .child(
                                         view()
                                             .flex_row()
                                             .flex_wrap()
                                             .items_center()
-                                            .gap(px(6.0))
+                                            .gap(px(8.0))
                                             .child(
                                                 text(title)
-                                                    .text_size(px(13.5))
+                                                    .text_size(px(13.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(move || theme().foreground),
                                             )
                                             .child(ui::badge(move || app.raw("内置", "Built-in"), BadgeTone::Accent))
-                                            .child(ui::badge(
-                                                ver_text,
-                                                if item.update_available { BadgeTone::Warning } else { BadgeTone::Neutral },
-                                            ))
-                                            .child(ui::badge(
-                                                if is_on { app.raw("已启用", "Enabled") } else { app.raw("已停用", "Disabled") },
-                                                if is_on { BadgeTone::Success } else { BadgeTone::Neutral },
-                                            )),
+                                            .child(if item.update_available {
+                                                ui::badge(ver_text, BadgeTone::Warning)
+                                            } else {
+                                                view().child(
+                                                    text(ver_text)
+                                                        .font_family(ui::mono_font_family())
+                                                        .text_size(px(11.0))
+                                                        .text_color(move || theme().muted_foreground),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         text(desc)
-                                            .text_size(px(11.5))
+                                            .text_size(px(12.0))
                                             .text_color(move || theme().muted_foreground)
                                             .number_of_lines(2),
                                     ),
@@ -860,7 +862,7 @@ fn addon_kind_card(app: AppStore, kind: AddonKind, title: &'static str) -> View 
             150.0,
             move |v| draft_json.set(v.to_owned()),
         )
-        .font_family("Consolas"))
+        .font_family(ui::mono_font_family()))
         .child(
             view()
                 .w_full()

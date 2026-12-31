@@ -61,7 +61,7 @@ fn usage_hero(app: AppStore) -> View {
             })
             .flex_1()
             .min_w(px(140.0))
-            .h(px(78.0))
+            .h(px(80.0))
             .relative()
             .px(px(16.0))
             .pt(px(12.0))
@@ -109,13 +109,14 @@ fn usage_hero(app: AppStore) -> View {
                     )
                     .child(info_tip.map(|tip| {
                         ui::with_tooltip(
-                            icons::icon(icons::INFO_SVG, 12.5, || theme().muted_foreground),
+                            icons::icon(icons::INFO_SVG, 12.0, || theme().muted_foreground),
                             tip,
                         )
                     })),
             )
             .child(
                 text(value)
+                    .font_family(ui::mono_font_family())
                     .text_size(px(22.0))
                     .line_height(ui::safe_line_height(22.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -138,8 +139,8 @@ fn usage_hero(app: AppStore) -> View {
             .flex_1()
             .min_w(px(140.0))
             .px(px(16.0))
-            .py(px(10.0))
-            .gap(px(3.0))
+            .py(px(12.0))
+            .gap(px(4.0))
             .style_when(move || has_left_border, |s| {
                 s.border_l_1().border_color(move || theme().border)
             })
@@ -153,8 +154,9 @@ fn usage_hero(app: AppStore) -> View {
             )
             .child(
                 text(value)
-                    .text_size(px(14.5))
-                    .line_height(ui::safe_line_height(14.5))
+                    .font_family(ui::mono_font_family())
+                    .text_size(px(14.0))
+                    .line_height(ui::safe_line_height(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().secondary)
                     .number_of_lines(1),
@@ -294,7 +296,7 @@ fn usage_hero(app: AppStore) -> View {
                                     false,
                                 ))
                                 .child(sub_metric(
-                                    app.raw("输出 Tokens", "Output"),
+                                    app.raw("输出 Tokens", "Output Tokens"),
                                     SharedString::from(out_t.clone()),
                                     SharedString::from(out_tip.clone()),
                                     true,
@@ -369,10 +371,10 @@ fn usage_trend_chart(app: AppStore) -> View {
     view()
         .w_full()
         .min_w(px(0.0))
-        .px(px(18.0))
+        .px(px(16.0))
         .pt(px(20.0))
-        .pb(px(14.0))
-        .gap(px(10.0))
+        .pb(px(16.0))
+        .gap(px(12.0))
         .child(
             view()
                 .w_full()
@@ -380,45 +382,18 @@ fn usage_trend_chart(app: AppStore) -> View {
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            text(move || {
-                                let r = range_label(app, app.usage_range.get());
-                                app.raw(
-                                    &format!("{r} 使用趋势"),
-                                    &format!("{r} Usage Trends"),
-                                )
-                            })
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
+                    text(move || {
+                        let r = range_label(app, app.usage_range.get());
+                        app.raw(
+                            &format!("{r} 使用趋势"),
+                            &format!("{r} Usage Trends"),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(5.0))
-                                .px(px(7.0))
-                                .h(px(20.0))
-                                .rounded(px(5.0))
-                                .bg(ut::row_hover)
-                                .child(view().size(px(7.5)).rounded(px(2.0)).bg(ut::chart_usage))
-                                .child(
-                                    text(move || match app.usage_chart_metric.get() {
-                                        UsageChartMetric::Tokens => SharedString::from("Tokens"),
-                                        UsageChartMetric::Requests => app.raw("请求数", "Requests"),
-                                        UsageChartMetric::Cost => app.raw("成本", "Cost"),
-                                        UsageChartMetric::HitRate => app.raw("缓存命中率", "Cache Hit Rate"),
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(move || theme().secondary),
-                                ),
-                        ),
+                    })
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground),
                 )
                 .child(ui::segmented_tabs(
                     "usage-type",
@@ -446,12 +421,12 @@ fn usage_trend_chart(app: AppStore) -> View {
                         .py(px(28.0))
                         .items_center()
                         .justify_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(icons::icon(icons::BAR_CHART_SVG, 22.0, || theme().muted_foreground))
                         .child(
                             text(move || {
                                 app.raw(
-                                    "暂无趋势数据 — 点击「同步」按钮导入记录",
+                                    "暂无趋势数据 — 点击“同步”按钮导入记录",
                                     "No trend data yet — click Sync to import logs",
                                 )
                             })

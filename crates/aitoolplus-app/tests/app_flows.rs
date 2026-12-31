@@ -742,10 +742,10 @@ fn usage_page_seeded_plot_ranges_and_subtabs() {
     app.press("id:usage-settings-btn").unwrap();
     app.wait_for("id:usage-settings-drawer").unwrap();
     app.press("id:usage-currency-select").unwrap();
-    app.wait_for("text:人民币 (CNY)")
+    app.wait_for("text:人民币（CNY）")
         .or_else(|_| app.wait_for("text:Chinese Yuan (CNY)"))
         .unwrap();
-    app.press("text:人民币 (CNY)")
+    app.press("text:人民币（CNY）")
         .or_else(|_| app.press("text:Chinese Yuan (CNY)"))
         .unwrap();
     app.press("text:完成")
@@ -2561,7 +2561,7 @@ fn gateway_settings_retryable_status_and_failover_reorder() {
     assert_no_horizontal_overflow(&app, 1180.0, "gw-requests-table");
     app.press("text:查看详情").unwrap();
     app.wait_for("id:gw-request-detail-dialog").unwrap();
-    app.wait_for("text:首字 35 ms").unwrap();
+    app.wait_for("text:420 ms（首字 35 ms）").unwrap();
     app.wait_for("text:已故障转移").unwrap();
     app.press("text:关闭").unwrap();
     app.wait_for_gone("id:gw-request-detail-dialog", Duration::from_secs(3))
@@ -3212,7 +3212,7 @@ fn settings_ai_agent_tab_and_api_toggle() {
     app.press("id:settings-tab-4").unwrap();
 
     app.wait_for("id:ai-api-toggle").unwrap();
-    app.wait_for("text:本地 AI HTTP API（免 MCP）").unwrap();
+    app.wait_for("text:本地 AI HTTP API").unwrap();
     assert!(!aitoolplus_app::agent_api::is_server_running(), "AI API must default to OFF");
     assert_no_horizontal_overflow(&app, 1180.0, "settings-ai-agent-off");
 

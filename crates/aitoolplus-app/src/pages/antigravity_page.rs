@@ -35,9 +35,9 @@ pub fn render_antigravity_page(app: AppStore) -> View {
                         .max_w(px(1120.0))
                         .min_w(px(0.0))
                         .px(px(20.0))
-                        .pt(px(14.0))
+                        .pt(px(16.0))
                         .pb(px(28.0))
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .child(header_tabs(app))
                         .child(dynamic(move || {
                             let tab = app.ag_tab.get();
@@ -137,7 +137,7 @@ fn accounts_section(app: AppStore) -> View {
                         move || app.raw("暂无 Antigravity 账号", "No Antigravity accounts"),
                         move || {
                             app.raw(
-                                "点击「添加账号」通过 OAuth 授权、Refresh Token 或从数据库导入",
+                                "点击“添加账号”通过 OAuth 授权、Refresh Token 或从数据库导入",
                                 "Click Add Account to sign in via OAuth, paste Refresh Tokens, or import from local DB",
                             )
                         },
@@ -152,7 +152,7 @@ fn accounts_section(app: AppStore) -> View {
                         move || app.raw("暂无 Antigravity 账号", "No Antigravity accounts"),
                         move || {
                             app.raw(
-                                "点击「添加账号」通过 OAuth 授权、Refresh Token 或从数据库导入",
+                                "点击“添加账号”通过 OAuth 授权、Refresh Token 或从数据库导入",
                                 "Click Add Account to sign in via OAuth, paste Refresh Tokens, or import from local DB",
                             )
                         },
@@ -206,7 +206,7 @@ fn accounts_section(app: AppStore) -> View {
                         is_busy,
                     ));
                 }
-                ui::drag_reorder_list(cards, 7.0, 102.0, can_drag, move |from, to| {
+                ui::drag_reorder_list(cards, 8.0, 102.0, can_drag, move |from, to| {
                     app.reorder_antigravity_account(from, to);
                 })
             })
@@ -300,11 +300,11 @@ fn accounts_toolbar(app: AppStore) -> View {
                             });
                         })
                         .h(px(28.0))
-                        .px(px(9.0))
+                        .px(px(8.0))
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap(px(5.0))
+                        .gap(px(4.0))
                         .rounded(px(8.0))
                         .cursor(Cursor::Pointer)
                         .transition()
@@ -361,13 +361,13 @@ fn accounts_toolbar(app: AppStore) -> View {
                                     )
                                 });
                                 if on {
-                                    app.raw(&format!("自动刷新: {mins} 分钟"), &format!("Auto: {mins}m"))
+                                    app.raw(&format!("自动刷新：{mins} 分钟"), &format!("Auto: {mins}m"))
                                 } else {
-                                    app.raw("自动刷新: 关", "Auto: Off")
+                                    app.raw("自动刷新：关", "Auto: Off")
                                 }
                             })
-                            .text_size(px(11.5))
-                            .line_height(ui::safe_line_height(11.5))
+                            .text_size(px(12.0))
+                            .line_height(ui::safe_line_height(12.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if auto_on() {
@@ -383,11 +383,11 @@ fn accounts_toolbar(app: AppStore) -> View {
                         .selected(lock_on)
                         .on_press(move || app.toggle_antigravity_cli_lock())
                         .h(px(28.0))
-                        .px(px(9.0))
+                        .px(px(8.0))
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap(px(5.0))
+                        .gap(px(4.0))
                         .rounded(px(8.0))
                         .cursor(Cursor::Pointer)
                         .transition()
@@ -438,13 +438,13 @@ fn accounts_toolbar(app: AppStore) -> View {
                         .child(
                             text(move || {
                                 if lock_on() {
-                                    app.raw("CLI 锁定: 开", "CLI Lock: ON")
+                                    app.raw("CLI 锁定：开", "CLI Lock: On")
                                 } else {
-                                    app.raw("CLI 锁定: 关", "CLI Lock: OFF")
+                                    app.raw("CLI 锁定：关", "CLI Lock: Off")
                                 }
                             })
-                            .text_size(px(11.5))
-                            .line_height(ui::safe_line_height(11.5))
+                            .text_size(px(12.0))
+                            .line_height(ui::safe_line_height(12.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(move || {
                                 if lock_on() {
@@ -456,7 +456,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                         ),
                 ),
         )
-        // Right cluster: Tier filter pills with boxed search-filtered counts + 260px Search
+        // Right cluster: Tier filter pills with quiet mono counts + 260px Search
         .child(
             view()
                 .flex_row()
@@ -469,7 +469,7 @@ fn accounts_toolbar(app: AppStore) -> View {
                         Some("ag-search"),
                         32.0,
                         move || app.ag_search.get(),
-                        move || app.raw("搜索账号（邮箱、备注）…", "Search accounts (email, label)…").to_string(),
+                        move || app.raw("搜索账号", "Search accounts").to_string(),
                         move |v| app.ag_search.set(v.to_owned()),
                         move || app.ag_search.set(String::new()),
                         None,
@@ -480,13 +480,13 @@ fn accounts_toolbar(app: AppStore) -> View {
 }
 
 fn tier_filter_bar(app: AppStore) -> impl IntoElement {
-    // STRICT ORDER: 全部 | PRO | PLUS | ULTRA | FREE
+    // STRICT ORDER: 全部 | Pro | Plus | Ultra | Free
     let items: [(AntigravityTierFilter, &'static str); 5] = [
         (AntigravityTierFilter::All, "All"),
-        (AntigravityTierFilter::Pro, "PRO"),
-        (AntigravityTierFilter::Plus, "PLUS"),
-        (AntigravityTierFilter::Ultra, "ULTRA"),
-        (AntigravityTierFilter::Free, "FREE"),
+        (AntigravityTierFilter::Pro, "Pro"),
+        (AntigravityTierFilter::Plus, "Plus"),
+        (AntigravityTierFilter::Ultra, "Ultra"),
+        (AntigravityTierFilter::Free, "Free"),
     ];
 
     let mut bar = view()
@@ -520,13 +520,13 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                 .test_id(&format!("ag-tier-tab-{idx}"))
                 .selected(is_on)
                 .on_press(move || app.ag_tier_filter.set(val))
-                .h(px(25.0))
+                .h(px(24.0))
                 .px(px(8.0))
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .gap(px(5.0))
+                .gap(px(4.0))
                 .rounded(px(6.0))
                 .cursor(Cursor::Pointer)
                 .transition()
@@ -539,7 +539,7 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                         nsh_core::element::AdaptiveColor::TRANSPARENT
                     }
                 })
-                .style_when(is_on(), |s| s.shadow_xs())
+                .style_when(is_on, |s| s.shadow_xs())
                 .hover(move |s| {
                     s.bg(move || {
                         if is_on() {
@@ -578,28 +578,18 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
                     }),
                 )
                 .child(
-                    view()
-                        .h(px(17.0))
-                        .min_w(px(18.0))
-                        .px(px(4.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .bg(ut::row_hover)
-                        .child(
-                            text(move || format!("{}", count_fn()))
-                                .text_size(px(10.0))
-                                .line_height(ui::safe_line_height(10.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(move || {
-                                    if is_on() {
-                                        theme().foreground
-                                    } else {
-                                        theme().muted_foreground
-                                    }
-                                }),
-                        ),
+                    text(move || format!("{}", count_fn()))
+                        .font_family(ui::mono_font_family())
+                        .text_size(px(11.0))
+                        .line_height(ui::safe_line_height(11.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(move || {
+                            if is_on() {
+                                theme().secondary
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
                 ),
         );
     }
@@ -608,34 +598,39 @@ fn tier_filter_bar(app: AppStore) -> impl IntoElement {
 
 fn solid_tier_badge(tier: &str) -> View {
     let up = tier.to_uppercase();
-    let (icon_svg, label, bg, fg): (&'static str, &'static str, fn() -> nsh_core::element::AdaptiveColor, fn() -> nsh_core::element::AdaptiveColor) =
-        if up.contains("ULTRA") {
-            (icons::STAR_FILL_SVG, "ULTRA", ut::ag_ultra, || theme().primary_foreground)
-        } else if up.contains("ENTERPRISE") {
-            (icons::BUILDING_SVG, "ENTERPRISE", ut::ag_enterprise, || theme().primary_foreground)
-        } else if up.contains("PRO") {
-            (icons::DIAMOND_FILL_SVG, "PRO", ut::ag_pro, || theme().primary_foreground)
-        } else if up.contains("PLUS") {
-            (icons::SPARKLES_SVG, "PLUS", ut::ag_plus, ut::ag_plus_fg)
-        } else {
-            (icons::CIRCLE_DOT_SVG, "FREE", ut::row_hover, || theme().secondary)
-        };
+    let (label, bg, fg, is_free): (
+        &'static str,
+        fn() -> nsh_core::element::AdaptiveColor,
+        fn() -> nsh_core::element::AdaptiveColor,
+        bool,
+    ) = if up.contains("ULTRA") {
+        ("Ultra", ut::ag_ultra_subtle, ut::ag_ultra, false)
+    } else if up.contains("ENTERPRISE") {
+        ("Enterprise", ut::ag_enterprise_subtle, ut::ag_enterprise, false)
+    } else if up.contains("PRO") {
+        ("Pro", ut::ag_pro_subtle, ut::ag_pro, false)
+    } else if up.contains("PLUS") {
+        ("Plus", ut::ag_plus_subtle, ut::ag_plus, false)
+    } else {
+        ("Free", ut::row_hover, || theme().secondary, true)
+    };
     view()
         .h(px(20.0))
-        .px(px(7.0))
+        .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(4.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .bg(bg)
-        .child(icons::icon(icon_svg, 10.5, fg))
+        .style_when(is_free, |s| {
+            s.border_1().border_color(move || theme().border)
+        })
         .child(
             text(label)
-                .text_size(px(10.0))
-                .line_height(ui::safe_line_height(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.0))
+                .line_height(ui::safe_line_height(11.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .number_of_lines(1),
         )
@@ -650,17 +645,17 @@ fn capability_badges(acc: &AntigravityAccount) -> Vec<View> {
             out.push(
                 view()
                     .h(px(20.0))
-                    .px(px(6.0))
+                    .px(px(8.0))
                     .flex_row()
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .rounded(px(5.0))
+                    .rounded(px(6.0))
                     .bg(ut::ag_ultra_subtle)
                     .child(
                         text(lbl.clone())
-                            .text_size(px(10.0))
-                            .line_height(ui::safe_line_height(10.0))
+                            .text_size(px(11.0))
+                            .line_height(ui::safe_line_height(11.0))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(ut::ag_ultra)
                             .number_of_lines(1),
@@ -677,17 +672,17 @@ fn capability_badges(acc: &AntigravityAccount) -> Vec<View> {
         out.push(
             view()
                 .h(px(20.0))
-                .px(px(6.0))
+                .px(px(8.0))
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .bg(ut::warning_subtle)
                 .child(
                     text(lbl)
-                        .text_size(px(10.0))
-                        .line_height(ui::safe_line_height(10.0))
+                        .text_size(px(11.0))
+                        .line_height(ui::safe_line_height(11.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(ut::warning)
                         .number_of_lines(1),
@@ -704,19 +699,19 @@ fn active_client_badge(
 ) -> View {
     view()
         .h(px(20.0))
-        .px(px(6.0))
+        .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .gap(px(4.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .bg(bg)
-        .child(view().size(px(5.0)).rounded_full().bg(fg))
+        .child(view().size(px(6.0)).rounded_full().bg(fg))
         .child(
             text(label)
-                .text_size(px(10.0))
-                .line_height(ui::safe_line_height(10.0))
+                .text_size(px(11.0))
+                .line_height(ui::safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(fg)
                 .number_of_lines(1),
@@ -756,7 +751,7 @@ fn icon_box_btn(
         .accessibility_label(tooltip.clone())
         .tooltip(ui::app_tooltip(tooltip))
         .on_press(on_press)
-        .size(px(25.0))
+        .size(px(28.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -790,7 +785,7 @@ fn icon_box_btn(
             }
         })
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(icons::icon(icon_markup, 13.0, fg))
+        .child(icons::icon(icon_markup, 14.0, fg))
 }
 
 fn icon_box_btn_loading(
@@ -813,7 +808,7 @@ fn icon_box_btn_loading(
         .tooltip(ui::app_tooltip(tip))
         .disabled(loading)
         .on_press(on_press)
-        .size(px(25.0))
+        .size(px(28.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -850,9 +845,9 @@ fn icon_box_btn_loading(
         .disabled_style(|s| s.opacity(0.45))
         .child(dynamic(move || {
             if loading() {
-                icons::spinner(13.0, fg).into_element()
+                icons::spinner(14.0, fg).into_element()
             } else {
-                icons::icon(icon_markup, 13.0, fg).into_element()
+                icons::icon(icon_markup, 14.0, fg).into_element()
             }
         }))
 }
@@ -941,9 +936,6 @@ fn account_card(
     }
 
     row1_left = row1_left
-        .child(is_classic.then(|| active_client_badge("APP", ut::ag_app_subtle, ut::ag_app)))
-        .child(is_ide.then(|| active_client_badge("IDE", ut::ag_ide_subtle, ut::ag_ide)))
-        .child(is_agy.then(|| active_client_badge("CLI", ut::ag_cli_subtle, ut::ag_cli)))
         .child(is_disabled.then(|| {
             ui::status_dot_badge(
                 move || app.raw("已禁用", "Disabled"),
@@ -953,16 +945,16 @@ fn account_card(
         .child(show_label.map(|lbl| {
             view()
                 .h(px(20.0))
-                .px(px(7.0))
+                .px(px(8.0))
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .bg(ut::warning_subtle)
-                .child(icons::icon(icons::TAG_SVG, 10.5, ut::warning))
+                .child(icons::icon(icons::TAG_SVG, 12.0, ut::warning))
                 .child(
                     text(lbl)
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(ut::warning)
                         .number_of_lines(1),
@@ -980,9 +972,9 @@ fn account_card(
         let reason_copy = raw_reason.clone();
         view()
             .w_full()
-            .px(px(9.0))
-            .py(px(5.5))
-            .rounded(px(7.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
             .bg(ut::danger_subtle)
             .border_1()
             .border_color(move || theme().border)
@@ -1013,7 +1005,7 @@ fn account_card(
                     .hover(|s| s.opacity(0.82))
                     .active(|s| s.scale(0.99))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().destructive))
-                    .child(icons::icon(icons::ALERT_SVG, 13.0, || theme().destructive))
+                    .child(icons::icon(icons::ALERT_SVG, 14.0, || theme().destructive))
                     .child(
                         text(raw_reason)
                             .flex_1()
@@ -1037,15 +1029,15 @@ fn account_card(
     } else if acc.quota.is_none() {
         view()
             .w_full()
-            .px(px(9.0))
-            .py(px(6.0))
-            .rounded(px(7.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
             .bg(move || theme().sidebar)
             .border_1()
             .border_color(move || theme().border)
             .child(
                 text(move || app.raw("暂无配额数据，请点击刷新", "No quota data yet — click refresh"))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(move || theme().muted_foreground),
             )
     } else {
@@ -1085,7 +1077,7 @@ fn account_card(
         }
 
         let is_zh = crate::i18n::is_zh(app.language());
-        let lbl_5h = if is_zh { "5小时配额" } else { "5h Quota" };
+        let lbl_5h = if is_zh { "5 小时配额" } else { "5h Quota" };
         let lbl_wk = if is_zh { "周配额池" } else { "Weekly Pool" };
         let wk_suffix = if is_zh { "周配额" } else { "Weekly" };
         let refreshing_txt = if is_zh { "刷新中…" } else { "Refreshing…" };
@@ -1151,7 +1143,7 @@ fn account_card(
         // Optional dedicated Gemini 4 flagship weekly row (ZERO Hydrogen)
         if let Some((fg_label, fg_pct, fg_rst)) = extract_flagship_weekly(&acc) {
             stack = stack.child(tinted_quota_bar(
-                Some(icons::SPARKLES_SVG),
+                Some(icons::GEMINI_SVG),
                 &format!("{fg_label} · {wk_suffix}"),
                 fg_pct,
                 &format_reset_countdown(&fg_rst, is_zh),
@@ -1167,10 +1159,10 @@ fn account_card(
     view()
         .test_id(&format!("ag-card-{id}"))
         .w_full()
-        .px(px(11.0))
-        .py(px(9.0))
-        .gap(px(7.0))
-        .rounded(px(9.0))
+        .px(px(12.0))
+        .py(px(12.0))
+        .gap(px(8.0))
+        .rounded(px(10.0))
         .bg(move || theme().card)
         .border_1()
         .border_color(move || {
@@ -1199,31 +1191,33 @@ fn account_card(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(view().flex_1().min_w(px(300.0)).child(quota_col))
-                // Col 2: 92px left-bordered Last Used
+                // Col 2: 96px left-bordered Last Used
                 .child(
                     view()
-                        .w(px(92.0))
+                        .w(px(96.0))
                         .flex_shrink_0()
-                        .pl(px(10.0))
+                        .pl(px(12.0))
                         .border_l_1()
                         .border_color(move || theme().border)
                         .gap(px(2.0))
                         .child(
                             text(move || app.raw("最后使用", "Last Used"))
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
                                 .text_color(move || theme().muted_foreground),
                         )
                         .child(
                             text(last_date)
+                                .font_family(ui::mono_font_family())
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(move || theme().secondary),
                         )
                         .child(
                             text(last_time)
-                                .text_size(px(10.5))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(11.0))
                                 .text_color(move || theme().muted_foreground),
                         ),
                 )
@@ -1347,7 +1341,7 @@ fn account_card(
                                         app.confirm_modal.set(Some(ConfirmModal {
                                             title: app.raw("删除账号", "Delete Account"),
                                             message: app.raw(
-                                                &format!("确定要删除账号「{email_del}」吗？"),
+                                                &format!("确定要删除账号“{email_del}”吗？"),
                                                 &format!("Delete account \"{email_del}\"?"),
                                             ),
                                             action: ConfirmAction::DeleteAntigravityAccount(id_del.clone()),
@@ -1395,8 +1389,8 @@ fn tinted_quota_bar(
 
     view()
         .w_full()
-        .h(px(22.0))
-        .rounded(px(5.0))
+        .h(px(24.0))
+        .rounded(px(6.0))
         .bg(ut::ag_quota_track)
         .overflow_hidden()
         .relative()
@@ -1413,19 +1407,19 @@ fn tinted_quota_bar(
             view()
                 .w_full()
                 .h_full()
-                .px(px(7.0))
+                .px(px(8.0))
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
-                        .child(leading_icon.map(|ic| icons::icon(ic, 11.5, icon_color)))
+                        .gap(px(4.0))
+                        .child(leading_icon.map(|ic| icons::icon(ic, 12.0, icon_color)))
                         .child(
                             text(if busy { refreshing_label.to_owned() } else { label.to_owned() })
                                 .flex_1()
@@ -1443,12 +1437,13 @@ fn tinted_quota_bar(
                             .flex_row()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(3.0))
-                            .child(icons::icon(icons::CLOCK_SVG, 10.0, text_color))
+                            .gap(px(4.0))
+                            .child(icons::icon(icons::CLOCK_SVG, 12.0, text_color))
                             .child(
                                 text(reset.to_owned())
-                                    .text_size(px(10.5))
-                                    .line_height(ui::safe_line_height(10.5))
+                                    .font_family(ui::mono_font_family())
+                                    .text_size(px(11.0))
+                                    .line_height(ui::safe_line_height(11.0))
                                     .text_color(text_color)
                                     .number_of_lines(1),
                             )
@@ -1457,6 +1452,7 @@ fn tinted_quota_bar(
                 .child(
                     text(format!("{clamped}%"))
                         .flex_shrink_0()
+                        .font_family(ui::mono_font_family())
                         .text_size(px(11.0))
                         .line_height(ui::safe_line_height(11.0))
                         .font_weight(FontWeight::NORMAL)
@@ -1470,7 +1466,7 @@ fn tinted_quota_bar(
                 .right(px(0.0))
                 .bottom(px(0.0))
                 .left(px(0.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(move || theme().border)
                 .pointer_events(PointerEvents::None),
@@ -1488,13 +1484,13 @@ fn client_switch_pill(
     button()
         .selected(move || active)
         .on_press(on_press)
-        .h(px(25.0))
-        .px(px(7.0))
+        .h(px(28.0))
+        .px(px(8.0))
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(3.0))
+        .gap(px(4.0))
         .rounded(px(6.0))
         .cursor(Cursor::Pointer)
         .transition()
@@ -1514,7 +1510,7 @@ fn client_switch_pill(
         })
         .active(|s| s.scale(0.95))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(icons::icon(icon_markup, 10.5, move || {
+        .child(icons::icon(icon_markup, 12.0, move || {
             if active {
                 accent()
             } else {
@@ -1523,8 +1519,8 @@ fn client_switch_pill(
         }))
         .child(
             text(label)
-                .text_size(px(10.5))
-                .line_height(ui::safe_line_height(10.5))
+                .text_size(px(11.0))
+                .line_height(ui::safe_line_height(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(move || {
                     if active {
@@ -1664,8 +1660,8 @@ fn add_oauth_tab(app: AppStore) -> View {
                 .child(
                     text(move || {
                         app.raw(
-                            "通过本地回调端口启动 Google OAuth 授权，在浏览器完成登录后会自动添加账号。",
-                            "Starts a local loopback callback for Google OAuth. Once signed in, the account is added automatically.",
+                            "通过本地回调端口启动 Google OAuth 授权，在浏览器完成登录后会自动添加账号",
+                            "Starts a local loopback callback for Google OAuth; the account is added once signed in",
                         )
                     })
                     .text_size(px(12.0))
@@ -1941,7 +1937,7 @@ fn details_modal(app: AppStore) -> impl IntoElement {
                     .child(is_agy.then(|| active_client_badge("CLI", ut::ag_cli_subtle, ut::ag_cli)))
                     .child(acc.project_id.map(|p| {
                         ui::badge(
-                            app.raw(&format!("项目: {p}"), &format!("Project: {p}")),
+                            app.raw(&format!("项目：{p}"), &format!("Project: {p}")),
                             BadgeTone::Neutral,
                         )
                     }));
@@ -1957,7 +1953,7 @@ fn details_modal(app: AppStore) -> impl IntoElement {
                         col = col.child(
                             view()
                                 .w_full()
-                                .p(px(10.0))
+                                .p(px(12.0))
                                 .rounded(px(8.0))
                                 .bg(ut::danger_subtle)
                                 .border_1()
@@ -1965,14 +1961,14 @@ fn details_modal(app: AppStore) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.0))
+                                .gap(px(12.0))
                                 .child(
                                     view()
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .gap(px(2.0))
                                         .child(
-                                            text(move || app.raw("配额接口受限 (HTTP 403 Forbidden)", "Quota API Forbidden (HTTP 403)"))
+                                            text(move || app.raw("配额接口受限（HTTP 403 Forbidden）", "Quota API Forbidden (HTTP 403)"))
                                                 .text_size(px(12.0))
                                                 .font_weight(FontWeight::NORMAL)
                                                 .text_color(move || theme().destructive),
@@ -2303,7 +2299,7 @@ fn device_modal(app: AppStore) -> impl IntoElement {
                             .items_center()
                             .gap(px(6.0))
                             .child(ui::app_button_icon(
-                                icons::WAND_SVG,
+                                icons::REFRESH_SVG,
                                 move || app.raw("随机生成", "Generate New"),
                                 ButtonVariant::Secondary,
                                 ButtonSize::Md,
@@ -2396,11 +2392,11 @@ fn label_modal(app: AppStore) -> impl IntoElement {
                     .child(
                         text(move || {
                             app.raw(
-                                "为当前账号设置简短易识别的备注标签，留空则清除。",
-                                "Assign a short label to identify this account. Leave blank to clear.",
+                                "为当前账号设置简短易识别的备注标签，留空则清除",
+                                "Assign a short label to identify this account; leave blank to clear",
                             )
                         })
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(move || theme().muted_foreground),
                     )
                     .child(ui::field_group(

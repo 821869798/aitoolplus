@@ -262,25 +262,25 @@ pub fn usage_heatmap(app: AppStore) -> View {
                     .gap(px(cell_gap))
                     .child(view().h(px(cell_sz)).justify_center().child(
                         text(move || app.raw("周一", "Mon"))
-                            .text_size(px(9.5))
+                            .text_size(px(11.0))
                             .text_color(move || theme().muted_foreground),
                     ))
                     .child(view().h(px(cell_sz)))
                     .child(view().h(px(cell_sz)).justify_center().child(
                         text(move || app.raw("周三", "Wed"))
-                            .text_size(px(9.5))
+                            .text_size(px(11.0))
                             .text_color(move || theme().muted_foreground),
                     ))
                     .child(view().h(px(cell_sz)))
                     .child(view().h(px(cell_sz)).justify_center().child(
                         text(move || app.raw("周五", "Fri"))
-                            .text_size(px(9.5))
+                            .text_size(px(11.0))
                             .text_color(move || theme().muted_foreground),
                     ))
                     .child(view().h(px(cell_sz)))
                     .child(view().h(px(cell_sz)).justify_center().child(
                         text(move || app.raw("周日", "Sun"))
-                            .text_size(px(9.5))
+                            .text_size(px(11.0))
                             .text_color(move || theme().muted_foreground),
                     ));
 
@@ -311,7 +311,7 @@ pub fn usage_heatmap(app: AppStore) -> View {
                             (!m_label.is_empty()).then(|| {
                                 text(m_label)
                                     .w(px(col_pitch * 3.0))
-                                    .text_size(px(9.5))
+                                    .text_size(px(11.0))
                                     .text_color(move || theme().muted_foreground)
                                     .number_of_lines(1)
                             }),
@@ -517,7 +517,7 @@ fn heatmap_selection_drawer(app: AppStore) -> impl IntoElement {
             view()
                 .test_id("usage-heatmap-drawer")
                 .w_full()
-                .p(px(14.0))
+                .p(px(12.0))
                 .gap(px(12.0))
                 .rounded(px(10.0))
                 .bg(move || theme().sidebar)
@@ -536,7 +536,7 @@ fn heatmap_selection_drawer(app: AppStore) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(icons::icon(icons::CALENDAR_SVG, 13.5, ut::chart_usage))
+                                .child(icons::icon(icons::CALENDAR_SVG, 14.0, || theme().muted_foreground))
                                 .child(
                                     text(heading)
                                         .text_size(px(13.0))
@@ -767,8 +767,8 @@ fn heatmap_selection_drawer(app: AppStore) -> impl IntoElement {
                                     .child(grid().y(Some(y_ticks.clone())).app_class("stroke-border"))
                                     .child(bar().corner_radii(BarCornerRadii::from(
                                         nsh_core::geometry::Corners {
-                                            top_left: px(2.5),
-                                            top_right: px(2.5),
+                                            top_left: px(2.0),
+                                            top_right: px(2.0),
                                             bottom_right: px(0.0),
                                             bottom_left: px(0.0),
                                         },
@@ -778,7 +778,7 @@ fn heatmap_selection_drawer(app: AppStore) -> impl IntoElement {
                                             .placement(AxisPlacement::Bottom)
                                             .tick_values(Some(x_ticks))
                                             .format(Some(x_fmt))
-                                            .label_class(Some(SharedString::from("text-[10px] text-muted-foreground pt-1")))
+                                            .label_class(Some(SharedString::from("text-[11px] text-muted-foreground pt-1")))
                                             .line_class(Some(SharedString::from("h-px bg-input"))),
                                     )
                                     .child(
@@ -786,7 +786,7 @@ fn heatmap_selection_drawer(app: AppStore) -> impl IntoElement {
                                             .placement(AxisPlacement::Left)
                                             .tick_values(Some(y_ticks))
                                             .format(Some(y_fmt))
-                                            .label_class(Some(SharedString::from("text-[10px] text-muted-foreground pr-1.5")))
+                                            .label_class(Some(SharedString::from("text-[11px] text-muted-foreground pr-1.5")))
                                             .line_class(Some(SharedString::from("w-px bg-input"))),
                                     ),
                             )

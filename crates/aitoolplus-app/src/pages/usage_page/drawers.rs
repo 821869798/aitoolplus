@@ -211,7 +211,7 @@ pub fn request_detail_drawer(app: AppStore) -> impl IntoElement {
             if marks.fast {
                 overview_rows.push(kv_row(
                     app.raw("加速模式", "Fast Mode"),
-                    app.raw("是 (Fast)", "Yes (Fast)"),
+                    app.raw("是（Fast）", "Yes (Fast)"),
                     None,
                     app,
                 ));
@@ -317,7 +317,7 @@ pub fn request_detail_drawer(app: AppStore) -> impl IntoElement {
 
             let perf_rows = vec![
                 kv_row(app.raw("生成速度", "Speed"), SharedString::from(speed_txt), None, app),
-                kv_row(app.raw("首字时间 (TTFT)", "First Token (TTFT)"), SharedString::from(format_ttft_ms(log.first_token_ms)), None, app),
+                kv_row(app.raw("首字时间（TTFT）", "First Token (TTFT)"), SharedString::from(format_ttft_ms(log.first_token_ms)), None, app),
                 kv_row(app.raw("总耗时", "Total Latency"), SharedString::from(format_latency_ms(total_ms)), None, app),
             ];
 

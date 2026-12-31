@@ -120,7 +120,7 @@ pub fn render_usage_page(app: AppStore) -> View {
                                             if detail.is_empty() {
                                                 app.raw(
                                                     "用量统计查询失败，请点击重试",
-                                                    "Failed to load usage stats. Please retry.",
+                                                    "Failed to load usage stats — click Retry",
                                                 )
                                             } else {
                                                 app.raw(
@@ -154,7 +154,7 @@ fn header_toolbar(app: AppStore) -> View {
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(1.0))
+        .gap(px(2.0))
         .p(px(2.0))
         .rounded(px(8.0))
         .bg(move || theme().sidebar)
@@ -177,12 +177,12 @@ fn header_toolbar(app: AppStore) -> View {
                 app.usage_hovered_idx.set(None);
                 app.refresh_usage();
             })
-            .w(px(24.0))
-            .h(px(25.0))
+            .w(px(28.0))
+            .h(px(28.0))
             .flex_row()
             .items_center()
             .justify_center()
-            .rounded(px(5.5))
+            .rounded(px(6.0))
             .transition()
             .duration(150.0)
             .ease_out()
@@ -205,7 +205,7 @@ fn header_toolbar(app: AppStore) -> View {
             })
             .active(|s| s.scale(0.95))
             .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-            .child(icons::icon(icons::LAYOUT_GRID_SVG, 13.0, move || {
+            .child(icons::icon(icons::LAYOUT_GRID_SVG, 14.0, move || {
                 if all_on() {
                     ut::accent_text()
                 } else {
@@ -233,12 +233,12 @@ fn header_toolbar(app: AppStore) -> View {
                     app.usage_hovered_idx.set(None);
                     app.refresh_usage();
                 })
-                .w(px(24.0))
-                .h(px(25.0))
+                .w(px(28.0))
+                .h(px(28.0))
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.5))
+                .rounded(px(6.0))
                 .transition()
                 .duration(150.0)
                 .ease_out()
@@ -261,7 +261,7 @@ fn header_toolbar(app: AppStore) -> View {
                 })
                 .active(|s| s.scale(0.95))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(icons::icon(svg, 13.0, move || {
+                .child(icons::icon(svg, 14.0, move || {
                     if is_on() {
                         ut::accent_text()
                     } else {
@@ -385,7 +385,7 @@ fn header_toolbar(app: AppStore) -> View {
                 }))
                 .on_press(move || app.sync_usage_sessions())
                 .h_full()
-                .px(px(10.0))
+                .px(px(12.0))
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
@@ -393,9 +393,9 @@ fn header_toolbar(app: AppStore) -> View {
                 .active(|s| s.bg(ut::row_selected))
                 .child(dynamic(move || {
                     if app.usage_syncing.get() {
-                        untracked(|| view().child(icons::spinner(12.5, || theme().secondary)))
+                        untracked(|| view().child(icons::spinner(14.0, || theme().secondary)))
                     } else {
-                        untracked(|| view().child(icons::icon(icons::REFRESH_SVG, 12.5, || theme().secondary)))
+                        untracked(|| view().child(icons::icon(icons::REFRESH_SVG, 14.0, || theme().secondary)))
                     }
                 }))
                 .child(
@@ -409,8 +409,8 @@ fn header_toolbar(app: AppStore) -> View {
                             ))
                         }
                     })
-                    .text_size(px(11.5))
-                    .line_height(ui::safe_line_height(11.5))
+                    .text_size(px(12.0))
+                    .line_height(ui::safe_line_height(12.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(move || theme().foreground)
                     .number_of_lines(1),
@@ -423,14 +423,14 @@ fn header_toolbar(app: AppStore) -> View {
                 .accessibility_label("Usage Settings")
                 .tooltip(ui::app_tooltip(move || app.raw("用量设置", "Usage Settings")))
                 .on_press(move || app.usage_settings_open.set(true))
-                .w(px(30.0))
+                .w(px(32.0))
                 .h_full()
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .hover(|s| s.bg(ut::row_hover))
                 .active(|s| s.bg(ut::row_selected))
-                .child(icons::icon(icons::SLIDERS_SVG, 13.0, || theme().secondary)),
+                .child(icons::icon(icons::SLIDERS_SVG, 14.0, || theme().secondary)),
         );
 
     view()
@@ -447,9 +447,9 @@ fn header_toolbar(app: AppStore) -> View {
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(date_picker::usage_date_range_picker(app))
-                .child(view().w(px(1.0)).h(px(18.0)).bg(move || theme().border))
+                .child(view().w(px(1.0)).h(px(20.0)).bg(move || theme().border))
                 .child(app_strip)
                 .child(prov_filter_ctrl)
                 .child(model_filter_ctrl),

@@ -83,7 +83,7 @@ pub const ARROW_UP_DOWN_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" v
 pub const EYE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 12s3.3-6.6 9.4-6.6S21.4 12 21.4 12s-3.3 6.6-9.4 6.6S2.6 12 2.6 12Z"/><circle cx="12" cy="12" r="2.9"/></svg>"#;
 pub const EYE_OFF_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M10.4 5.6A9.8 9.8 0 0 1 12 5.4c6.1 0 9.4 6.6 9.4 6.6a15.2 15.2 0 0 1-2.2 3.1"/><path d="M6.8 6.8A15.4 15.4 0 0 0 2.6 12s3.3 6.6 9.4 6.6c1.9 0 3.6-.6 5-1.5"/><path d="M4 4l16 16"/></svg>"#;
 pub const EXTERNAL_LINK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h5.5v5.5M11.5 12.5L19.8 4.2"/><path d="M19 13.5v4a2.5 2.5 0 0 1-2.5 2.5h-10A2.5 2.5 0 0 1 4 17.5v-10A2.5 2.5 0 0 1 6.5 5h4"/></svg>"#;
-pub const CHECK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 12.6l4.4 4.5L18.8 7.2"/></svg>"#;
+pub const CHECK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 12.6l4.4 4.5L18.8 7.2"/></svg>"#;
 pub const PLUS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.8v14.4M4.8 12h14.4"/></svg>"#;
 pub const REFRESH_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M19.05 10.71 A7.3 7.3 0 1 1 14.50 5.74"/><path d="M12.42 2.09 L14.50 5.74 L10.56 7.20"/></svg>"#;
 pub const SIDEBAR_LEFT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/><path d="M6.2 8.5h1M6.2 12h1" stroke-width="1.8"/></svg>"#;
@@ -119,15 +119,15 @@ pub const DATABASE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 pub const CPU_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="5" y="5" rx="3"/><rect width="5.2" height="5.2" x="9.4" y="9.4" rx="1.2"/><path d="M9.2 2.4V5M14.8 2.4V5M9.2 19v2.6M14.8 19v2.6M2.4 9.2H5M2.4 14.8H5M19 9.2h2.6M19 14.8h2.6" stroke-width="1.75"/></svg>"#;
 pub const CALENDAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect width="17.6" height="16.4" x="3.2" y="4.6" rx="3.2"/><path d="M8 2.6v3.4M16 2.6v3.4M3.4 9.8h17.2"/></svg>"#;
 pub const CLOCK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.8"/><path d="M12 7.2v5l3.3 2"/></svg>"#;
-pub const LAYERS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12.6 2.9a1.4 1.4 0 0 0-1.2 0L3.3 6.8a.6.6 0 0 0 0 1.1l8.1 3.9a1.4 1.4 0 0 0 1.2 0l8.1-3.9a.6.6 0 0 0 0-1.1Z"/><path d="M3.2 12l8.2 3.9a1.4 1.4 0 0 0 1.2 0l8.2-3.9"/><path d="M3.2 16.6l8.2 3.9a1.4 1.4 0 0 0 1.2 0l8.2-3.9"/></svg>"#;
-pub const CLOCK_UP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 12a8.4 8.4 0 1 0-8.4 8.4"/><path d="M12 7.2v4.8l2.6 1.6"/><path d="M18 21v-7M15.4 16.6L18 14l2.6 2.6"/></svg>"#;
-pub const CLOCK_DOWN_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 12a8.4 8.4 0 1 0-8.4 8.4"/><path d="M12 7.2v4.8l2.6 1.6"/><path d="M18 14v7M15.4 18.4L18 21l2.6-2.6"/></svg>"#;
+pub const LAYERS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12.6 2.9a1.4 1.4 0 0 0-1.2 0L3.3 6.8a.6.6 0 0 0 0 1.1l8.1 3.9a1.4 1.4 0 0 0 1.2 0l8.1-3.9a.6.6 0 0 0 0-1.1Z"/><path d="M3.2 12l8.2 3.9a1.4 1.4 0 0 0 1.2 0l8.2-3.9"/><path d="M3.2 16.6l8.2 3.9a1.4 1.4 0 0 0 1.2 0l8.2-3.9"/></svg>"#;
+pub const CLOCK_UP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 12a8.4 8.4 0 1 0-8.4 8.4"/><path d="M12 7.2v4.8l2.6 1.6"/><path d="M18 21v-7M15.4 16.6L18 14l2.6 2.6"/></svg>"#;
+pub const CLOCK_DOWN_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 12a8.4 8.4 0 1 0-8.4 8.4"/><path d="M12 7.2v4.8l2.6 1.6"/><path d="M18 14v7M15.4 18.4L18 21l2.6-2.6"/></svg>"#;
 pub const TAG_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12.3 3.2H5.6a2.4 2.4 0 0 0-2.4 2.4v6.7a2.4 2.4 0 0 0 .7 1.7l7.2 7.2a2.4 2.4 0 0 0 3.4 0l6.7-6.7a2.4 2.4 0 0 0 0-3.4l-7.2-7.2a2.4 2.4 0 0 0-1.7-.7Z"/><circle cx="7.9" cy="7.9" r="1.15" fill="currentColor" stroke="none"/></svg>"#;
 pub const FINGERPRINT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10.2a2 2 0 0 0-2 2c0 1.4-.15 3.1-.5 4.6"/><path d="M14 12.8c0 2.6-.1 5.6-1 8.1"/><path d="M17.2 19.8c.25-1.4.45-2.9.45-4.3"/><path d="M4.2 10.8a8.4 8.4 0 0 1 15.6 0"/><path d="M6.3 18.8c.45-1.9.7-4.1.7-6.3a5 5 0 0 1 10 0"/><path d="M9.4 7.4a5.4 5.4 0 0 1 7.6 5.1v1.9"/></svg>"#;
 pub const ARROW_RIGHT_LEFT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 8h15M15.8 4.2L19.5 8l-3.7 3.8"/><path d="M19.5 16h-15M8.2 12.2L4.5 16l3.7 3.8"/></svg>"#;
 pub const CODE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M15.8 17.2L20.8 12l-5-5.2"/><path d="M8.2 6.8L3.2 12l5 5.2"/></svg>"#;
 pub const PACKAGE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M10.8 3.2a2.5 2.5 0 0 1 2.4 0l6.2 3.5a2.3 2.3 0 0 1 1.2 2v6.6a2.3 2.3 0 0 1-1.2 2l-6.2 3.5a2.5 2.5 0 0 1-2.4 0l-6.2-3.5a2.3 2.3 0 0 1-1.2-2V8.7a2.3 2.3 0 0 1 1.2-2Z"/><path d="M3.9 7.6L12 12.2l8.1-4.6M12 12.2V21M7.9 5.3l8.2 4.6" stroke-width="1.65"/></svg>"#;
-pub const PUZZLE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.5a2.4 2.4 0 1 0-4.8 0H6.2A2.2 2.2 0 0 0 4 8.7v3.4a2.4 2.4 0 1 1 0 4.8v2.9A2.2 2.2 0 0 0 6.2 22h3.1a2.4 2.4 0 1 1 4.8 0h3.7a2.2 2.2 0 0 0 2.2-2.2v-3.1a2.4 2.4 0 1 0 0-4.8V8.7a2.2 2.2 0 0 0-2.2-2.2Z"/></svg>"#;
+pub const PUZZLE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.5a2.4 2.4 0 1 0-4.8 0H6.2A2.2 2.2 0 0 0 4 8.7v3.4a2.4 2.4 0 1 1 0 4.8v2.9A2.2 2.2 0 0 0 6.2 22h3.1a2.4 2.4 0 1 1 4.8 0h3.7a2.2 2.2 0 0 0 2.2-2.2v-3.1a2.4 2.4 0 1 0 0-4.8V8.7a2.2 2.2 0 0 0-2.2-2.2Z"/></svg>"#;
 pub const REPEAT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.6l3.3 3.3-3.3 3.3"/><path d="M4.2 11V9.9a3 3 0 0 1 3-3h12.6"/><path d="M7.5 20.4l-3.3-3.3 3.3-3.3"/><path d="M19.8 13v1.1a3 3 0 0 1-3 3H4.2"/></svg>"#;
 pub const ACTIVITY_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12h4l2.7-7.2 5.2 14.4 2.8-7.2h4.3"/></svg>"#;
 pub const HISTORY_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M4.95 10.71 A7.3 7.3 0 1 0 9.50 5.74"/><path d="M11.58 2.09 L9.50 5.74 L13.44 7.20"/><path d="M12 8.4v3.8l2.6 1.5" stroke-width="1.75"/></svg>"#;
@@ -214,8 +214,8 @@ fn mono_brand_colors() -> (AdaptiveColor, AdaptiveColor) {
             nsh_core::color::rgba(0xffffff18),
         ),
         AdaptiveColor::new(
-            nsh_core::color::rgba(0x0f172aff),
-            nsh_core::color::rgba(0xf3f4f6ff),
+            nsh_core::color::rgba(0x1d1d1fff),
+            nsh_core::color::rgba(0xe4e4e7ff),
         ),
     )
 }
@@ -262,13 +262,13 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
             || lower.contains("tongyi")
             || name.contains("千问")
         {
-            let (bg, fg) = fixed_pair(0x6f69f720, 0x6f69f7ff);
+            let (bg, fg) = fixed_pair(0x5b57c71a, 0x5b57c7ff);
             Ok((QWEN_SVG, bg, fg))
         } else if lower.contains("zhipu") || lower.contains("glm") || name.contains("智谱") {
             let (bg, fg) = fixed_pair(0x3859ff20, 0x3859ffff);
             Ok((ZHIPU_SVG, bg, fg))
         } else if lower.contains("minimax") {
-            let (bg, fg) = fixed_pair(0xe2167e20, 0xfe603cff);
+            let (bg, fg) = fixed_pair(0xd65a3e1a, 0xd65a3eff);
             Ok((MINIMAX_SVG, bg, fg))
         } else if lower.contains("doubao")
             || lower.contains("bytedance")
@@ -276,14 +276,14 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
             || name.contains("豆包")
             || name.contains("火山")
         {
-            let bg = nsh_core::color::rgba(0x1e37fc20).into();
+            let bg = nsh_core::color::rgba(0x0d94881a).into();
             let fg = AdaptiveColor::new(
-                nsh_core::color::rgba(0x0d9488ff),
-                nsh_core::color::rgba(0x37e1beff),
+                nsh_core::color::rgba(0x0f766eff),
+                nsh_core::color::rgba(0x45c4b0ff),
             );
             Ok((DOUBAO_SVG, bg, fg))
         } else if lower.contains("silicon") || lower.contains("siliconflow") || name.contains("硅基") {
-            let (bg, fg) = fixed_pair(0x6e29f620, 0x6e29f6ff);
+            let (bg, fg) = fixed_pair(0x6350b81a, 0x6350b8ff);
             Ok((SILICONFLOW_SVG, bg, fg))
         } else if lower.contains("openrouter") {
             let (bg, fg) = fixed_pair(0x3b82f620, 0x3b82f6ff);
@@ -336,7 +336,7 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
                     Ok((CLAW_SVG, bg, fg))
                 }
                 ToolId::Hermes => {
-                    let (bg, fg) = fixed_pair(0x8b5cf620, 0x8b5cf6ff);
+                    let (bg, fg) = fixed_pair(0x6650b01a, 0x6650b0ff);
                     Ok((HERMES_SVG, bg, fg))
                 }
                 ToolId::Dsh => {
@@ -361,8 +361,8 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
                 nsh_core::color::rgba(0xffffff0e),
             );
             let fg = AdaptiveColor::new(
-                nsh_core::color::rgba(0x0f172acc),
-                nsh_core::color::rgba(0xffffffcc),
+                nsh_core::color::rgba(0x1d1d1fcc),
+                nsh_core::color::rgba(0xe4e4e7cc),
             );
             Err((extract_initials(name), bg, fg))
         };
@@ -376,7 +376,7 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
             .items_center()
             .justify_center()
             .style_when(dimmed, |s| s.opacity(0.55))
-            .child(icon_static(svg_markup, 17.0, fg)),
+            .child(icon_static(svg_markup, 16.0, fg)),
         Err((initials, bg, fg)) => view()
             .size(px(32.0))
             .flex_shrink_0()
@@ -387,7 +387,7 @@ pub fn provider_avatar(tool: ToolId, name: &str, category: &str, dimmed: bool) -
             .style_when(dimmed, |s| s.opacity(0.55))
             .child(
                 text(initials)
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg),
             ),

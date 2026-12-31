@@ -136,12 +136,12 @@ pub fn pricing_tab(app: AppStore) -> View {
                             app.usage_pricing_dialog
                                 .set(Some(empty_pricing_draft(&m_norm)));
                         })
-                        .h(px(23.0))
+                        .h(px(24.0))
                         .px(px(8.0))
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.0))
+                        .rounded(px(6.0))
                         .bg(move || theme().card)
                         .border_1()
                         .border_color(ut::warning)
@@ -170,7 +170,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                         .child(icons::icon(icons::ALERT_SVG, 14.0, ut::warning))
                         .child(
                             text(app.raw(
-                                &format!("检测到 {total} 个已使用但未匹配定价的模型（点击可一键配置单价并回填历史成本）："),
+                                &format!("检测到 {total} 个已使用但未匹配定价的模型（点击可配置单价并回填历史成本）："),
                                 &format!("{total} used model(s) have no pricing rule (click to configure & backfill):"),
                             ))
                             .text_size(px(12.0))
@@ -259,7 +259,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                 Some("usage-pricing-search"),
                                 32.0,
                                 move || app.usage_pricing_search.get(),
-                                move || app.raw("搜索模型（回车编辑/新增）…", "Search (Enter to edit/add)…").to_string(),
+                                move || app.raw("搜索模型", "Search models").to_string(),
                                 move |v| app.usage_pricing_search.set(v.to_owned()),
                                 move || app.usage_pricing_search.set(String::new()),
                                 move |_: &str| {
@@ -333,7 +333,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                             ui::app_button_icon(
                                 icons::PLUS_SVG,
                                 app.raw(
-                                    &format!("为「{query_raw}」添加定价"),
+                                    &format!("为“{query_raw}”添加定价"),
                                     &format!("Add pricing for \"{query_raw}\""),
                                 ),
                                 ButtonVariant::Primary,
@@ -406,7 +406,8 @@ pub fn pricing_tab(app: AppStore) -> View {
                                             )
                                             .child(
                                                 text(mid)
-                                                    .text_size(px(10.5))
+                                                    .font_family(ui::mono_font_family())
+                                                    .text_size(px(11.0))
                                                     .text_color(move || theme().muted_foreground)
                                                     .number_of_lines(1),
                                             ),
@@ -415,6 +416,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                     ))
                                     .child(ui::table_td(
                                         text(format_price_cell(&item.input_cost_per_million))
+                                            .font_family(ui::mono_font_family())
                                             .text_size(px(12.0))
                                             .text_color(move || theme().secondary),
                                         Some(92.0),
@@ -422,6 +424,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                     ))
                                     .child(ui::table_td(
                                         text(format_price_cell(&item.output_cost_per_million))
+                                            .font_family(ui::mono_font_family())
                                             .text_size(px(12.0))
                                             .text_color(move || theme().secondary),
                                         Some(92.0),
@@ -429,15 +432,17 @@ pub fn pricing_tab(app: AppStore) -> View {
                                     ))
                                     .child(ui::table_td(
                                         text(format_price_cell(&item.cache_read_cost_per_million))
+                                            .font_family(ui::mono_font_family())
                                             .text_size(px(12.0))
-                                            .text_color(ut::success),
+                                            .text_color(move || theme().secondary),
                                         Some(84.0),
                                         true,
                                     ))
                                     .child(ui::table_td(
                                         text(format_price_cell(&item.cache_creation_cost_per_million))
+                                            .font_family(ui::mono_font_family())
                                             .text_size(px(12.0))
-                                            .text_color(ut::warning),
+                                            .text_color(move || theme().secondary),
                                         Some(84.0),
                                         true,
                                     ))
@@ -466,7 +471,7 @@ pub fn pricing_tab(app: AppStore) -> View {
                                                             "Delete Pricing",
                                                         ),
                                                         message: app.raw(
-                                                            &format!("确定删除「{del_id}」的定价？"),
+                                                            &format!("确定删除“{del_id}”的定价？"),
                                                             &format!("Delete pricing for \"{del_id}\"?"),
                                                         ),
                                                         action: ConfirmAction::DeletePricing(
@@ -774,7 +779,7 @@ pub fn billing_defaults_modal(app: AppStore) -> impl IntoElement {
             let header = view()
                 .w_full()
                 .px(px(10.0))
-                .py(px(7.0))
+                .py(px(8.0))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -793,7 +798,7 @@ pub fn billing_defaults_modal(app: AppStore) -> impl IntoElement {
                     view()
                         .w_full()
                         .px(px(10.0))
-                        .py(px(7.0))
+                        .py(px(8.0))
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
@@ -876,7 +881,7 @@ pub fn billing_defaults_modal(app: AppStore) -> impl IntoElement {
                                             });
                                         },
                                     )
-                                    .h(px(27.0)),
+                                    .h(px(28.0)),
                                 )
                                 .child(
                                     ui::app_pill_button(
@@ -890,7 +895,7 @@ pub fn billing_defaults_modal(app: AppStore) -> impl IntoElement {
                                             });
                                         },
                                     )
-                                    .h(px(27.0)),
+                                    .h(px(28.0)),
                                 ),
                             None,
                             false,
@@ -904,8 +909,8 @@ pub fn billing_defaults_modal(app: AppStore) -> impl IntoElement {
                 .child(
                     text(move || {
                         app.raw(
-                            "当供应商未开启独立计费时，按各应用的默认倍率与计价模型来源结算。",
-                            "Applied when a provider has no custom billing override.",
+                            "当供应商未开启独立计费时，按各应用的默认倍率与计价模型来源结算",
+                            "Applied when a provider has no custom billing override",
                         )
                     })
                     .text_size(px(12.0))
@@ -985,7 +990,7 @@ pub fn pricing_dialog(app: AppStore) -> impl IntoElement {
                             text(move || {
                                 let src = source_label(&app.usage_pricing_source.get());
                                 app.raw(
-                                    &format!("从在线目录 {src} 一键填充单价"),
+                                    &format!("从在线目录 {src} 填充单价"),
                                     &format!("Populate prices from {src}"),
                                 )
                             })
@@ -1228,7 +1233,7 @@ pub fn catalog_picker_modal(app: AppStore) -> impl IntoElement {
                         Some("usage-catalog-search"),
                         30.0,
                         move || search.get(),
-                        move || app.raw("搜索模型名称、ID 或厂商…", "Search model, ID, or vendor…").to_string(),
+                        move || app.raw("搜索模型名称、ID 或厂商", "Search model, ID, or vendor").to_string(),
                         move |v| search.set(v.to_owned()),
                         move || search.set(String::new()),
                         None,

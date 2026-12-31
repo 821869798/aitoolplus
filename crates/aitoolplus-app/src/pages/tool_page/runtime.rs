@@ -457,7 +457,7 @@ pub fn runtime_edit_overlay(app: AppStore) -> impl IntoElement {
                                 *content_buf_change.borrow_mut() = val.to_owned();
                             },
                         )
-                        .font_family("Consolas")
+                        .font_family(ui::mono_font_family())
                         .w_full(),
                     )
                 });

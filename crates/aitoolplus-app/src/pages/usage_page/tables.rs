@@ -141,8 +141,8 @@ fn detail_panel_header(app: AppStore) -> View {
                 .hover(|s| s.bg(ut::row_hover))
                 .child(
                     text(move || app.raw(zh, en))
-                        .text_size(px(12.5))
-                        .line_height(ui::safe_line_height(12.5))
+                        .text_size(px(12.0))
+                        .line_height(ui::safe_line_height(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || {
                             if is_on() {
@@ -160,32 +160,20 @@ fn detail_panel_header(app: AppStore) -> View {
                     }
                     let txt = format_comma_u64(n as u64);
                     untracked(|| {
-                        view()
-                            .px(px(6.0))
-                            .h(px(18.0))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.5))
-                            .bg(move || {
-                                if is_on() {
-                                    ut::accent_subtle()
-                                } else {
-                                    theme().muted
-                                }
-                            })
-                            .child(
-                                text(txt)
-                                    .text_size(px(10.5))
-                                    .line_height(ui::safe_line_height(10.5))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(move || {
-                                        if is_on() {
-                                            ut::accent_text()
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    }),
-                            )
+                        view().child(
+                            text(txt)
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(11.0))
+                                .line_height(ui::safe_line_height(11.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(move || {
+                                    if is_on() {
+                                        theme().secondary
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        )
                     })
                 }))
                 .child(when(is_on, move || {
@@ -331,7 +319,7 @@ fn status_filter_popover(app: AppStore) -> View {
             .close_on_press_outside(true)
             .popup_style(|s| {
                 s.w(px(164.0))
-                    .p(px(5.0))
+                    .p(px(4.0))
                     .rounded(px(10.0))
                     .bg(move || theme().popover)
                     .border_1()
@@ -390,11 +378,11 @@ fn columns_menu_popover(app: AppStore) -> View {
                     });
                 })
                 .w_full()
-                .h(px(27.0))
+                .h(px(28.0))
                 .px(px(8.0))
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(8.0))
                 .rounded(px(6.0))
                 .hover(|s| s.bg(ut::row_hover))
                 .child(
@@ -426,7 +414,7 @@ fn columns_menu_popover(app: AppStore) -> View {
             .close_on_press_outside(true)
             .popup_style(|s| {
                 s.w(px(164.0))
-                    .p(px(5.0))
+                    .p(px(4.0))
                     .rounded(px(10.0))
                     .bg(move || theme().popover)
                     .border_1()
@@ -458,7 +446,7 @@ fn logs_tab(app: AppStore) -> View {
                         move || app.raw("暂无请求日志", "No request logs"),
                         move || {
                             app.raw(
-                                "调整筛选条件或点击上方「同步」按钮导入记录",
+                                "调整筛选条件或点击上方“同步”按钮导入记录",
                                 "Adjust filters or click Sync above to import records",
                             )
                         },
@@ -623,7 +611,7 @@ fn logs_tab(app: AppStore) -> View {
                                         .number_of_lines(1),
                                 )
                                 .child(marks.fast.then(|| {
-                                    icons::icon(icons::ZAP_SVG, 11.5, ut::warning)
+                                    icons::icon(icons::ACTIVITY_SVG, 12.0, || theme().muted_foreground)
                                 }));
                             ui::table_td(inner, col.width, col.align_end)
                         }
@@ -638,15 +626,16 @@ fn logs_tab(app: AppStore) -> View {
                                 .flex_row()
                                 .items_center()
                                 .justify_end()
-                                .gap(px(3.0))
+                                .gap(px(4.0))
                                 .child(
                                     text(txt)
-                                        .text_size(px(11.5))
+                                        .font_family(ui::mono_font_family())
+                                        .text_size(px(12.0))
                                         .text_color(move || {
                                             if is_unpriced {
                                                 ut::warning()
                                             } else {
-                                                ut::success()
+                                                theme().foreground
                                             }
                                         })
                                         .number_of_lines(1),
@@ -679,21 +668,24 @@ fn logs_tab(app: AppStore) -> View {
                         }
                         "fresh_input" => ui::table_td(
                             text(format_comma_u64(log.input_tokens.into()))
-                                .text_size(px(11.5))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(12.0))
                                 .text_color(move || theme().foreground),
                             col.width,
                             col.align_end,
                         ),
                         "output" => ui::table_td(
                             text(format_comma_u64(log.output_tokens.into()))
-                                .text_size(px(11.5))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(12.0))
                                 .text_color(move || theme().foreground),
                             col.width,
                             col.align_end,
                         ),
                         "cache_read" => ui::table_td(
                             text(format_comma_u64(log.cache_read_tokens.into()))
-                                .text_size(px(11.5))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(12.0))
                                 .text_color(move || {
                                     if log.cache_read_tokens > 0 {
                                         theme().secondary
@@ -706,7 +698,8 @@ fn logs_tab(app: AppStore) -> View {
                         ),
                         "cache_write" => ui::table_td(
                             text(format_comma_u64(log.cache_creation_tokens.into()))
-                                .text_size(px(11.5))
+                                .font_family(ui::mono_font_family())
+                                .text_size(px(12.0))
                                 .text_color(move || theme().muted_foreground),
                             col.width,
                             col.align_end,
@@ -988,7 +981,10 @@ fn providers_tab(app: AppStore) -> View {
                     "—".into()
                 };
                 let (_, spd_opt) = stats_speed_tps(p.speed_output_tokens, p.speed_generation_ms, p.est_speed_output_tokens, p.est_speed_duration_ms);
-                let avg_lat_tip = format!("Avg Latency: {}", format_latency_ms(p.avg_latency_ms));
+                let avg_lat_tip = app.raw(
+                    &format!("平均耗时：{}", format_latency_ms(p.avg_latency_ms)),
+                    &format!("Avg Latency: {}", format_latency_ms(p.avg_latency_ms)),
+                );
                 body = body.child(
                     view()
                         .w_full()
@@ -1007,15 +1003,15 @@ fn providers_tab(app: AppStore) -> View {
                             None,
                             false,
                         ))
-                        .child(ui::table_td(text(format_comma_u64(p.request_count)).text_size(px(12.0)).text_color(move || theme().foreground), Some(72.0), true))
-                        .child(ui::table_td(text(format_money(cost_val, 4, meta, rate)).text_size(px(12.0)).text_color(ut::success), Some(88.0), true))
-                        .child(ui::table_td(text(format_tokens_locale(p.total_tokens, app.language())).text_size(px(12.0)).text_color(move || theme().secondary), Some(92.0), true))
-                        .child(ui::table_td(text(hit_str).text_size(px(12.0)).text_color(move || theme().secondary), Some(72.0), true))
-                        .child(ui::table_td(text(format!("{:.1}%", p.success_rate)).text_size(px(12.0)).text_color(move || theme().secondary), Some(72.0), true))
-                        .child(ui::table_td(text(spd_opt.unwrap_or_else(|| "—".into())).text_size(px(11.5)).text_color(move || theme().muted_foreground), Some(82.0), true))
+                        .child(ui::table_td(text(format_comma_u64(p.request_count)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().foreground), Some(72.0), true))
+                        .child(ui::table_td(text(format_money(cost_val, 4, meta, rate)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().foreground), Some(88.0), true))
+                        .child(ui::table_td(text(format_tokens_locale(p.total_tokens, app.language())).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(92.0), true))
+                        .child(ui::table_td(text(hit_str).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(72.0), true))
+                        .child(ui::table_td(text(format!("{:.1}%", p.success_rate)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(72.0), true))
+                        .child(ui::table_td(text(spd_opt.unwrap_or_else(|| "—".into())).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().muted_foreground), Some(82.0), true))
                         .child(ui::table_td(
                             ui::with_tooltip(
-                                text(format_ttft_ms(p.first_token_median_ms)).text_size(px(11.5)).text_color(move || theme().muted_foreground),
+                                text(format_ttft_ms(p.first_token_median_ms)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().muted_foreground),
                                 avg_lat_tip,
                             ),
                             Some(64.0),
@@ -1128,18 +1124,18 @@ fn models_tab(app: AppStore) -> View {
                         .style_when(move || i > 0, |s| s.border_t_1().border_color(move || theme().border))
                         .hover(|s| s.bg(ut::row_hover))
                         .child(ui::table_td(
-                            text(m.model).text_size(px(11.5)).text_color(move || theme().foreground).number_of_lines(1),
+                            text(m.model).text_size(px(12.0)).text_color(move || theme().foreground).number_of_lines(1),
                             None,
                             false,
                         ))
-                        .child(ui::table_td(text(format_comma_u64(m.request_count)).text_size(px(12.0)).text_color(move || theme().foreground), Some(68.0), true))
-                        .child(ui::table_td(text(format_money(cost_val, 4, meta, rate)).text_size(px(12.0)).text_color(ut::success), Some(80.0), true))
-                        .child(ui::table_td(text(format_money(avg_val, 4, meta, rate)).text_size(px(11.5)).text_color(move || theme().muted_foreground), Some(78.0), true))
-                        .child(ui::table_td(text(format_tokens_locale(m.total_tokens, app.language())).text_size(px(12.0)).text_color(move || theme().secondary), Some(84.0), true))
-                        .child(ui::table_td(text(hit_str).text_size(px(12.0)).text_color(move || theme().secondary), Some(68.0), true))
-                        .child(ui::table_td(text(format!("{:.1}%", m.success_rate)).text_size(px(12.0)).text_color(move || theme().secondary), Some(68.0), true))
-                        .child(ui::table_td(text(spd_opt.unwrap_or_else(|| "—".into())).text_size(px(11.5)).text_color(move || theme().muted_foreground), Some(78.0), true))
-                        .child(ui::table_td(text(format_ttft_ms(m.first_token_median_ms)).text_size(px(11.5)).text_color(move || theme().muted_foreground), Some(60.0), true)),
+                        .child(ui::table_td(text(format_comma_u64(m.request_count)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().foreground), Some(68.0), true))
+                        .child(ui::table_td(text(format_money(cost_val, 4, meta, rate)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().foreground), Some(80.0), true))
+                        .child(ui::table_td(text(format_money(avg_val, 4, meta, rate)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().muted_foreground), Some(78.0), true))
+                        .child(ui::table_td(text(format_tokens_locale(m.total_tokens, app.language())).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(84.0), true))
+                        .child(ui::table_td(text(hit_str).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(68.0), true))
+                        .child(ui::table_td(text(format!("{:.1}%", m.success_rate)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().secondary), Some(68.0), true))
+                        .child(ui::table_td(text(spd_opt.unwrap_or_else(|| "—".into())).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().muted_foreground), Some(78.0), true))
+                        .child(ui::table_td(text(format_ttft_ms(m.first_token_median_ms)).font_family(ui::mono_font_family()).text_size(px(12.0)).text_color(move || theme().muted_foreground), Some(60.0), true)),
                 );
             }
 

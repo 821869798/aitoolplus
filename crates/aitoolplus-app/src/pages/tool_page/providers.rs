@@ -155,7 +155,7 @@ pub fn providers_section(app: AppStore, tool: ToolId) -> View {
                     move || app.raw("暂无供应商配置", "No providers yet"),
                     move || {
                         app.raw(
-                            "点击右上角「新增供应商」创建你的第一个配置",
+                            "点击右上角“新增供应商”创建你的第一个配置",
                             "Click Add Provider to create your first configuration",
                         )
                     },
@@ -363,9 +363,9 @@ fn gateway_capsule_pill(app: AppStore, tool: ToolId) -> View {
             } else {
                 app.raw("故障转移", "Failover")
             };
-            app.raw(&format!("网关接管 ({m}) · 恢复直连"), &format!("Gateway ({m}) · Restore"))
+            app.raw(&format!("网关接管（{m}）· 恢复直连"), &format!("Gateway ({m}) · Restore"))
         } else if engaged {
-            app.raw("网关已停止 (点击启动)", "Gateway Stopped (Start)")
+            app.raw("网关已停止（点击启动）", "Gateway Stopped (Start)")
         } else {
             app.raw("官方直连 · 启用网关", "Direct · Enable Gateway")
         };
@@ -731,28 +731,28 @@ fn provider_card(
                                     let mc = r.models_count;
                                     let tip = if ms > 0 && mc > 0 {
                                         app.raw(
-                                            &format!("测试连通成功 ({ms}ms，可用模型: {mc})"),
-                                            &format!("Reachable ({ms}ms, {mc} models)"),
+                                            &format!("测试连通成功（{ms} ms，可用模型：{mc}）"),
+                                            &format!("Reachable ({ms} ms, {mc} models)"),
                                         )
                                     } else if ms > 0 {
                                         app.raw(
-                                            &format!("测试连通成功 ({ms}ms)"),
-                                            &format!("Reachable ({ms}ms)"),
+                                            &format!("测试连通成功（{ms} ms）"),
+                                            &format!("Reachable ({ms} ms)"),
                                         )
                                     } else if mc > 0 {
                                         app.raw(
-                                            &format!("已获取可用模型: {mc}"),
+                                            &format!("已获取可用模型：{mc}"),
                                             &format!("Fetched {mc} models"),
                                         )
                                     } else {
                                         app.raw("测试连通成功", "Reachable")
                                     };
                                     let label = if ms > 0 {
-                                        format!("{ms}ms")
+                                        SharedString::from(format!("{ms} ms"))
                                     } else if mc > 0 {
-                                        format!("{mc}m")
+                                        app.raw(&format!("{mc} 模型"), &format!("{mc} models"))
                                     } else {
-                                        "OK".into()
+                                        SharedString::from("OK")
                                     };
                                     ui::with_tooltip(ui::status_dot_badge(label, ut::success), tip)
                                 }
@@ -880,11 +880,11 @@ fn provider_card(
                                 if is_applied {
                                     icons::CHECK_SVG
                                 } else if gw_taken_over {
-                                    icons::ZAP_SVG
+                                    icons::CHECK_SVG
                                 } else {
                                     icons::PLAY_SVG
                                 },
-                                11.5,
+                                12.0,
                                 move || {
                                     if is_applied {
                                         ut::accent_text()
@@ -910,7 +910,7 @@ fn provider_card(
                 })
                 .child(
                     ui::app_icon_button_loading(
-                        icons::ZAP_SVG,
+                        icons::ACTIVITY_SVG,
                         "Test connectivity",
                         move || app.raw("测试连通性", "Test connectivity"),
                         false,
@@ -1113,11 +1113,11 @@ fn opencode_model_settings_card(app: AppStore) -> View {
                 .flex_wrap()
                 .gap(px(12.0))
                 .child(view().flex_1().min_w(px(220.0)).child(ui::field_group(
-                    move || app.raw("主模型 (model)", "Primary Model (model)"),
+                    move || app.raw("主模型（model）", "Primary Model (model)"),
                     ui::app_combobox(
                         move || build_items(model.get(), model_query.get()),
                         move || model.get().map(SharedString::from),
-                        move || Some(app.raw("选择或搜索默认模型…", "Select or search default model…")),
+                        move || Some(app.raw("选择或搜索默认模型", "Select or search default model")),
                         move || app.raw("未找到匹配模型", "No matching models"),
                         "OpenCode primary model",
                         move |next| model.set(next.map(|s| s.to_string()).filter(|s| !s.is_empty())),
@@ -1266,11 +1266,11 @@ fn openclaw_model_settings_card(app: AppStore) -> View {
                 .flex_wrap()
                 .gap(px(12.0))
                 .child(view().flex_1().min_w(px(220.0)).child(ui::field_group(
-                    move || app.raw("主模型 (primary)", "Primary Model"),
+                    move || app.raw("主模型（primary）", "Primary Model"),
                     ui::app_combobox(
                         move || build_primary_items(primary.get(), primary_query.get()),
                         move || primary.get().map(SharedString::from),
-                        move || Some(app.raw("选择或搜索默认模型…", "Select or search default model…")),
+                        move || Some(app.raw("选择或搜索默认模型", "Select or search default model")),
                         move || app.raw("未找到匹配模型", "No matching models"),
                         "OpenClaw primary model",
                         move |next| {
@@ -1281,12 +1281,12 @@ fn openclaw_model_settings_card(app: AppStore) -> View {
                     .test_id("openclaw-primary-select"),
                 )))
                 .child(view().flex_1().min_w(px(220.0)).child(ui::field_group(
-                    move || app.raw("备用模型 (fallbacks，逗号分隔)", "Fallbacks (comma separated)"),
+                    move || app.raw("备用模型（fallbacks，逗号分隔）", "Fallbacks (comma separated)"),
                     ui::app_input(
                         move || fallbacks.get(),
                         move || {
                             app.raw(
-                                "选择或输入备用模型（逗号分隔）…",
+                                "选择或输入备用模型（逗号分隔）",
                                 "provider/m2, provider/m3",
                             )
                             .to_string()
@@ -1475,7 +1475,7 @@ fn pi_model_settings_card(app: AppStore) -> View {
                     .test_id("pi-model-select"),
                 )))
                 .child(view().flex_1().min_w(px(160.0)).child(ui::field_group(
-                    move || app.raw("思考等级 (7 档)", "Thinking Level"),
+                    move || app.raw("思考等级（7 档）", "Thinking Level"),
                     ui::app_combobox(
                         thinking_items,
                         move || {

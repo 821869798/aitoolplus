@@ -108,7 +108,7 @@ fn kimi_plugins_section(app: AppStore) -> View {
                         move || app.raw("暂未检测到 Kimi 插件", "No Kimi plugins detected"),
                         move || {
                             app.raw(
-                                "可在 Kimi TUI 中运行 /plugins 安装，或点击上方「打开目录」检查 plugins/",
+                                "可在 Kimi TUI 中运行 /plugins 安装，或点击上方“打开目录”检查 plugins/",
                                 "Run /plugins inside Kimi TUI or open the plugins/ folder above",
                             )
                         },

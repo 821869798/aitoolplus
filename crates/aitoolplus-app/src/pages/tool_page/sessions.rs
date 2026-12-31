@@ -81,7 +81,7 @@ pub fn sessions_section_for_scope(app: AppStore, scope: SessionScope) -> View {
                                 move || app.session_search_query.get(),
                                 move || {
                                     app.raw(
-                                        "搜索会话标题、目录或内容…",
+                                        "搜索会话",
                                         "Search sessions or content…",
                                     )
                                     .to_string()
@@ -236,8 +236,8 @@ pub fn sessions_section_for_scope(app: AppStore, scope: SessionScope) -> View {
             untracked(|| {
                 view()
                     .w_full()
-                    .p(px(10.0))
-                    .rounded(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(12.0))
                     .bg(move || theme().sidebar)
                     .border_1()
                     .border_color(move || theme().border)
@@ -298,7 +298,7 @@ fn session_row(
             .w_full()
             .px(px(16.0))
             .py(px(12.0))
-            .rounded(px(12.0))
+            .rounded(px(8.0))
             .bg(move || theme().card)
             .border_1()
             .border_color(move || theme().border)
@@ -440,7 +440,7 @@ fn session_row(
                                     app.confirm_modal.set(Some(ConfirmModal {
                                         title: app.raw("删除会话", "Delete Session"),
                                         message: app.raw(
-                                            &format!("确定要删除会话「{title_del}」吗？"),
+                                            &format!("确定要删除会话“{title_del}”吗？"),
                                             &format!("Delete session \"{title_del}\"?"),
                                         ),
                                         action: ConfirmAction::DeleteSession(meta_del.clone()),
@@ -519,9 +519,9 @@ fn cleanup_modal(app: AppStore) -> impl IntoElement {
             });
             let presets = vec![
                 (14u32, app.raw("14 天前", "14d")),
-                (30u32, app.raw("1 个月前", "1m")),
-                (90u32, app.raw("3 个月前", "3m")),
-                (180u32, app.raw("6 个月前", "6m")),
+                (30u32, app.raw("1 个月前", "1mo")),
+                (90u32, app.raw("3 个月前", "3mo")),
+                (180u32, app.raw("6 个月前", "6mo")),
             ];
 
             let resolve_candidates = move || -> (Option<SessionScope>, Vec<SessionMeta>) {
