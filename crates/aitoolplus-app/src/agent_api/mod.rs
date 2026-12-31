@@ -1,7 +1,7 @@
 //! Localhost HTTP API + Thin Discovery Skill + Redacted Call History for AI ToolPlus (no MCP).
 //!
 //! Modeled after MioWire's `agent_api`:
-//! - Loopback-only HTTP/1.1 binding across dynamic port range `47340..=47349`
+//! - Loopback-only HTTP/1.1 binding across dynamic port range `37360..=37369`
 //!   (or fixed `AITOOLPLUS_AI_API_PORT` env override), protected against DNS rebinding
 //!   and browser CSRF via strict loopback `Host` / `Origin` checks + `instance_id`.
 //! - Default OFF (`settings.ai_api_enabled == false`): zero listener threads, zero
@@ -38,8 +38,8 @@ use skill::{
     uninstall_skill_at,
 };
 
-pub const PORT_RANGE_START: u16 = 47340;
-pub const PORT_RANGE_END: u16 = 47349;
+pub const PORT_RANGE_START: u16 = 37360;
+pub const PORT_RANGE_END: u16 = 37369;
 pub const ENV_PORT_VAR: &str = "AITOOLPLUS_AI_API_PORT";
 pub const SKILL_MARKER: &str = "aitoolplus managed AI skill v1";
 pub const SKILL_MARKER_FILE: &str = ".aitoolplus-skill";
@@ -638,12 +638,12 @@ mod tests {
     fn dynamic_port_range_skips_occupied_port() {
         assert_eq!(
             candidate_ports_from_override(None),
-            (47340..=47349).collect::<Vec<u16>>()
+            (37360..=37369).collect::<Vec<u16>>()
         );
         assert_eq!(candidate_ports_from_override(Some("48200")), vec![48200]);
         assert_eq!(
             candidate_ports_from_override(Some("80")),
-            (47340..=47349).collect::<Vec<u16>>()
+            (37360..=37369).collect::<Vec<u16>>()
         );
 
         let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -657,11 +657,11 @@ mod tests {
 
     #[test]
     fn loopback_host_and_origin_guard() {
-        assert!(is_loopback_authority("127.0.0.1:47340"));
-        assert!(is_loopback_authority("localhost:47340"));
-        assert!(is_loopback_authority("[::1]:47340"));
-        assert!(!is_loopback_authority("evil.com:47340"));
-        assert!(!is_loopback_authority("192.168.1.10:47340"));
+        assert!(is_loopback_authority("127.0.0.1:37360"));
+        assert!(is_loopback_authority("localhost:37360"));
+        assert!(is_loopback_authority("[::1]:37360"));
+        assert!(!is_loopback_authority("evil.com:37360"));
+        assert!(!is_loopback_authority("192.168.1.10:37360"));
 
         assert!(is_allowed_origin("http://127.0.0.1:3000"));
         assert!(is_allowed_origin("http://localhost:5173"));
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(health["body"]["data"]["instance_id"], inst_id);
 
         // Forbidden Host (DNS rebinding guard)
-        let bad_host_raw = local_http_call_sync(port, Some("evil.example:47340"), "GET", "/api/ai/health", "");
+        let bad_host_raw = local_http_call_sync(port, Some("evil.example:37360"), "GET", "/api/ai/health", "");
         let bad_host: Value = serde_json::from_str(&bad_host_raw).unwrap();
         assert_eq!(bad_host["status"], 403);
 

@@ -339,7 +339,7 @@ description: 通过 AI ToolPlus 本地 HTTP API 发现并操作当前电脑上�
 
 # AI ToolPlus AI API
 
-先确认 AI ToolPlus 的本地 AI HTTP API 已在「系统设置 → AI 代理」中开启。默认在本机回环地址 `127.0.0.1` 的 `47340–47349` 端口范围内自动挑选可用端口（设置页显示实际端口），也可用环境变量 `AITOOLPLUS_AI_API_PORT` 指定固定端口。**不要硬编码端口，必须先探测 `/api/ai/health`。**
+先确认 AI ToolPlus 的本地 AI HTTP API 已在「系统设置 → AI 代理」中开启。默认在本机回环地址 `127.0.0.1` 的 `37360–37369` 端口范围内自动挑选可用端口（设置页显示实际端口），也可用环境变量 `AITOOLPLUS_AI_API_PORT` 指定固定端口。**不要硬编码端口，必须先探测 `/api/ai/health`。**
 
 ## 能力范围概览
 
@@ -355,7 +355,7 @@ description: 通过 AI ToolPlus 本地 HTTP API 发现并操作当前电脑上�
 
 ## 服务发现（先确定地址与实例，再调用）
 
-1. 若用户或设置页已给出当前地址，先校验该地址；若设置了 `AITOOLPLUS_AI_API_PORT`，优先请求该端口。否则探测 `http://127.0.0.1:47340/api/ai/health` 到 `http://127.0.0.1:47349/api/ai/health`。每次请求超时不超过 1 秒。
+1. 若用户或设置页已给出当前地址，先校验该地址；若设置了 `AITOOLPLUS_AI_API_PORT`，优先请求该端口。否则探测 `http://127.0.0.1:37360/api/ai/health` 到 `http://127.0.0.1:37369/api/ai/health`。每次请求超时不超过 1 秒。
 2. 仅接受 HTTP 200 且响应满足 `ok == true`、`data.service == "aitoolplus"`、`data.api_version == "1"` 并包含非空 `data.instance_id` 的端口；连接被拒绝、非 JSON 或其他程序占用直接跳过。
 3. 整个范围扫描后仍无可用实例时，请提示用户在 AI ToolPlus「系统设置 → AI 代理」中开启本地 AI HTTP API。后续执行均须锁定同一个 `instance_id` 并复用该地址；若连接中断需重新发现，不盲目重放写操作。
 

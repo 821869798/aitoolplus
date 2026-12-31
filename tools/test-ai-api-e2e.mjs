@@ -18,7 +18,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-const API_PORT = 47348;
+const API_PORT = 37368;
 const REPO_ROOT = process.cwd();
 const SCRATCH_DIR = path.join(REPO_ROOT, "scratch");
 const SYNC_DIR = path.join(SCRATCH_DIR, "e2e-sync");
